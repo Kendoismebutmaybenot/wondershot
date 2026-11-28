@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import urllib.request
 import zipfile
 
@@ -59,7 +60,20 @@ def tool(cache, spec):
     return folder / executable
 
 
-def cmake_source_args(build, source):
+def compiler_ids_known(build):
+    """A valid online cache must have identified both compilers as Clang."""
+    files = list((Path(build) / 'CMakeFiles').glob('*/CMakeCCompiler.cmake'))
+    files += list((Path(build) / 'CMakeFiles').glob('*/CMakeCXXCompiler.cmake'))
+    if len(files) != 2:
+        return False
+    for path in files:
+        lang = 'CXX' if path.name == 'CMakeCXXCompiler.cmake' else 'C'
+        if 'set(CMAKE_%s_COMPILER_ID "Clang")' % lang not in path.read_text(encoding='utf-8', errors='replace'):
+            return False
+    return True
+
+
+def cmake_source_args(build, source, check_compiler=False):
     """CMake records an absolute source root; a moved Builder must reconfigure it."""
     cache = Path(build) / 'CMakeCache.txt'
     if not cache.is_file():
@@ -68,7 +82,7 @@ def cmake_source_args(build, source):
     previous = next((line[len(prefix):] for line in cache.read_text(encoding='utf-8', errors='replace').splitlines()
                      if line.startswith(prefix)), '')
     same = previous and os.path.normcase(os.path.realpath(previous)) == os.path.normcase(os.path.realpath(source))
-    return [] if same else ['--fresh']
+    return [] if same and (not check_compiler or compiler_ids_known(build)) else ['--fresh']
 
 
 class OnlineBuildError(Exception):
@@ -96,10 +110,12 @@ def _cmake_run(command, environment):
     return status, error or last_line or f'exit code {status}'
 
 
-def _build_runtime(configure, compile_runtime, source_args, environment):
+def _build_runtime(configure, compile_runtime, source_args, environment, build=None):
     status, reason = _cmake_run(configure[:1] + source_args + configure[1:], environment)
     if status:
         raise OnlineBuildError(f'Could not configure the online runtime: {reason}')
+    if build is not None and not compiler_ids_known(build):
+        raise OnlineBuildError('CMake could not identify the online runtime compilers as Clang. See CMakeConfigureLog.yaml.')
     status, reason = _cmake_run(compile_runtime, environment)
     if status and reason.startswith(_DIRTY_MANIFEST):
         print('The online build files stayed out of date. Refreshing the online build and retrying once.', flush=True)
@@ -109,6 +125,8 @@ def _build_runtime(configure, compile_runtime, source_args, environment):
             configure[:1] + ['--fresh', '-DCMAKE_SUPPRESS_REGENERATION=ON'] + configure[1:], environment)
         if status:
             raise OnlineBuildError(f'Could not refresh the online build files: {reason}')
+        if build is not None and not compiler_ids_known(build):
+            raise OnlineBuildError('CMake could not identify the online runtime compilers as Clang. See CMakeConfigureLog.yaml.')
         status, reason = _cmake_run(compile_runtime, environment)
     if status:
         raise OnlineBuildError(f'Could not build the online runtime: {reason}')
@@ -121,6 +139,38 @@ def cmake_literal(value):
     while ']' + equals + ']' in value:
         equals += '='
     return '[' + equals + '[' + value + ']' + equals + ']'
+
+
+def prepare_cmake_glob_fix(cmake, archive):
+    """Fix CMake 4.1's compiler module glob when its installation path contains brackets."""
+    cmake_root = Path(cmake).parent.parent
+    module = cmake_root / 'share/cmake-4.1/Modules/CMakeCompilerIdDetection.cmake'
+    member = Path(TOOLS[0][4]).parts[0] + '/share/cmake-4.1/Modules/CMakeCompilerIdDetection.cmake'
+    with zipfile.ZipFile(archive) as z:
+        original = z.read(member).decode('utf-8')
+    # CMake's glob supports character classes; turn each literal bracket into one.
+    root = ''.join('[[]' if c == '[' else '[]]' if c == ']' else c for c in cmake_root.as_posix())
+    replacements = {
+        '"${CMAKE_ROOT}/Modules/Compiler/*-DetermineCompiler.cmake"':
+            cmake_literal(root + '/share/cmake-4.1/Modules/Compiler/*-DetermineCompiler.cmake'),
+        '"${CMAKE_ROOT}/Modules/Compiler/*-${nonlang}-DetermineCompiler.cmake"':
+            '"' + root.replace('\\', '/').replace('"', '\\"').replace('$', '\\$') +
+            '/share/cmake-4.1/Modules/Compiler/*-${nonlang}-DetermineCompiler.cmake"',
+    }
+    text = original
+    for before, after in replacements.items():
+        if text.count(before) != 1:
+            raise OnlineBuildError('The pinned CMake compiler detection module has changed.')
+        text = text.replace(before, after)
+    if module.read_text(encoding='utf-8') != text:
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', newline='\n', dir=module.parent, delete=False) as f:
+            temporary = f.name
+            f.write(text)
+        try:
+            os.replace(temporary, module)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 def libraries(out, compiler, jobs):
@@ -137,6 +187,8 @@ def libraries(out, compiler, jobs):
         unpack(archive, dependencies)
         (dependencies / '.complete').write_text(manifest['sha256'], encoding='ascii')
     cmake, ninja = [tool(out / 'online-tools', spec) for spec in TOOLS]
+    cmake_archive = out / 'online-tools' / ('cmake-' + TOOLS[0][1][:12] + '.zip')
+    prepare_cmake_glob_fix(cmake, cmake_archive)
     compiler = Path(compiler).resolve()
     build = out / 'online'
     build.mkdir(parents=True, exist_ok=True)
@@ -155,7 +207,7 @@ def libraries(out, compiler, jobs):
                  '-DCMAKE_TOOLCHAIN_FILE=' + str(toolchain), '-DCMAKE_MAKE_PROGRAM=' + str(ninja),
                  '-DCMAKE_BUILD_TYPE=Release', '-DWONDER_DEPS=' + dependencies.as_posix()]
     compile_runtime = [str(cmake), '--build', str(build), '--target', 'wonder_online', '-j', str(max(1, min(jobs, 4)))]
-    _build_runtime(configure, compile_runtime, cmake_source_args(build, source), environment)
+    _build_runtime(configure, compile_runtime, cmake_source_args(build, source, check_compiler=True), environment, build)
     names = ('libwonder_online.a', 'datachannel/libdatachannel-static.a',
              'datachannel/deps/usrsctp/usrsctplib/libusrsctp.a', 'mbedtls/library/libmbedtls.a',
              'mbedtls/library/libmbedx509.a', 'mbedtls/library/libmbedcrypto.a',
