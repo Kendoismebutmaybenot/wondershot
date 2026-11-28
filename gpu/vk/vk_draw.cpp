@@ -5687,7 +5687,7 @@ WonderViewRect wonder_view_rect() {
 // (private live-size spike, HOS_WONDER_SCREEN_LOG=1) Which programs draw, as they start and stop: "wonder-screen: +key" when a
 // program draws after 30 frames without, "-key" after 30 frames without it. The harness reads these as each screen's marker.
 void wonder_screen_note(const Program& p, const Targets& at) {
-    static const bool on = getenv("HOS_WONDER_SCREEN_LOG") != nullptr;
+    static const bool on = env_on("HOS_WONDER_SCREEN_LOG");
     if (!on) return;
     struct Seen { uint64_t last; bool on; uint32_t w, h; };
     static std::mutex mu;
@@ -5887,7 +5887,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     const bool top_left_hud = !pause_layout && ui_scale != 1.0f && wonder_top_left_hud(ps, s, live_at, p);
     float ui_key = ui_scale;   // (the dynamic-state cache's key for the layout mapping)
     if (ui_scale != 1.0f) {   // (private live-size spike, RX_VK_WONDER_UI_LOG=1: each squeezed UI draw's kind, once)
-        static const bool ui_log = getenv("RX_VK_WONDER_UI_LOG") != nullptr;
+        static const bool ui_log = env_on("RX_VK_WONDER_UI_LOG");
         static std::mutex ui_log_mu;
         static std::set<std::string> ui_seen;
         if (ui_log) {

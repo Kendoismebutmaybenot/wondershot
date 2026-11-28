@@ -442,7 +442,7 @@ static int wonder_arena_map(Ctx *c, struct nvn_vmap *vm, uint64_t pool, uint64_t
         hos_wonder_arena_refused();
         return 0;
     }
-    const int split = getenv("HOS_WONDER_ARENA_SPLIT") && atoi(getenv("HOS_WONDER_ARENA_SPLIT"));
+    const int split = env_on("HOS_WONDER_ARENA_SPLIT");
     const uint64_t first = split ? game : 0;   /* (the arena's pages on the game's pool) */
     const uint64_t rest = size - first, region = 0x10000 + rest;
     const uint64_t addr = hos_region_alloc(region, 0x10000);
@@ -2812,7 +2812,7 @@ NV(nvnWindowInitialize) {
     const nvn_tex *t0 = win_tex(o, 0);
     hos_log("nvn: window of %d textures (%d active), %dx%d format %#x", o->ntex, o->active, (int)t0->d.width,
             (int)t0->d.height, t0->d.format);
-    if (getenv("HOS_WONDER_TRACE_WINDOW")) {
+    if (env_on("HOS_WONDER_TRACE_WINDOW")) {
         for (int i = 0; i < o->ntex; ++i)
             hos_log("wonder-window: init lr=%#llx idx=%d guest=%#llx gpu=%#llx size=%ux%u", (unsigned long long)c->x[30], i,
                     (unsigned long long)o->tex[i], (unsigned long long)win_tex(o, i)->gpu,
@@ -3281,7 +3281,7 @@ NV(nvnQueuePresentTexture) {
             detached_last_present_instance = detached_received_instance;
         }
         static int trace_wonder = -1;
-        if (trace_wonder < 0) trace_wonder = getenv("HOS_WONDER_TRACE_WINDOW") != NULL;
+        if (trace_wonder < 0) trace_wonder = env_on("HOS_WONDER_TRACE_WINDOW");
         if (trace_wonder) {
             extern volatile LONG64 hos_present_count;
             const nvn_tex *t = win_tex(o, i);
@@ -4077,8 +4077,7 @@ void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
     const uint64_t win = recomp_load64(c, owner + 0x70);
     static int count_policy = -1;
     if (count_policy < 0) {
-        const char *policy = getenv("HOS_WONDER_KEEP_WINDOW_COUNT");
-        count_policy = !policy || atoi(policy);
+        count_policy = env_on_or("HOS_WONDER_KEEP_WINDOW_COUNT", 1);
         hos_log("live: rebuild count policy: %s", count_policy ? "window" : "guest owner");
     }
     if (count_policy && win && hos_mem_mapped(win, sizeof(nvn_win))) {

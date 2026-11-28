@@ -2824,7 +2824,7 @@ void hos_wonder_arena_size(Ctx *c) {   /* after 0x8098a5a4 */
     const uint64_t need = screen > window_px ? screen : window_px;
     wonder_arena_game = game;
     wonder_arena_bytes = game;
-    if (!window || (getenv("HOS_WONDER_ARENA_NEED") && !atoi(getenv("HOS_WONDER_ARENA_NEED"))) ||
+    if (!window || !env_on_or("HOS_WONDER_ARENA_NEED", 1) ||
         !game || !preset || need <= preset) {
         hos_log("live: scene arena %llu MB, the game's (need %llu pixels, the game's largest preset %llu)",
                 (unsigned long long)(game >> 20), (unsigned long long)need, (unsigned long long)preset);
