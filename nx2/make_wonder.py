@@ -500,11 +500,55 @@ def download(urls, sha, size, target, progress_cb):
 MARKERS = {"llvm-mingw": os.path.join("bin", "clang.exe"), "cpm": "", "third_party": os.path.join("sdl2", "SDL3.dll")}
 
 
+# SHA-256 values derived from the pinned llvm-mingw archive in tools.lock.
+# Keep this manifest in sync when changing that archive, including its archive hash.
+LLVM_ARCHIVE_SHA256 = "552191b5754c49a5a20723276a6fc56541ea1922c4c50b7b669022333fc1b40f"
+LLVM_ESSENTIALS = {
+    'bin/clang.exe': 'd05fee2c3f79b15d998d3c3413c76aabd416ec789edff89c8f698a8be44a3970',
+    'bin/clang++.exe': 'd05fee2c3f79b15d998d3c3413c76aabd416ec789edff89c8f698a8be44a3970',
+    'bin/clang-23.exe': '77aab5c58e0e9b240d9a81a2e31a1f6d026eefc55a54d68bc39d6d9532672c05',
+    'bin/ld.lld.exe': '6bfddbca74e3ce9b12fc8e631a0454620b283a53a4d75b1be34580cacec46204',
+    'bin/llvm-ar.exe': '611554b9fd2042f2698b841bacddd597a2fcac43f173ee06a00b3ebd26afdded',
+    'bin/llvm-ranlib.exe': '611554b9fd2042f2698b841bacddd597a2fcac43f173ee06a00b3ebd26afdded',
+    'bin/llvm-nm.exe': '55b1910d5b1e2e95cec6d39835c21adc7b744686addbe7b849e43d6dd3ce46e2',
+    'bin/llvm-objcopy.exe': 'f2e33cf583d9129b8a672c971b8cafb55a6d2243617c64ad67cd22b9356708d9',
+    'bin/llvm-rc.exe': '431ff88b3a2e252199f015908c7fda81112740ae3018125882c80d3ad49d29de',
+    'bin/llvm-cxxfilt.exe': 'b0f303426b6d4918ede31aa20e433c97cc8abb04b961715d86a7e828d6f5e5a5',
+    'bin/libLLVM-23.dll': 'd11892bede4cbc0f78e8277b4d9f89930f1cd726f0c2b2ffa009003b446ea05d',
+    'bin/libclang-cpp.dll': '4dc97058739797618bcde7f1d9da18690c2ffb668390f5856c3166bc67b83f72',
+    'bin/libc++.dll': 'a0f7544c848fd671657423163220de50c2cd3ade55344a30846679759a795d0e',
+    'bin/libwinpthread-1.dll': '81d1bd9bffa48b5647d2bc47febecfdc18a4788da78c2047e3b581865cb87172',
+    'bin/libunwind.dll': '609c7eec28fb7e53c49b6d9affd5c0332c2997824a1eb8ba064dbaf2013140c4',
+}
+
+
+def llvm_problem(folder):
+    """First missing, unreadable or corrupted essential compiler tool, or None."""
+    for relative, expected in LLVM_ESSENTIALS.items():
+        try:
+            with open(os.path.join(folder, *relative.split("/")), "rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                    return relative
+        except OSError:
+            return relative
+    return None
+
+
 def ensure_tools(tools):
     """The build tools in `tools` (python is the builder's own: not fetched here when it runs the script already)"""
     os.makedirs(tools, exist_ok=True)
     needed = [t for t in lock_tools() if t[0] != "python" and t[3] in MARKERS]
-    todo = [t for t in needed if not os.path.exists(os.path.join(tools, t[3], MARKERS[t[3]]))]
+    for name, sha, _, dest, _, _ in needed:
+        if dest == "llvm-mingw" and sha != LLVM_ARCHIVE_SHA256:
+            fail("The compiler integrity manifest does not match tools.lock. Update the Builder.")
+    todo = []
+    for t in needed:
+        folder = os.path.join(tools, t[3])
+        bad = llvm_problem(folder) if t[3] == "llvm-mingw" else None
+        if bad or not os.path.exists(os.path.join(folder, MARKERS[t[3]])):
+            if bad and os.path.isdir(folder):
+                say("Repairing the compiler: %s is missing or damaged" % bad)
+            todo.append(t)
     total = sum(t[2] for t in todo) or 1
     done = 0
     for name, sha, size, dest, prefix, urls in todo:
@@ -520,7 +564,25 @@ def ensure_tools(tools):
         with zipfile.ZipFile(zpath) as z:
             z.extractall(part)
         src = part if prefix == "-" else os.path.join(part, prefix)
-        if dest == "third_party":   # (beside the sources of the same folder: merged, nothing of them replaced)
+        if dest == "llvm-mingw":
+            bad = llvm_problem(src)
+            if bad:
+                fail("The downloaded compiler is incomplete or damaged (%s)." % bad)
+            target, previous = os.path.join(tools, dest), os.path.join(tools, dest + ".previous")
+            if os.path.exists(previous):
+                fail("Cannot replace the compiler while %s exists." % previous)
+            had = os.path.exists(target)
+            if had:
+                os.rename(target, previous)
+            try:
+                os.rename(src, target)
+            except OSError:
+                if had:
+                    os.rename(previous, target)
+                raise
+            if had:
+                shutil.rmtree(previous)
+        elif dest == "third_party":   # (beside the sources of the same folder: merged, nothing of them replaced)
             shutil.copytree(src, os.path.join(tools, dest), dirs_exist_ok=True)
         else:
             shutil.rmtree(os.path.join(tools, dest), ignore_errors=True)
