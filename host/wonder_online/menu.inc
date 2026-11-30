@@ -42,7 +42,7 @@ MENU_MODULE(wonder_online) {
     name.kind = menu::Kind::Action; page.row(std::move(name));
     menu::Setting connection;
     connection.key = "wonder_online_direct"; connection.label = "Connection";
-    connection.help = "Private relay hides addresses from peers. Direct preferred tries P2P for lower latency and falls back to TURN; a direct peer can learn your IP. Applies to the next room.";
+    connection.help = "Private relay hides your IP address from other players. Direct preferred tries P2P for lower latency and falls back to TURN; every player in your room can learn your IP. The room list never shows it. Applies to the next room.";
     connection.kind = menu::Kind::Choice; connection.value = &online_direct; connection.lo = 0; connection.hi = 1;
     connection.choices = {"Private relay", "Direct preferred"};
     connection.on_change = [](int v) { int privacy = !v; if (auto fn = online_call()) fn(WONDER_UI_PRIVACY, &privacy, sizeof privacy); };

@@ -50,11 +50,22 @@ static void vsync_sleep(int64_t ns) {
     if (yield) hos_sleep_ns(ns);
     else vsync_wait_ns(ns);
 }
+/* (Wonder) Local Wireless in use (set by hos_wonder_online_room below). Pia's background jobs tick on the vsync event, on the
+   console always 60 a second. While a room is open the event stays at 60 Hz whatever the frame cap: the frames and their
+   pacing still follow the cap. (Players reported less input delay from the others above 60 fps with it; not measured.) */
+static volatile int wonder_online_hold;
 static DWORD WINAPI vsync_main(void *p) {
     (void)p;
     int64_t next = hos_now_ns() + 1000000000LL / fps_max();
+    int ticking = 0;
     for (;;) {
-        const int64_t period = 1000000000LL / fps_max();   /* (each tick: the menu's cap changes in play) */
+        int rate = fps_max();   /* (each tick: the menu's cap changes in play) */
+        if (wonder_online_hold && rate > 60) rate = 60;
+        if (rate != ticking) {
+            ticking = rate;
+            hos_log("vi: the vsync event ticks at %d Hz%s", rate, wonder_online_hold && fps_max() > 60 ? " (a Local Wireless room: Pia's clock)" : "");
+        }
+        const int64_t period = 1000000000LL / rate;
         const int64_t now = hos_now_ns();
         if (next > now) vsync_sleep(next - now);
         next += period;
@@ -237,6 +248,13 @@ void hos_wonder_event_tick(void) {
     if (name && !strcmp(GP(name), "PlayerChangeModelGamePause")) return;
 
     __atomic_store_n(&wonder_event_at, hos_now_ns(), __ATOMIC_RELAXED);
+}
+/* (Wonder) Local Wireless in use (a Bellabel Park room, from nn::ldn::Initialize to Finalize: host/nn_wonder_ldn.c): holds
+   the vsync event at 60 Hz (vsync_main above). The frame rate stays the player's. */
+void hos_wonder_online_room(int active) {
+    if (active == wonder_online_hold) return;
+    wonder_online_hold = active;
+    hos_log("vi: Local Wireless %s", active ? "in use" : "stopped");
 }
 static int wonder_event_hold(void) {
     const int64_t at = __atomic_load_n(&wonder_event_at, __ATOMIC_RELAXED);

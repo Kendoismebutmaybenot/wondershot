@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
-import worker, {WonderRoom} from '../worker.mjs';
+import worker, {WonderRoom, WonderDirectory} from '../worker.mjs';
 
 const call = (path, token, value, method = value === undefined ? 'GET' : 'POST') => {
   if (value && (path === '/rooms' || path.endsWith('/join'))) value = {admission:'ab'.repeat(32),...value};
@@ -35,11 +35,19 @@ describe('invite rooms', () => {
     await room.alarm();
     expect(room.room).toBe(null); expect(storage.size).toBe(0);
   });
-  it('enforces a durable daily creation ceiling instead of minting unlimited sessions', async () => {
-    const directory = env.DIRECTORY.getByName('budget-test-'+crypto.randomUUID());
-    const permit = () => directory.fetch(new Request('https://directory/permit',{method:'POST',body:JSON.stringify({kind:'create'})}));
-    for (let i=0;i<50;i++) expect((await permit()).status).toBe(200);
-    expect((await permit()).status).toBe(429);
+  it('enforces the configured durable daily ceilings instead of minting unlimited sessions', async () => {
+    const storage = new Map();
+    const context = {blockConcurrencyWhile:fn=>fn(),storage:{get:async k=>storage.get(k),put:async(k,v)=>storage.set(k,v)}};
+    const directory = new WonderDirectory(context, {CREATE_LIMIT:'3', TURN_LIMIT:'5'});
+    const permit = kind => directory.fetch(new Request('https://directory/permit',{method:'POST',body:JSON.stringify({kind})}));
+    for (let i=0;i<3;i++) expect((await permit('create')).status).toBe(200);
+    expect((await permit('create')).status).toBe(429);
+    for (let i=0;i<5;i++) expect((await permit('turn')).status).toBe(200);
+    expect((await permit('turn')).status).toBe(429);
+    // Without configuration: 500 rooms and 2000 TURN credentials a day.
+    const defaults = new WonderDirectory({blockConcurrencyWhile:fn=>fn(),storage:{get:async()=>undefined,put:async()=>{}}}, {});
+    for (let i=0;i<500;i++) await defaults.fetch(new Request('https://directory/permit',{method:'POST',body:'{"kind":"create"}'}));
+    expect((await defaults.fetch(new Request('https://directory/permit',{method:'POST',body:'{"kind":"create"}'}))).status).toBe(429);
   });
   it('rejects a wrong admission proof before reserving a guest or issuing credentials', async () => {
     const host = await (await call('/rooms','',{})).json();

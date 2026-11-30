@@ -10,6 +10,6 @@ void hos_vcore_back(void);
 #define RET(value) (c->x[0] = (value))
 #define GP(addr) ((void *)(uintptr_t)(addr))
 #define G32(addr) (*(uint32_t *)GP(addr))
-#define hos_log(...) ((void)0)
+#define hos_log(...) (fprintf(stderr, __VA_ARGS__), fputc(10, stderr))
 
 #define G64(addr) (*(uint64_t *)GP(addr))
