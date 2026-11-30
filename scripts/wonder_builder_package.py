@@ -15,6 +15,7 @@ import shutil
 import sys
 import zipfile
 
+sys.dont_write_bytecode = True   # (the build's own modules are imported from the package: no __pycache__ in it)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
 import tools  # noqa: E402
 from helpers import ROOT  # noqa: E402
