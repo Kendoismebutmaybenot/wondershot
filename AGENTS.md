@@ -64,8 +64,9 @@ releases (not `/releases/latest`, which hides pre-releases) and orders `alpha < 
    `third_party/renhdrum`; the same source gives the same bytes, and a build without it leaves every pad on plain motors), then
    `dotnet publish builder/WondershotBuilder -c Release -o <pub>`, then
    `python -I scripts/wonder_builder_package.py <out> --publish <pub> --zip <zip> --version <tag> --renhdrum <dll>`.
-3. Lint the zip: no game-like names (`.nso .nca .nup .bin .spv`, `romfs/`, `shader_overrides`, `a64emit.dll`), every source
-   file in `tools/` is in `git ls-files` (but `tools/third_party/renhdrum/renhdrum.dll`, the one built file), `tools/version.txt`
+3. Lint the zip (~414 MB: it carries every build tool, so a build downloads nothing): no game-like names (`.nso .nca .nup .bin`, `romfs/`, `shader_overrides`;
+   the bundled tools hold harmless `.spv` samples and tools.lock's prebuilt `a64emit.dll`), every source
+   file in `tools/` outside the bundled tools (`python llvm-mingw cpm shader-tools online-tools`, prebuilt `third_party`) is in `git ls-files` (but `tools/third_party/renhdrum/renhdrum.dll`, the one built file), `tools/version.txt`
    is the tag.
 4. Name the asset `WondershotBuilder-<tag>.zip` so the Builder app can find it. Use
    `gh release create <tag> <zip> --target <full commit sha> --prerelease --title "Wondershot <tag>" --notes-file <notes>`.
