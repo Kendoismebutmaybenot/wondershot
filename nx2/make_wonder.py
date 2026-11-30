@@ -206,7 +206,8 @@ REPO = "Kendoismebutmaybenot/wondershot"
 UPDATE_DIRS = ("gpu", "host", "nx2", "scripts", "third_party", "assets/profiles", "assets/pipeline_states", "builder/setup")
 UPDATE_FILES = ("tools.lock", "requirements.txt", "LICENSE", "README.md")
 UPDATE_HOSTS = ("api.github.com", "github.com", "codeload.github.com")
-UPDATE_MAX = 600 << 20   # cap downloads for both source archives and Builder packages
+UPDATE_MAX = 600 << 20   # cap on a source archive
+BUILDER_MAX = 1900 << 20   # cap on a Builder package (it carries every build tool; a GitHub release file is at most 2 GiB)
 BUILDER_TAG = re.compile(r"v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.?\d+)?")
 
 
@@ -270,7 +271,7 @@ def builder_asset(release):
         digest, size = asset.get("digest") or "", asset.get("size")
         if (asset.get("name") == name and asset.get("state") == "uploaded" and asset.get("browser_download_url") == url
                 and isinstance(digest, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
-                and type(size) is int and 0 < size <= UPDATE_MAX):
+                and type(size) is int and 0 < size <= BUILDER_MAX):
             return url, digest[7:], size
     return None
 
@@ -320,7 +321,7 @@ def extract_builder(archive, dest):
 
     with zipfile.ZipFile(archive) as package:
         entries = package.infolist()
-        if not entries or sum(e.file_size for e in entries) > 2 * UPDATE_MAX:
+        if not entries or sum(e.file_size for e in entries) > 3 * BUILDER_MAX:
             raise ValueError("The Builder ZIP is empty or expands beyond the update size limit.")
         root = entries[0].filename.split("/")[0]
         for entry in entries:

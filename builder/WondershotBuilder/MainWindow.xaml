@@ -178,7 +178,7 @@
 
                         <DockPanel Grid.Row="3" LastChildFill="False">
                             <TextBlock x:Name="BuildHint" DockPanel.Dock="Left" Width="262" FontSize="12.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center"
-                                       Text="The first build takes a while (your PC recompiles the whole game, and fetches the build tools once). After that, just press Play."/>
+                                       Text="The first build takes a while (your PC recompiles the whole game). After that, just press Play."/>
                             <Button x:Name="BuildButton" DockPanel.Dock="Right" Content="Build Wondershot" Style="{StaticResource PinkButton}" Width="320" Height="48" Click="Build_Click" IsEnabled="False"/>
                         </DockPanel>
                     </Grid>

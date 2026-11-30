@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -36,25 +37,38 @@ def unpack(archive, destination):
         source.extractall(destination)
 
 
+def archive_of(cache, spec):
+    """The pinned archive in cache (size and SHA-256 checked): the copy the Builder's zip carries under tools/online-tools is
+    taken first, so a build needs no network; the download is only the fallback for a folder that lacks it"""
+    name, sha, size, url, executable = spec
+    archive = cache / (name + '-' + sha[:12] + '.zip')
+    cache.mkdir(parents=True, exist_ok=True)
+    if archive.exists() and archive.stat().st_size == size and digest(archive) == sha:
+        return archive
+    bundled = ROOT / 'online-tools' / archive.name
+    if bundled.is_file() and bundled.stat().st_size == size and digest(bundled) == sha:
+        shutil.copyfile(bundled, archive)
+        return archive
+    print('Fetching pinned online build tool: ' + name, flush=True)
+    request = urllib.request.Request(url, headers={'User-Agent': 'WondershotBuilder'})
+    partial = archive.with_suffix('.part')
+    with urllib.request.urlopen(request, timeout=60) as response, open(partial, 'wb') as output:
+        count = 0
+        while chunk := response.read(1024 * 1024):
+            count += len(chunk)
+            if count > size:
+                raise ValueError('Online build tool exceeds its pinned size')
+            output.write(chunk)
+    if partial.stat().st_size != size or digest(partial) != sha:
+        raise ValueError('Online build tool checksum mismatch: ' + name)
+    partial.replace(archive)
+    return archive
+
+
 def tool(cache, spec):
     name, sha, size, url, executable = spec
     folder = cache / (name + '-' + sha[:12])
-    archive = cache / (name + '-' + sha[:12] + '.zip')
-    cache.mkdir(parents=True, exist_ok=True)
-    if not archive.exists() or archive.stat().st_size != size or digest(archive) != sha:
-        print('Fetching pinned online build tool: ' + name, flush=True)
-        request = urllib.request.Request(url, headers={'User-Agent': 'WondershotBuilder'})
-        partial = archive.with_suffix('.part')
-        with urllib.request.urlopen(request, timeout=60) as response, open(partial, 'wb') as output:
-            count = 0
-            while chunk := response.read(1024 * 1024):
-                count += len(chunk)
-                if count > size:
-                    raise ValueError('Online build tool exceeds its pinned size')
-                output.write(chunk)
-        if partial.stat().st_size != size or digest(partial) != sha:
-            raise ValueError('Online build tool checksum mismatch: ' + name)
-        partial.replace(archive)
+    archive = archive_of(cache, spec)
     if not (folder / executable).is_file():
         unpack(archive, folder)
     return folder / executable
