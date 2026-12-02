@@ -824,13 +824,20 @@ int row_restart_value(const Row& r) {
     const Out o = output_at(*r.value);
     return (int)(o.w << 16 | o.h);
 }
+bool prompts_are_live() {
+    return host && host->prompts_live &&
+        (host->prompts_live() & HOS_PROMPTS_LIVE_ALL) == HOS_PROMPTS_LIVE_ALL;
+}
+bool row_needs_restart(const Row& r) {
+    return r.value == &opts.prompts ? !prompts_are_live() : r.restart;
+}
 void restart_init() {
     static bool done = false;
     if (done) return;
     done = true;
     opts.game_lang = i18n::game_lang_index();   // (language.txt's, the language the game started in)
     for (int i = 0; i < (int)std::size(rows); i++) {
-        restart_slot[i] = rows[i].restart && rows[i].value ? restart_state.add(row_restart_value(rows[i])) : -1;
+        restart_slot[i] = rows[i].value && (rows[i].restart || rows[i].value == &opts.prompts) ? restart_state.add(row_restart_value(rows[i])) : -1;
         if (restart_slot[i] >= 0) restart_names[restart_slot[i]] = rows[i].name;
     }
     mods_slot = restart_state.add(0);   // (hookshot: the Mods tab's order and switches, 0 as the game started)
@@ -840,7 +847,7 @@ int restart_slot_of(const Row& r) { return restart_slot[&r - &rows[0]]; }
 /// A row that takes a restart, changed from what the game started with (a row past menu_restart.h's kMax has no slot: never)
 bool restart_changed(const Row& r) {
     const int slot = restart_slot_of(r);
-    return r.value && r.restart && slot >= 0 && row_restart_value(r) != restart_state.start[slot];
+    return r.value && row_needs_restart(r) && slot >= 0 && row_restart_value(r) != restart_state.start[slot];
 }
 void restart_values(int* now) {
     for (int i = 0; i < (int)std::size(rows); i++)
@@ -1194,8 +1201,7 @@ void save() {
 /// (longshot) The Button prompts row: a new face shows at once where the game has every part of the prompts from
 /// host/prompts.c, nothing to restart for then; else, as the other restart rows, at the next start
 void prompts_at_once(const Row& r) {
-    if (r.value == &opts.prompts && host && host->prompts_live &&
-        (host->prompts_live() & HOS_PROMPTS_LIVE_ALL) == HOS_PROMPTS_LIVE_ALL)
+    if (r.value == &opts.prompts && prompts_are_live())
         restart_state.restart_value(restart_slot_of(r), *r.value);
 }
 
@@ -1541,13 +1547,7 @@ const Control controls[] = {{HOS_SW_A, "A"}, {HOS_SW_B, "B"}, {HOS_SW_X, "X"}, {
                             {HOS_SW_UP, "D-pad up"}, {HOS_SW_DOWN, "D-pad down"}, {HOS_SW_LEFT, "D-pad left"},
                             {HOS_SW_RIGHT, "D-pad right"}, {HOS_KEY_MOVE_UP, "Move forward"},
                             {HOS_KEY_MOVE_DOWN, "Move back"}, {HOS_KEY_MOVE_LEFT, "Move left"},
-                            {HOS_KEY_MOVE_RIGHT, "Move right"}, {HOS_KEY_CAM_UP, "Camera up"},
-                            {HOS_KEY_CAM_DOWN, "Camera down"}, {HOS_KEY_CAM_LEFT, "Camera left"},
-                            {HOS_KEY_CAM_RIGHT, "Camera right"}, {HOS_KEY_WALK, "Walk"}, {HOS_KEY_SPRINT, "Sprint"},
-                            {HOS_KEY_OC_NOTE_L, "Ocarina note (L)"},
-                            {HOS_KEY_OC_NOTE_R, "Ocarina note (R)"}, {HOS_KEY_OC_NOTE_A, "Ocarina note (A)"},
-                            {HOS_KEY_OC_NOTE_Y, "Ocarina note (Y)"}, {HOS_KEY_OC_NOTE_X, "Ocarina note (X)"},
-                            {HOS_KEY_TOGGLE_HUD, "Toggle HUD"}};
+                            {HOS_KEY_MOVE_RIGHT, "Move right"}};
 constexpr int kControls = sizeof controls / sizeof controls[0];   // (then "Reset to defaults")
 // (Wondershot) players 2 to 4 have the Switch's buttons on their pads, and no keys, toggles, sprint or notes: the grid shows the
 // first HOS_SW_N controls, Input 1 and 2 only, and binds through their own set (host/nn_hid.c)
@@ -1591,7 +1591,7 @@ const char* pad_name(int p) {
          "D-pad left", "D-pad right", "L2", "R2"},
         {"A", "B", "X", "Y", "View", "Steam", "Menu", "L3", "R3", "L1", "R1", "D-pad up", "D-pad down", "D-pad left",
          "D-pad right", "L2", "R2"}};
-    const int face = opts.prompts ? opts.prompts - 1 : host && host->prompt_face ? host->prompt_face() : -1;
+    const int face = opts.prompts >= 1 && opts.prompts <= HOS_PROMPT_N ? opts.prompts - 1 : host && host->prompt_face ? host->prompt_face() : -1;
     return t[face >= 0 && face < HOS_PROMPT_KEYBOARD ? face + 1 : 0][p];
 }
 const char* key_name(int vk) {
@@ -2757,8 +2757,7 @@ void draw_controls(ui::Ctx& c) {
                              "selected input and Delete clears it. A button's only gamepad input stays with it: it does not move into "
                              "another's empty Input 2. The game's button icons follow after a restart.";
     const char* hint = page_row ? (page_row->hint ? page_row->hint(*page_row->value, -1) : nullptr)
-                                : "Gamepad: the D-pad moves, A binds, B goes back. Ocarina note keys are only notes while "
-                                  "the ocarina waits for one; away from it they do their other jobs.";
+                                : "Gamepad: the D-pad moves, A binds, B goes back.";
     float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;   // (the rows end above the prompts)
     if (narrow) {
         bottom = std::min(bar_top, c.h - c.safe) - 200 * s;
@@ -4386,7 +4385,7 @@ void bridge_fill(int i, MkwVkSetting* out) {
     snprintf(out->name, sizeof out->name, "%s", r.name);
     snprintf(out->tab, sizeof out->tab, "%s", r.tab >= 0 && r.tab <= TAB_PAGE ? tabs[r.tab] : "");
     out->value = *r.value, out->lo = r.lo, out->hi = r.hi, out->step = r.step;
-    out->restart = r.restart, out->fixed = row_fixed(r.value);
+    out->restart = row_needs_restart(r), out->fixed = row_fixed(r.value);
     snprintf(out->text, sizeof out->text, "%s", r.text ? r.text(out->value) : "");
 }
 // (the Upscaler row's questions, asked before menu_mu is taken: row_shown and row_fixed ask upscalers_available(), which

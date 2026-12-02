@@ -329,7 +329,7 @@ public partial class MainWindow : Window
             BuildSub.Text = id switch
             {
                 "update" => "Fetching the new release's sources from GitHub.",
-                "tools" => "Fetching the compiler and libraries the first time (a few hundred MB).",
+                "tools" => "Checking the compiler and libraries.",
                 "dump" => "Reading your game's files. They stay on your PC.",
                 "lift" => "Translating the game's code. This is the long part.",
                 "compile" => "Compiling it for your PC.",
@@ -434,7 +434,7 @@ public partial class MainWindow : Window
         InstalledStrip.Visibility = stamp != null ? Visibility.Visible : Visibility.Collapsed;
         BuildButton.Content = stamp != null ? "UPDATE WONDERSHOT" : "BUILD WONDERSHOT";
         BuildHint.Text = stamp != null ? "Updating builds again from the same game, and only recompiles what changed: it is quick. Press Play to start the game."
-                                       : "The first build takes a while (your PC recompiles the whole game, and fetches the build tools once). After that, just press Play.";
+                                       : "The first build takes a while (your PC recompiles the whole game). After that, just press Play.";
         if (stamp == null) return;
         stamp.TryGetValue("version", out var version);
         stamp.TryGetValue("built", out var built);

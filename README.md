@@ -2,8 +2,8 @@
 
 > **Alpha.** Get **WondershotBuilder** from [Releases](https://github.com/Kendoismebutmaybenot/wondershot/releases), unzip it
 > anywhere, run `WondershotBuilder.exe`, point it at your own game dump (a folder with `exefs` and `romfs`, or the game's `.nup`),
-> press Build, then Play. The first build fetches the compiler and libraries once (about 280 MB, each checked against
-> `tools.lock`), recompiles the game on your PC and sets the folder up; it takes a while and wants a fair amount of RAM. When a
+> press Build, then Play. The download carries every build tool (compiler, libraries, shader tools, CMake), so building needs no
+> internet and keeps working if an upstream address changes. The first build recompiles the game on your PC and sets the folder up; it takes a while and wants a fair amount of RAM. When a
 > newer Wondershot release is out, the builder says so and Update downloads it and rebuilds only what changed. Your game's files can
 > stay where they are (the game folder links to them) or be copied into the game folder, which then stands alone; the builder asks. The app is
 > `builder/WondershotBuilder` (WPF, .NET 8); `scripts/wonder_builder_package.py` makes its folder and zip.
@@ -22,7 +22,9 @@
 >
 > If a connection drops, try joining again or create a new room.
 >
-> TURN and direct gameplay have been tested using two instances on one PC, including different frame-rate caps. Native transport tests cover admission rejection and a replacement guest joining the same host room. The game’s numeric invite-code entry, rejection of a wrong PIN, successful entry with the correct PIN, and concurrent rooms were also confirmed in the actual game. Gameplay across separate internet connections and different router/NAT combinations still needs broader testing. Each room currently supports one host and one guest. Local multiplayer support does not mean four networked PCs are supported.
+> A room now holds as many PCs as the game's Local Wireless room asks for (up to eight), and every PC connects to every other one. Four instances on one PC have played together in Direct preferred mode: joining, playing, the hub and minigames, and the host leaving while the others carry on. Native transport tests cover a four-PC mesh, a full room, leaving, replacing and rejoining, two rooms at once with an invite code, rejection, closed rooms and host migration. Two-player TURN and direct play were tested earlier, including different frame-rate caps. Rooms of more than two PCs in Private relay, and play across separate internet connections and different router/NAT combinations, still need testing.
+>
+> Known issue: in Bellabel Park minigames, a player running above 60 fps sees "Someone's connection has become unstable." every few seconds once the minigame starts, even on a healthy connection. It is only a warning; play continues. Players at 60 fps do not see it.
 >
 > Online connection-status logging was introduced in alpha.35 and is only generated when Online multiplayer is enabled and used. Earlier releases did not include these online connection logs.
 >

@@ -42,6 +42,29 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
             self.assertEqual(output.read_text(encoding='utf-8').splitlines(), paths)
 
+    def test_unknown_compiler_cache_is_refreshed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            source = build / 'source'
+            (build / 'CMakeCache.txt').write_text('CMAKE_HOME_DIRECTORY:INTERNAL=' + str(source) + '\n', encoding='utf-8')
+            version = build / 'CMakeFiles' / '4.1.4'
+            version.mkdir(parents=True)
+            for lang in ('C', 'CXX'):
+                (version / ('CMake' + lang + 'Compiler.cmake')).write_text(
+                    'set(CMAKE_' + lang + '_COMPILER_ID "")\n', encoding='utf-8')
+            self.assertEqual(online.cmake_source_args(build, source, check_compiler=True), ['--fresh'])
+            for lang in ('C', 'CXX'):
+                (version / ('CMake' + lang + 'Compiler.cmake')).write_text(
+                    'set(CMAKE_' + lang + '_COMPILER_ID "Clang")\n', encoding='utf-8')
+            self.assertEqual(online.cmake_source_args(build, source, check_compiler=True), [])
+
+    def test_unknown_compilers_are_not_built(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(online, '_cmake_run', return_value=(0, '')) as run:
+                with self.assertRaisesRegex(online.OnlineBuildError, 'could not identify'):
+                    online._build_runtime(['cmake', '-S', 'source'], ['cmake', '--build', 'online'], [], {}, directory)
+            self.assertEqual(run.call_count, 1)
+
     def test_source_location(self):
         with tempfile.TemporaryDirectory() as directory:
             build = Path(directory)

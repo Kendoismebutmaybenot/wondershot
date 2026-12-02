@@ -15,6 +15,7 @@ import shutil
 import sys
 import zipfile
 
+sys.dont_write_bytecode = True   # (the build's own modules are imported from the package: no __pycache__ in it)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
 import tools  # noqa: E402
 from helpers import ROOT  # noqa: E402
@@ -65,7 +66,19 @@ def package(a):
     os.makedirs(stage)
     tools.install(stage, [tools.named(tools.load(), "python")])
     shutil.move(os.path.join(stage, "LongshotBuilder", "tools", "python"), os.path.join(dest, "python"))
+    # (the rest of tools.lock's windows tools, where nx2/make_wonder.py's ensure_tools looks: its dest after "/tools/")
+    rest = [t for t in tools.of_system(tools.load(), "windows-x64") if t.name != "python"]
+    tools.install(stage, rest)
+    for t in rest:
+        src = os.path.join(stage, *t.dest.split("/"))
+        target = os.path.join(dest, *t.dest.split("/tools/", 1)[-1].split("/"))
+        if os.path.isdir(target):   # (third_party: the tracked sources are there already, the prebuilt files merge into them)
+            shutil.copytree(src, target, dirs_exist_ok=True)
+        else:
+            shutil.move(src, target)
     shutil.rmtree(stage)
+    bundle_shader_tools(dest)
+    bundle_online_tools(dest)
     dll = getattr(a, "renhdrum", None)
     if dll:   # (scripts/renhdrum.py build: where nx2/make_wonder.py's assemble looks, so the player's game folder gets it)
         import renhdrum
@@ -83,6 +96,24 @@ def package(a):
     if a.zip:
         make_zip(out, a.zip)
     return 0
+
+
+def bundle_shader_tools(dest):
+    """tools/shader-tools with glslang.exe and spirv-cross.exe, made by the build's own step (ensure_shader_tools: glslang's
+    release, SPIRV-Cross compiled with the llvm-mingw already in dest), so the HDR step fetches nothing on a player's PC"""
+    sys.path.insert(0, os.path.join(dest, "nx2"))
+    import make_wonder
+    make_wonder.ensure_shader_tools(dest)
+
+
+def bundle_online_tools(dest):
+    """tools/online-tools: the pinned CMake and Ninja archives (SHA-256 and size checked) nx2/wonder_online.py takes first"""
+    sys.path.insert(0, os.path.join(dest, "nx2"))
+    import wonder_online
+    folder = os.path.join(dest, "online-tools")
+    os.makedirs(folder, exist_ok=True)
+    for spec in wonder_online.TOOLS:
+        wonder_online.archive_of(wonder_online.Path(folder), spec)   # (downloaded and checked into the folder under its own name)
 
 
 def make_zip(folder, path):

@@ -1,3 +1,4 @@
+import { WonderRoomV2, routeV2 } from './rooms_v2.mjs';
 const SIZE = 1288;
 const ZERO = '00'.repeat(SIZE);
 const TTL = 6 * 60 * 60 * 1000;
@@ -222,8 +223,8 @@ export class WonderRoom {
 }
 
 export class WonderDirectory {
-  constructor(ctx) {
-    this.ctx = ctx;
+  constructor(ctx, env) {
+    this.ctx = ctx; this.env = env || {};
     ctx.blockConcurrencyWhile(async () => { this.entries = await ctx.storage.get('entries') || {}; this.budget = await ctx.storage.get('budget') || {}; });
   }
   async fetch(request) {
@@ -233,12 +234,18 @@ export class WonderDirectory {
       if (!['create','turn'].includes(kind)) return json({error:'Invalid budget'},400);
       const day = Math.floor(now / 86400000);
       if (this.budget.day !== day) this.budget = {day,create:0,turn:0};
-      const limit = kind === 'create' ? 50 : 100;
+      // Daily ceilings, set per deployment (CREATE_LIMIT, TURN_LIMIT). A four-PC room in Private relay takes up to
+      // four TURN credentials, one per member, so the TURN ceiling is about four times the creation ceiling.
+      const configured = Number(kind === 'create' ? this.env.CREATE_LIMIT : this.env.TURN_LIMIT);
+      const limit = Number.isInteger(configured) && configured >= 0 ? configured : kind === 'create' ? 500 : 2000;
       if (this.budget[kind] >= limit) return json({error:'Daily capacity reached'},429);
       this.budget[kind]++; await this.ctx.storage.put('budget',this.budget);
       return json({ok:true});
     }
-    for (const [code, entry] of Object.entries(this.entries)) if (now - entry.seen > 30000) delete this.entries[code];
+    // A protocol 3 room's entry lasts until the room removes it or its lifetime ends (it hibernates between
+    // changes); a protocol 2 room re-publishes every few seconds, so its entry expires after 30 s of silence.
+    for (const [code, entry] of Object.entries(this.entries))
+      if (entry.expires ? now >= entry.expires : now - entry.seen > 30000) delete this.entries[code];
     if (request.method === 'POST') {
       const data = await body(request, 4000);
       if (!/^[a-f0-9]{32}$/.test(data.code)) return json({ error: 'Invalid room' }, 400);
@@ -246,7 +253,8 @@ export class WonderDirectory {
       else {
         if (!/^[a-f0-9]{2304}$/.test(data.info)) return json({ error: 'Invalid advertisement' }, 400);
         if (!this.entries[data.code] && Object.keys(this.entries).length >= 32) return json({ error: 'Room list full' }, 429);
-        this.entries[data.code] = { code: data.code, info: data.info, seen: now };
+        const expires = Number.isInteger(data.expires) && data.expires > now && data.expires <= now + 6 * 60 * 60 * 1000 ? data.expires : undefined;
+        this.entries[data.code] = { code: data.code, info: data.info, seen: now, ...(expires && { expires }) };
       }
       await this.ctx.storage.put('entries', this.entries);
       return json({ ok: true });
@@ -255,13 +263,15 @@ export class WonderDirectory {
   }
 }
 
+export { WonderRoomV2 };
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === '/health' && request.method === 'GET') return json({ service: 'wondershot-rendezvous', turn: env.TURN_ENABLED === 'true' });
+    if (url.pathname === '/health' && request.method === 'GET') return json({ service: 'wondershot-rendezvous', turn: env.TURN_ENABLED === 'true', protocols: [2, 3] });
     const ip = request.headers.get('CF-Connecting-IP');
     if (ip) {
-      const admission = request.method === 'POST' && (url.pathname === '/rooms' || url.pathname.endsWith('/join'));
+      const admission = request.method === 'POST' && (url.pathname === '/rooms' || url.pathname === '/v2/rooms' || url.pathname.endsWith('/join'));
       const limiter = admission ? env.ADMISSION_LIMIT : env.REQUEST_LIMIT;
       if (!limiter) return json({error:'Service unavailable'},503);
       const key = await hash(Math.floor(Date.now()/86400000) + ':' + ip);
@@ -270,9 +280,11 @@ export default {
     // In a private test, discovery and guest admission require the same private access
     // as creation. A discoverable room code is not an authentication credential.
     if (env.PRIVATE_TEST !== 'false' &&
-        (url.pathname === '/rooms' || /^\/rooms\/[a-f0-9]{32}\/join$/.test(url.pathname)) &&
+        (/^(\/v2)?\/rooms$/.test(url.pathname) || /^(\/v2)?\/rooms\/[a-f0-9]{32}\/join$/.test(url.pathname)) &&
         (!env.TEST_ACCESS_KEY || request.headers.get('X-Wonder-Test') !== env.TEST_ACCESS_KEY))
       return json({ error: 'Private test access required' }, 403);
+    // Protocol 3 (up to eight players) lives beside protocol 2, which released two-player clients still use.
+    if (url.pathname.startsWith('/v2/')) return await routeV2(request, env, url, randomToken) || json({ error: 'Not found' }, 404);
     if (url.pathname === '/rooms' && request.method === 'GET') {
       if (!env.DIRECTORY) return json({ rooms: [] });
       return env.DIRECTORY.getByName(env.PRIVATE_TEST === 'false' ? 'wonder-sw2-public-v1' : 'wonder-sw2-private-v1').fetch(new Request('https://directory/list'));
