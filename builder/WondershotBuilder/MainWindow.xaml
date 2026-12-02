@@ -93,7 +93,11 @@
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <StackPanel Grid.Row="0">
-                            <TextBlock Text="Set up" FontFamily="{StaticResource Display}" FontSize="24"/>
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="DeleteCacheButton" DockPanel.Dock="Right" Content="Delete build cache…"
+                                        Style="{StaticResource GlassButton}" Margin="12,0,0,0" Click="DeleteCache_Click"/>
+                                <TextBlock Text="Set up" FontFamily="{StaticResource Display}" FontSize="24" VerticalAlignment="Center"/>
+                            </DockPanel>
                             <TextBlock Margin="0,4,0,0" FontSize="13.5" Foreground="{StaticResource SoftBrush}"
                                        Text="Wondershot is built right here on your PC from your own copy of Super Mario Bros. Wonder – Nintendo Switch 2 Edition. Point the builder at it and press Build."/>
                         </StackPanel>
@@ -174,8 +178,6 @@
                                       ToolTip="When checked, the workspace is beside wonder.exe. Otherwise it is beside WondershotBuilder.exe."/>
                             <TextBlock x:Name="WorkspaceText" Margin="2,4,0,0" FontSize="11.5" Foreground="{StaticResource DimBrush}"
                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
-                            <Button x:Name="DeleteCacheButton" Content="Delete build cache…" Style="{StaticResource GlassButton}"
-                                    HorizontalAlignment="Left" Margin="2,6,0,0" Click="DeleteCache_Click"/>
                         </StackPanel>
 
                         <DockPanel Grid.Row="3" LastChildFill="False">
