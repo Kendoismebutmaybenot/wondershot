@@ -5,9 +5,7 @@ Python that runs them. No game data is involved. Python's standard library only.
 
 The publish folder is `dotnet publish builder/WondershotBuilder -c Release` (self-contained: the player installs nothing). The folder
 made is WondershotBuilder.exe, its files, and tools\\ with the gpu, host, nx2, scripts, third_party and assets the build needs,
-tools.lock, and tools\\python (tools.lock's own, fetched and checked here). The compiler and libraries (llvm-mingw, cpm, the
-prebuilt third-party files: about 230 MB) are not in it: nx2/make_wonder.py fetches them on the player's PC the first time it builds,
-each checked against tools.lock's SHA-256.
+tools.lock, tools\\python and the compiler and libraries needed for an offline Windows x64 build.
 """
 import argparse
 import os
@@ -28,6 +26,10 @@ SKIP_DIRS = {"__pycache__", ".git", "target", "work", "build", "tests", ".venv",
 SKIP_SUFFIX = (".pyc", ".pyo", ".obj", ".o", ".pdb", ".ilk", ".exe", ".dll", ".so")
 # (built on the player's PC by third_party/a64-kit/lift/build_emit.py the first time the lift runs: a checkout's copy stays out)
 SKIP_NAMES = {"a64emit.dll", "a64emit.dll.sha1"}
+# Alpha.44's updater refuses packages expanding beyond this size. Keep new releases compatible with it.
+LEGACY_EXPANDED_LIMIT = 2 * (600 << 20)
+LEGACY_ZIP_LIMIT = 600 << 20
+UNUSED_MINGW_TARGETS = ("aarch64-w64-mingw32", "armv7-w64-mingw32", "i686-w64-mingw32")
 
 
 def copy_tree(src, dst):
@@ -79,6 +81,8 @@ def package(a):
     shutil.rmtree(stage)
     bundle_shader_tools(dest)
     bundle_online_tools(dest)
+    trim_mingw(dest)
+    remove_build_artifacts(dest)
     dll = getattr(a, "renhdrum", None)
     if dll:   # (scripts/renhdrum.py build: where nx2/make_wonder.py's assemble looks, so the player's game folder gets it)
         import renhdrum
@@ -116,13 +120,39 @@ def bundle_online_tools(dest):
         wonder_online.archive_of(wonder_online.Path(folder), spec)   # (downloaded and checked into the folder under its own name)
 
 
+def trim_mingw(dest):
+    """The Windows builder targets x86-64; other target sysroots are not used by its compiler."""
+    for target in UNUSED_MINGW_TARGETS:
+        shutil.rmtree(os.path.join(dest, "llvm-mingw", target))
+
+
+def remove_build_artifacts(dest):
+    """The emitter is built locally, and CPM's sample shaders are not needed by the build."""
+    emitter = os.path.join(dest, "third_party", "a64-kit", "lift")
+    for name in ("a64emit.dll", "a64emit.dll.sha1", "a64emit.lib"):
+        path = os.path.join(emitter, name)
+        if os.path.isfile(path):
+            os.remove(path)
+    for folder, _, files in os.walk(os.path.join(dest, "cpm")):
+        for name in files:
+            if name.lower().endswith(".spv"):
+                os.remove(os.path.join(folder, name))
+
+
 def make_zip(folder, path):
     root = os.path.basename(folder.rstrip("\\/"))
+    size = sum(os.path.getsize(os.path.join(d, n)) for d, _, names in os.walk(folder) for n in names)
+    if size > LEGACY_EXPANDED_LIMIT:
+        raise ValueError("Builder package expands to %d bytes; alpha.44's updater permits at most %d" %
+                         (size, LEGACY_EXPANDED_LIMIT))
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for d, _, names in os.walk(folder):
             for n in sorted(names):
                 full = os.path.join(d, n)
                 z.write(full, os.path.join(root, os.path.relpath(full, folder)))
+    if os.path.getsize(path) > LEGACY_ZIP_LIMIT:
+        os.remove(path)
+        raise ValueError("Builder ZIP exceeds alpha.44's download size limit of %d bytes" % LEGACY_ZIP_LIMIT)
     print("%s: %d MB" % (path, os.path.getsize(path) >> 20))
 
 
