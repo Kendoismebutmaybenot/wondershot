@@ -760,6 +760,51 @@ def patch_wonder_rail_count(s):
     return out
 
 
+# LiftNormalMove (enter f_8156f7a0, update f_8156f9d0) places its lift at base + amplitude * sin(start + speed *
+# count) with the same 60 Hz 32-bit count (+120). Above 60 FPS the lift stood still one update and moved two
+# frames' worth the next, and a rider taking the floor's move as its speed got twice the lift's speed every other
+# update: Goomba Mario was thrown off a horizontal lift as it started (#36). The count goes through
+# hos_rail_count_smooth like SetRailPosByGlobalCount's (the node, x19 on enter and x20 on update, as its key).
+WONDER_LIFT_COUNT_SITES = (("void f_8156f7a0(Ctx *__restrict A64_NOESC c) {\n", "c->x[19]"),
+                           ("void f_8156f9d0(Ctx *__restrict A64_NOESC c) {\n", "c->x[20]"))
+WONDER_LIFT_COUNT_CONVERT = ("    { uint32_t _a[4],_r[4]={0}; memcpy(_a,c->vreg[1],16); for(int _i=0;_i<1;_i++) "
+                             "_r[_i]=(uint32_t)recomp_fixed_to_fp(_a[_i],32,32,0,1,c->fpcr,&c->fpsr); "
+                             "a64_vst16(c->vreg[1],_r); }\n")
+WONDER_LIFT_COUNT_SMOOTH = r"""    {
+    const uint32_t lift_count = (uint32_t)c->vreg[1][0];
+    const uint64_t step_at = hos_step_info_addr;
+    float step = 1.0f;
+    if (step_at) { uint32_t bits = recomp_load32(c, step_at); memcpy(&step, &bits, 4); }
+    const float at = (float)hos_rail_count_smooth(NODE, lift_count, step);
+""" + WONDER_LIFT_COUNT_CONVERT + r"""    uint32_t at_bits;
+    memcpy(&at_bits, &at, 4);
+    c->vreg[1][0] = at_bits;
+    }
+"""
+
+
+def patch_wonder_lift_count(s):
+    out = s
+    for head, node in WONDER_LIFT_COUNT_SITES:
+        at = out.find(head)
+        if at < 0:
+            continue
+        end = out.find("\n}\n", at)
+        body = out[at:end]
+        if "hos_rail_count_smooth" in body:
+            continue
+        if body.count(WONDER_LIFT_COUNT_CONVERT) != 1:
+            raise RuntimeError("LiftNormalMove: %s changed shape" % head.split("(")[0][5:])
+        body = body.replace(WONDER_LIFT_COUNT_CONVERT, WONDER_LIFT_COUNT_SMOOTH.replace("NODE", node), 1)
+        out = out[:at] + body + out[end:]
+    if out != s and "extern double hos_rail_count_smooth" not in out:
+        decl = WONDER_RAIL_COUNT_DECL
+        if "extern volatile uint64_t hos_step_info_addr;\n" in out:
+            decl = decl.split("\n", 1)[1]
+        out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
+    return out
+
+
 # QueryKeepBoolTrueByTimer must keep the update which crosses its deadline.
 # Linked Blewbirds feed this pulse into a held-condition delay of the same length.
 # Testing only the new time drops the pulse before that delay can finish unless the
@@ -2043,6 +2088,10 @@ def patch_file(s, name, protect_hearts=False):
     if rail_count != out:
         lines.append("oot_patches: Wonder rail objects placed between 60 Hz counts in " + name)
         out = rail_count
+    lift_count = patch_wonder_lift_count(out)
+    if lift_count != out:
+        lines.append("oot_patches: Wonder sine lifts placed between 60 Hz counts in " + name)
+        out = lift_count
     pulse = patch_wonder_timer_pulse(out)
     if pulse != out:
         lines.append("oot_patches: Wonder timer pulses retain the deadline crossing in " + name)

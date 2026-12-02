@@ -532,13 +532,17 @@ double hos_rail_count_smooth(uint64_t node, uint32_t count, float step) {
         rail_tracks[t].part = 0.0f;
         rail_tracks[t].moving = 0;
     } else if (count != rail_tracks[t].count) {
+        /* (one up: carry what the frame counter itself carries past the new count, this update's step on top
+           of the part reached, less the frame; at 120 that is 0 every time, at 90 or 144 it is not) */
+        const float carried = rail_tracks[t].part + step - 1.0f;
         rail_tracks[t].moving = count == rail_tracks[t].count + 1u;
         rail_tracks[t].count = count;
-        rail_tracks[t].part = 0.0f;
-    } else if (rail_tracks[t].moving) {
+        rail_tracks[t].part = rail_tracks[t].moving && carried > 0.0f && carried < 1.0f ? carried : 0.0f;
+        if (rail_tracks[t].part > 0.0f) out += rail_tracks[t].part < 0.999f ? rail_tracks[t].part : 0.999f;
+    } else if (rail_tracks[t].part < 2.0f) {   /* (counted while still too, so the first move carries right) */
         rail_tracks[t].part += step;
         if (rail_tracks[t].part >= 2.0f) rail_tracks[t].moving = 0;
-        else out += rail_tracks[t].part < 0.999f ? rail_tracks[t].part : 0.999f;
+        else if (rail_tracks[t].moving) out += rail_tracks[t].part < 0.999f ? rail_tracks[t].part : 0.999f;
     }
     __atomic_store_n(&rail_smooth_lock, 0, __ATOMIC_RELEASE);
     return out;
