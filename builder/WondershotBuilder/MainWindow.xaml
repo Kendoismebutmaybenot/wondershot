@@ -115,7 +115,8 @@
                             </StackPanel>
                         </Grid>
 
-                        <StackPanel Grid.Row="2" Margin="0,16,0,0">
+                        <ScrollViewer Grid.Row="2" Margin="0,16,0,6" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel>
                             <Border x:Name="StatusPill" CornerRadius="6" Padding="14,10" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource EdgeBrush}" BorderThickness="1">
                                 <StackPanel Orientation="Horizontal">
                                     <Grid Width="20" Height="20" Margin="0,0,12,0" VerticalAlignment="Center">
@@ -180,6 +181,7 @@
                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
 
+                        </ScrollViewer>
                         <DockPanel Grid.Row="3" LastChildFill="False">
                             <TextBlock x:Name="BuildHint" DockPanel.Dock="Left" Width="262" FontSize="12.5" Foreground="{StaticResource DimBrush}" VerticalAlignment="Center"
                                        Text="The first build takes a while (your PC recompiles the whole game). After that, just press Play."/>

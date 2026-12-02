@@ -1,12 +1,15 @@
 """Finish a verified Builder update after its running process exits."""
 import argparse
 import ctypes
+import filecmp
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import traceback
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -33,7 +36,7 @@ def wait_for_exit(pid):
         kernel.CloseHandle(handle)
 
 
-def replace_files(source, target):
+def replace_files(source, target, progress=lambda percent: None):
     source, target = Path(source).resolve(), Path(target).resolve()
     if source == target or source in target.parents or target in source.parents:
         raise ValueError('The update and installed Builder folders must be separate.')
@@ -61,8 +64,15 @@ def replace_files(source, target):
     transaction = Path(tempfile.mkdtemp(prefix='.builder-update-', dir=target))
     changed = []
     try:
-        for rel in files:
+        last = -1
+        for index, rel in enumerate(files):
+            percent = 100 * index // len(files)
+            if percent != last:
+                progress(percent)
+                last = percent
             dest, backup = target / rel, transaction / 'old' / rel
+            if dest.is_file() and filecmp.cmp(source / rel, dest, shallow=False):
+                continue
             fresh = transaction / 'new' / rel
             fresh.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source / rel, fresh)
@@ -71,21 +81,36 @@ def replace_files(source, target):
                 backup.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(dest, backup)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(fresh, dest)
+            replace_with_retry(fresh, dest)
             changed.append((rel, existed))
-    except BaseException:
-        try:
-            for rel, existed in reversed(changed):
+    except BaseException as original:
+        failures = []
+        for rel, existed in reversed(changed):
+            try:
                 if existed:
-                    os.replace(transaction / 'old' / rel, target / rel)
+                    replace_with_retry(transaction / 'old' / rel, target / rel)
                 else:
                     (target / rel).unlink()
-        except OSError as error:
-            raise OSError(f'The previous Builder could not be restored. Backup: {transaction}') from error
+            except OSError as error:
+                failures.append(str(error))
+        if failures:
+            raise OSError(f'{original}\nRestore failed: {failures[0]}\nBackup: {transaction}') from original
         shutil.rmtree(transaction)
         raise
     shutil.rmtree(transaction)
+    progress(100)
     return target / 'WondershotBuilder.exe'
+
+
+def replace_with_retry(source, target):
+    for attempt in range(6):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError as error:
+            if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 5:
+                raise
+            time.sleep(0.2 * (attempt + 1))
 
 
 def main():
@@ -96,14 +121,29 @@ def main():
     source = Path(__file__).resolve().parents[2]
     target = Path(args.target).resolve()
     try:
-        wait_for_exit(args.wait_pid)
-        exe = replace_files(source, target)
+        with subprocess.Popen([str(source / 'WondershotBuilder.exe'), '--update-progress'],
+                              stdin=subprocess.PIPE, text=True) as viewer:
+            def report(percent):
+                try:
+                    viewer.stdin.write(str(percent) + '\n')
+                    viewer.stdin.flush()
+                except OSError:
+                    pass
+            try:
+                wait_for_exit(args.wait_pid)
+                exe = replace_files(source, target, report)
+            finally:
+                try:
+                    viewer.stdin.close()
+                except OSError:
+                    pass
+                viewer.stdin = None
         # The reopened Builder removes this temporary download after we exit.
         (source / 'builder_update_target.txt').write_text(str(target), encoding='utf-8')
         subprocess.Popen([str(exe), '--cleanup-builder-update', str(source), str(os.getpid())], cwd=target)
     except Exception as error:
         log = source / 'builder-update.log'
-        log.write_text(str(error), encoding='utf-8')
+        log.write_text(traceback.format_exc(), encoding='utf-8')
         ctypes.windll.user32.MessageBoxW(None, f'The Builder update could not be completed.\n\n{error}\n\nDetails: {log}',
                                         'Wondershot Builder', 0x10)
         return 1

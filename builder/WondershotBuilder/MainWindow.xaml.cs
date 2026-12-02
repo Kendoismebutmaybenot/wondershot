@@ -514,7 +514,12 @@ public partial class MainWindow : Window
         SaveSettings();
         var updater = new Runner(tools, ["--update-builder", builderUpdateTag]);
         string? exe = null;
-        updater.Line += line => { if (line.StartsWith("@@builder-ready ")) exe = line[16..]; };
+        updater.Line += line =>
+        {
+            if (line.StartsWith("@@builder-ready ")) exe = line[16..];
+            else if (line.StartsWith("@@builder-progress "))
+                Dispatcher.BeginInvoke(() => BuilderUpdateButton.Content = line["@@builder-progress ".Length..]);
+        };
         updater.Finished += why => Dispatcher.BeginInvoke(() =>
         {
             if (why == null && exe != null)

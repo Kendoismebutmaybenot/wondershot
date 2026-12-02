@@ -324,7 +324,12 @@ def extract_builder(archive, dest):
         if not entries or sum(e.file_size for e in entries) > 3 * BUILDER_MAX:
             raise ValueError("The Builder ZIP is empty or expands beyond the update size limit.")
         root = entries[0].filename.split("/")[0]
-        for entry in entries:
+        last = -1
+        for index, entry in enumerate(entries):
+            percent = index * 100 // len(entries)
+            if percent != last:
+                say("@@builder-progress", "Unpacking", str(percent) + "%")
+                last = percent
             parts = entry.filename.rstrip("/").split("/")
             if (parts[0] != root or any(not p or p in (".", "..") or "\\" in p or ntpath.isreserved(p) for p in parts)
                     or stat.S_ISLNK(entry.external_attr >> 16) or (len(parts) == 1 and not entry.is_dir())):
@@ -364,12 +369,17 @@ def install_builder(tools, tag):
             if address.scheme != "https" or address.hostname not in ("github.com", "release-assets.githubusercontent.com",
                                                                        "objects.githubusercontent.com"):
                 raise ValueError("The Builder ZIP download left GitHub.")
+            last = -1
             while chunk := response.read(1 << 20):
                 got += len(chunk)
                 if got > size:
                     raise ValueError("The Builder ZIP is larger than GitHub reported.")
                 digest.update(chunk)
                 output.write(chunk)
+                percent = got * 100 // size
+                if percent != last:
+                    say("@@builder-progress", "Downloading", str(percent) + "%")
+                    last = percent
         if got != size or digest.hexdigest() != expected_hash:
             raise ValueError("The Builder ZIP did not match GitHub's SHA-256 and size.")
         staged = os.path.join(temp, "unpacked")

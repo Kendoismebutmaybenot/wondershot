@@ -1,7 +1,7 @@
 <Application x:Class="WondershotBuilder.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             StartupUri="MainWindow.xaml">
+             >
     <!-- Quiet look, after the SuperWonders launcher: a near-black backdrop, flat frosted panels, one royal-blue accent (the flower's deep blue) -->
     <Application.Resources>
         <Color x:Key="Pink">#4E86EC</Color>

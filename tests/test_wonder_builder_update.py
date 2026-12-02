@@ -62,8 +62,11 @@ class BuilderUpdateTests(unittest.TestCase):
               contextlib.redirect_stdout(io.StringIO()) as out):
             wonder.install_builder(str(self.tools), NEW)
         prefix = "@@builder-ready "
-        self.assertTrue(out.getvalue().startswith(prefix))
-        installed = Path(out.getvalue()[len(prefix):].strip())
+        lines = out.getvalue().splitlines()
+        self.assertIn("@@builder-progress Downloading 100%", lines)
+        self.assertTrue(any(line.startswith("@@builder-progress Unpacking ") for line in lines))
+        self.assertTrue(lines[-1].startswith(prefix))
+        installed = Path(lines[-1][len(prefix):])
         self.assertEqual(installed.read_bytes(), b"fixture")
         self.assertEqual(installed.parent.parent, self.base / "WondershotBuilder-updates")
         self.assertEqual(wonder.builder_release(installed.parent), NEW)

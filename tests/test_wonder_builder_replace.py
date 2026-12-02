@@ -74,6 +74,16 @@ class BuilderReplaceTests(unittest.TestCase):
             updater.replace_files(self.source, self.target)
         self.assertEqual(self.contents(), before)
 
+    def test_identical_locked_dll_is_skipped_and_progress_finishes(self):
+        rel = 'D3DCompiler_47_cor3.dll'
+        for folder in (self.target, self.source):
+            (folder / rel).write_bytes(b'identical runtime')
+        progress = []
+        with (self.target / rel).open('rb'):
+            updater.replace_files(self.source, self.target, progress.append)
+        self.assertEqual(progress, sorted(set(progress)))
+        self.assertEqual((progress[0], progress[-1]), (0, 100))
+
     def test_downgrade_and_overlapping_folders_are_rejected(self):
         before = self.contents()
         (self.target / 'builder_version.txt').write_text('v0.1.1-alpha.35', encoding='utf-8')
