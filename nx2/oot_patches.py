@@ -652,6 +652,45 @@ def patch_wonder_player_counter(s):
     return out
 
 
+# GetSnakePoleInfo (the Wonder's snake poles, Pole Block Passage) builds the pole's shape from
+# the tip's path: once the tip is 0.5 from the last bend, f_81768c30 classifies the tip's move
+# since the previous update (atan2 of current - previous, +84) into four directions, and a new
+# direction records a bend. Above 60 FPS some updates do not move the tip (the Wonder's 60 Hz
+# event performer moves it every other update), atan2(0, 0) reads as 0 degrees, and the pole
+# records false bends in that direction. No move is no turn: keep the current direction.
+WONDER_SNAKE_DIR_HEAD = "void f_81768c30(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SNAKE_DIR_CALL = "c->x[30] = 0x81768c58ULL; f_844240d0(c);\n"
+WONDER_SNAKE_DIR_HOLD = r"""    {
+    uint32_t dx_bits, dy_bits;
+    memcpy(&dx_bits, c->vreg[1], 4);
+    memcpy(&dy_bits, c->vreg[0], 4);
+    if (((dx_bits | dy_bits) & 0x7fffffffu) == 0 && hos_snake_dir_still(c->x[0])) {
+        uint32_t bend = recomp_load32(c, c->x[0] + 60);
+        uint32_t dir = recomp_load32(c, c->x[0] + 564 + (bend < 17 ? bend * 4ULL : 0));
+        if (dir < 4) { c->x[0] = dir; goto L_81768cc4; }
+    }
+    }
+"""
+WONDER_SNAKE_DIR_DECL = "extern int hos_snake_dir_still(uint64_t);\n"
+
+
+def patch_wonder_snake_dir(s):
+    at = s.find(WONDER_SNAKE_DIR_HEAD)
+    if at < 0:
+        return s
+    end = s.find("\n}\n", at)
+    body = s[at:end]
+    if "hos_snake_dir_still" in body:
+        return s
+    if body.count(WONDER_SNAKE_DIR_CALL) != 1 or body.count("L_81768cc4:;") != 1:
+        raise RuntimeError("GetSnakePoleInfo direction: f_81768c30 changed shape")
+    body = body.replace(WONDER_SNAKE_DIR_CALL, WONDER_SNAKE_DIR_HOLD + WONDER_SNAKE_DIR_CALL, 1)
+    out = s[:at] + body + s[end:]
+    if WONDER_SNAKE_DIR_DECL not in out:
+        out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_SNAKE_DIR_DECL, 1)
+    return out
+
+
 # QueryKeepBoolTrueByTimer must keep the update which crosses its deadline.
 # Linked Blewbirds feed this pulse into a held-condition delay of the same length.
 # Testing only the new time drops the pulse before that delay can finish unless the
@@ -1923,6 +1962,10 @@ def patch_file(s, name, protect_hearts=False):
     if player_counter != out:
         lines.append("oot_patches: Wonder player counters carry fractional ticks in " + name)
         out = player_counter
+    snake_dir = patch_wonder_snake_dir(out)
+    if snake_dir != out:
+        lines.append("oot_patches: Wonder snake poles keep their direction on still updates in " + name)
+        out = snake_dir
     pulse = patch_wonder_timer_pulse(out)
     if pulse != out:
         lines.append("oot_patches: Wonder timer pulses retain the deadline crossing in " + name)

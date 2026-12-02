@@ -490,6 +490,18 @@ void hos_commit_init(void) {
     if (after && atoi(after) > 0) CreateThread(NULL, 0, stats_after, (void *)(uintptr_t)atoi(after), 0, NULL);
 }
 
+/* (Wonder) A snake pole's tip did not move since the previous update while its shape is due a bend
+   (nx2/oot_patches.py, patch_wonder_snake_dir): 1 keeps the pole's current direction. HOS_SNAKE_DIR_HOLD=0
+   classifies the still move as the game does (for comparing). */
+static int snake_dir_hold = -1;
+int hos_snake_dir_still(uint64_t node) {
+    (void)node;
+    if (snake_dir_hold < 0) {
+        const char *e = getenv("HOS_SNAKE_DIR_HOLD");
+        snake_dir_hold = !(e && e[0] == '0');
+    }
+    return snake_dir_hold;
+}
 /* ---- stand-ins --------------------------------------------------------------------------------------------- */
 /* HOS_PROFILE_EVERY=<seconds> (in place of TOTKPort's hos_prof.c): every interval, the process's busiest threads and their
    share of a core (guest threads by their guest names, host threads by their descriptions): which one a frame rate
