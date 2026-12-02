@@ -632,6 +632,39 @@ def extract_nup(game, dump):
 GAME_PATH = [""]   # (the --game the build was started with: written into the folder's wondershot_version.txt)
 
 
+def nup_dump(game, work):
+    """Publish a new extraction only after it succeeds. Keep legacy dumps for games linked to them."""
+    info = os.stat(game)
+    key = repr((os.path.normcase(os.path.realpath(game)), info.st_size, info.st_mtime_ns))
+    dump = os.path.join(work, "dump-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24])
+    if os.path.isdir(dump):
+        say("Using completed NUP extraction:", dump)
+        return dump
+    legacy = os.path.join(work, "dump")
+    exefs, romfs, dlc = dump_folders(legacy)
+    if exefs and romfs and os.path.isfile(os.path.join(exefs, "main")) and not romfs_boot_error(romfs, dlc):
+        return legacy
+    if os.path.isdir(legacy):
+        say("Incomplete NUP extraction kept at %s; extracting again." % legacy)
+    os.makedirs(work, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="nup-", dir=work) as staging:
+        extracted = os.path.join(staging, "dump")
+        os.mkdir(extracted)
+        extract_nup(game, extracted)
+        exefs, romfs, dlc = dump_folders(extracted)
+        if not exefs or not romfs:
+            fail("The .nup held no exefs and romfs: is it the game's base package?")
+        error = romfs_boot_error(romfs, dlc)
+        if error:
+            fail(error)
+        try:
+            os.rename(extracted, dump)
+        except FileExistsError:
+            if not os.path.isdir(dump):
+                raise
+    return dump
+
+
 def build(game, out, work, tools, jobs, update=None, files="link"):
     t0 = time.time()
     GAME_PATH[0] = game
@@ -647,11 +680,7 @@ def build(game, out, work, tools, jobs, update=None, files="link"):
             fail("The folder %s has no exefs and romfs folders." % game)
         stage("dump", "Reading your game's files")
     else:
-        dump = os.path.join(work, "dump")
-        if not os.path.isdir(os.path.join(dump, "exefs", "main")) and not os.path.exists(os.path.join(dump, "exefs", "main")):
-            shutil.rmtree(dump, ignore_errors=True)
-            os.makedirs(dump, exist_ok=True)
-            extract_nup(game, dump)
+        dump = nup_dump(game, work)
         exefs, romfs, dlc = dump_folders(dump)
         if not exefs or not romfs:
             fail("The .nup held no exefs and romfs: is it the game's base package?")
@@ -1138,7 +1167,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--game")
     ap.add_argument("--out")
-    ap.add_argument("--work")
+    ap.add_argument("--work", help="build workspace (defaults to build-workspace inside --out)")
     ap.add_argument("--tools")
     ap.add_argument("--jobs", type=int, default=0)
     ap.add_argument("--check", action="store_true")
@@ -1151,7 +1180,7 @@ def main():
     ap.add_argument("--update-url")
     a = ap.parse_args()
     tools = a.tools or os.environ.get("WONDERSHOT_TOOLS") or default_tools()
-    work = a.work or os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "WondershotBuilder", "work")
+    work = a.work or (os.path.join(a.out, "build-workspace") if a.out else None)
     if a.check_update:
         check_update(tools)
         return 0

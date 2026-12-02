@@ -30,10 +30,11 @@ public partial class MainWindow : Window
 {
     sealed record Settings(string? Game, string? Out, bool Copy = false, bool PortableWorkspace = true);
 
-    const string AppDataWorkspace = @"%LOCALAPPDATA%\WondershotBuilder\work";
     const string WorkspaceDirectory = "build-workspace";
-    static readonly string SettingsPath = Path.Combine(
+    static readonly string SettingsPath = Path.Combine(AppContext.BaseDirectory, "settings.json");
+    static readonly string LegacySettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WondershotBuilder", "settings.json");
+    static readonly string LogsDir = Path.Combine(AppContext.BaseDirectory, "logs");
 
     readonly Tools? tools = Tools.Find();
     readonly ObservableCollection<Step> steps = new()
@@ -46,29 +47,6 @@ public partial class MainWindow : Window
     readonly StringBuilder log = new();
     StreamWriter? logFile;   // (every build's lines, as they come: a logs folder beside the Builder, one build-<time>.log each)
     string? logPath;
-    /// The logs folder beside WondershotBuilder.exe, where a player looks first. A Builder in a folder it can't write to (Program
-    /// Files) keeps them in %LOCALAPPDATA%\WondershotBuilder\logs instead.
-    static string? logsDir;
-    static string LogsDir
-    {
-        get
-        {
-            if (logsDir != null) return logsDir;
-            var beside = Path.Combine(AppContext.BaseDirectory, "logs");
-            try
-            {
-                Directory.CreateDirectory(beside);
-                var probe = Path.Combine(beside, ".write-test");
-                File.WriteAllText(probe, "");
-                File.Delete(probe);
-                return logsDir = beside;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return logsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WondershotBuilder", "logs");
-            }
-        }
-    }
     Runner? runner, checker;
     string? game;
     string outDir;
@@ -87,7 +65,8 @@ public partial class MainWindow : Window
         outDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Games", "Wondershot");
         try
         {
-            if (File.Exists(SettingsPath) && JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsPath)) is { } s)
+            var path = File.Exists(SettingsPath) ? SettingsPath : LegacySettingsPath;
+            if (File.Exists(path) && JsonSerializer.Deserialize<Settings>(File.ReadAllText(path)) is { } s)
             {
                 if (!string.IsNullOrWhiteSpace(s.Out)) outDir = s.Out;
                 if (s.Copy) FilesCopy.IsChecked = true;
@@ -219,11 +198,12 @@ public partial class MainWindow : Window
         return selected;
     }
 
-    string? BuildWorkspace() => PortableWorkspace.IsChecked == true ? Path.Combine(outDir, WorkspaceDirectory) : null;
+    string BuildWorkspace() => Path.Combine(
+        PortableWorkspace.IsChecked == true ? outDir : AppContext.BaseDirectory, WorkspaceDirectory);
 
     void RefreshWorkspacePath()
     {
-        var path = BuildWorkspace() ?? AppDataWorkspace;
+        var path = BuildWorkspace();
         WorkspaceText.Text = path;
         WorkspaceText.ToolTip = path;
     }
@@ -234,11 +214,43 @@ public partial class MainWindow : Window
         SaveSettings();
     }
 
+    async void DeleteCache_Click(object sender, RoutedEventArgs e)
+    {
+        if (building || updatingBuilder) return;
+        var workspace = BuildWorkspace();
+        var cache = Path.Combine(workspace, "sa");
+        if (!Directory.Exists(cache))
+        {
+            MessageBox.Show(this, "There is no build cache in the selected workspace.", "Wondershot Builder");
+            return;
+        }
+        if (MessageBox.Show(this, $"Delete the compiled build cache here?\n\n{cache}\n\nThe next build will take longer. Extracted game files and saves are kept.",
+                            "Delete build cache", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        DeleteCacheButton.IsEnabled = false;
+        try
+        {
+            await Task.Run(() =>
+            {
+                if ((File.GetAttributes(workspace) & FileAttributes.ReparsePoint) != 0 ||
+                    (File.GetAttributes(cache) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("The workspace or cache is a link. Choose a workspace stored in a regular folder.");
+                Directory.Delete(cache, recursive: true);
+            });
+            MessageBox.Show(this, "Build cache deleted.", "Wondershot Builder");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, "Could not delete the build cache. " + ex.Message, "Wondershot Builder");
+        }
+        finally { DeleteCacheButton.IsEnabled = true; }
+    }
+
     void SaveSettings()
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new Settings(
                 game, outDir, FilesCopy.IsChecked == true, PortableWorkspace.IsChecked == true)));
         }
@@ -264,15 +276,14 @@ public partial class MainWindow : Window
 
     void StartBuild(params string[] extra)
     {
-        if (tools == null || game == null || !gameOk || updatingBuilder) return;
+        if (tools == null || game == null || !gameOk || updatingBuilder || !DeleteCacheButton.IsEnabled) return;
         var copy = FilesCopy.IsChecked == true;
         var work = BuildWorkspace();
-        var args = new List<string> { "--game", game, "--out", outDir, "--game-files", copy ? "copy" : "link" };
-        if (work != null) args.AddRange(["--work", work]);
+        var args = new List<string> { "--game", game, "--out", outDir, "--work", work, "--game-files", copy ? "copy" : "link" };
         args.AddRange(extra);
         SaveSettings();
         log.Clear();
-        OpenLogFile(work ?? AppDataWorkspace);
+        OpenLogFile(work);
         buildWarning = null;
         LogBox.Clear();
         Bar.Value = 0;

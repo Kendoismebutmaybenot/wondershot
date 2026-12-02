@@ -31,8 +31,10 @@
 > If reporting a problem, include the Wondershot version, the selected connection mode and the relevant connection-status/error lines from `logs/wondershot.log`. Logs and copied bug reports automatically hide your home folder, account name in paths, IP addresses and labelled online names and credentials. Share the log, rather than profiles or other user files.
 
 By default, the Builder reuses `build-workspace` inside the Wondershot install folder, alongside `wonder.exe`. Clear
-**Store the build workspace in the install folder** to use `%LOCALAPPDATA%\WondershotBuilder\work`.
-If you use linked game files with a `.nup`, keep the workspace's `dump` folder in place so the installed game can read its assets.
+**Store the build workspace in the install folder** to use `build-workspace` beside `WondershotBuilder.exe`.
+The Builder also saves its settings and logs beside its executable. Extract the Builder to a folder you can write to.
+**Delete build cache** clears the selected workspace's compiler output. If you use linked game files with a `.nup`, keep its extracted
+dump in place so the installed game can read its assets. The Builder keeps those files when clearing the cache.
 
 When **Update Builder app** appears, it downloads the new Builder and replaces the installed Builder in place.
 **Update Wondershot** rebuilds the playable game.

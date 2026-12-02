@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SPEC = importlib.util.spec_from_file_location("make_wonder", Path(__file__).resolve().parents[1] / "nx2" / "make_wonder.py")
@@ -70,6 +71,32 @@ class RomfsLayerTests(unittest.TestCase):
         self.assertEqual(wonder.layer_space(str(self.dst), str(self.base), str(self.addon), "link"), 0)
         self.assertEqual(wonder.layer_space(str(self.dst), str(self.base), str(self.addon), "copy"),
                          len(b"switch 2 copy") + len(b"base only") + len(b"heap") + len(b"3"))
+
+
+class NupCacheTests(unittest.TestCase):
+    def test_interrupted_extraction_is_retried_without_removing_legacy_dump(self):
+        with tempfile.TemporaryDirectory() as temp:
+            nup, work = Path(temp) / "game.nup", Path(temp) / "work"
+            nup.touch()
+            write(work, "dump/exefs/main", b"legacy")
+
+            def extract(game, dest):
+                write(dest, "exefs/main", b"new")
+                if interrupted:
+                    raise SystemExit(1)
+                write(dest, "romfs/" + HEAP, b"heap")
+
+            interrupted = True
+            with patch.object(wonder, "extract_nup", side_effect=extract) as extractor:
+                with self.assertRaises(SystemExit):
+                    wonder.nup_dump(str(nup), str(work))
+                self.assertEqual(list(work.iterdir()), [work / "dump"])
+                interrupted = False
+                result = wonder.nup_dump(str(nup), str(work))
+                self.assertEqual(wonder.nup_dump(str(nup), str(work)), result)
+                self.assertEqual(extractor.call_count, 2)
+            self.assertEqual((Path(result) / "romfs" / HEAP).read_bytes(), b"heap")
+            self.assertEqual((work / "dump/exefs/main").read_bytes(), b"legacy")
 
 
 if __name__ == "__main__":

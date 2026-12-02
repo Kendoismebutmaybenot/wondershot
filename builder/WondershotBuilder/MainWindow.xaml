@@ -171,9 +171,11 @@
                             <TextBlock Text="BUILD WORKSPACE" Style="{StaticResource SectionLabel}" Margin="2,12,0,6"/>
                             <CheckBox x:Name="PortableWorkspace" Content="Store the build workspace in the install folder" IsChecked="True" Margin="2,0,0,0"
                                       Foreground="{StaticResource SoftBrush}" FontSize="13.5" Click="PortableWorkspace_Click"
-                                      ToolTip="Stores the files used for recompilation beside wonder.exe. The Builder reuses them for updates."/>
+                                      ToolTip="When checked, the workspace is beside wonder.exe. Otherwise it is beside WondershotBuilder.exe."/>
                             <TextBlock x:Name="WorkspaceText" Margin="2,4,0,0" FontSize="11.5" Foreground="{StaticResource DimBrush}"
                                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                            <Button x:Name="DeleteCacheButton" Content="Delete build cache…" Style="{StaticResource GlassButton}"
+                                    HorizontalAlignment="Left" Margin="2,6,0,0" Click="DeleteCache_Click"/>
                         </StackPanel>
 
                         <DockPanel Grid.Row="3" LastChildFill="False">
