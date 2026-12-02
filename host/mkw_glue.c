@@ -490,6 +490,9 @@ void hos_commit_init(void) {
     if (after && atoi(after) > 0) CreateThread(NULL, 0, stats_after, (void *)(uintptr_t)atoi(after), 0, NULL);
 }
 
+/* (Wonder) The guest address of the frame's step in the frame info record, set every frame by the lifted frame
+   function (nx2/oot_patches.py, patch_wonder_step_info); read by patch_wonder_rail_count. */
+volatile uint64_t hos_step_info_addr = 0;
 /* (Wonder) A snake pole's tip did not move since the previous update while its shape is due a bend
    (nx2/oot_patches.py, patch_wonder_snake_dir): 1 keeps the pole's current direction. HOS_SNAKE_DIR_HOLD=0
    classifies the still move as the game does (for comparing). */
@@ -501,6 +504,44 @@ int hos_snake_dir_still(uint64_t node) {
         snake_dir_hold = !(e && e[0] == '0');
     }
     return snake_dir_hold;
+}
+/* (Wonder) SetRailPosByGlobalCount's 32-bit count advances once per 60 Hz frame (nx2/oot_patches.py,
+   patch_wonder_rail_count): while it goes up by one a frame, the part of the frame run since it last changed
+   (the summed frame steps, under one) is added, so the object moves every update above 60 FPS. A count that
+   changes otherwise, or stops for two frames, is passed as it is; at 60 FPS the part is never under one.
+   HOS_RAIL_SMOOTH=0 passes every count as it is (for comparing). */
+static int rail_smooth_on = -1;
+static volatile int32_t rail_smooth_lock;
+static struct { uint64_t node; uint32_t count; float part; int moving; } rail_tracks[128];
+static uint32_t rail_tracks_next;
+double hos_rail_count_smooth(uint64_t node, uint32_t count, float step) {
+    if (rail_smooth_on < 0) {
+        const char *e = getenv("HOS_RAIL_SMOOTH");
+        rail_smooth_on = !(e && e[0] == '0');
+    }
+    if (!rail_smooth_on || !(step > 0.01f && step < 0.99f)) return (double)count;
+    while (__atomic_exchange_n(&rail_smooth_lock, 1, __ATOMIC_ACQUIRE)) { }
+    int t = -1;
+    for (int i = 0; i < 128; i++)
+        if (rail_tracks[i].node == node) { t = i; break; }
+    double out = (double)count;
+    if (t < 0) {
+        t = (int)(rail_tracks_next++ & 127u);
+        rail_tracks[t].node = node;
+        rail_tracks[t].count = count;
+        rail_tracks[t].part = 0.0f;
+        rail_tracks[t].moving = 0;
+    } else if (count != rail_tracks[t].count) {
+        rail_tracks[t].moving = count == rail_tracks[t].count + 1u;
+        rail_tracks[t].count = count;
+        rail_tracks[t].part = 0.0f;
+    } else if (rail_tracks[t].moving) {
+        rail_tracks[t].part += step;
+        if (rail_tracks[t].part >= 2.0f) rail_tracks[t].moving = 0;
+        else out += rail_tracks[t].part < 0.999f ? rail_tracks[t].part : 0.999f;
+    }
+    __atomic_store_n(&rail_smooth_lock, 0, __ATOMIC_RELEASE);
+    return out;
 }
 /* ---- stand-ins --------------------------------------------------------------------------------------------- */
 /* HOS_PROFILE_EVERY=<seconds> (in place of TOTKPort's hos_prof.c): every interval, the process's busiest threads and their

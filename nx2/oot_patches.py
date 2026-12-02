@@ -652,6 +652,35 @@ def patch_wonder_player_counter(s):
     return out
 
 
+# The frame function copies the step into the frame info record every frame ([system + 1248] + 4, read by actor
+# components through calc's info argument). Publish that field's guest address (host/mkw_glue.c,
+# hos_step_info_addr) so patched code can read the frame's step. Costs one store per frame.
+WONDER_STEP_INFO_HEAD = "void f_801fc770(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_STEP_INFO_LOAD = "    c->x[8]=recomp_load64(c,c->x[19] + 1248);\n"
+WONDER_STEP_INFO_STORE = "recomp_store32(c,(c->x[8]+4ULL),_v); } }\n"
+WONDER_STEP_INFO_MARK = "    hos_step_info_addr = c->x[8] + 4;\n"
+WONDER_STEP_INFO_DECL = "extern volatile uint64_t hos_step_info_addr;\n"
+
+
+def patch_wonder_step_info(s):
+    start = s.find(WONDER_STEP_INFO_HEAD)
+    if start < 0:
+        return s
+    end = s.find("\nvoid f_", start + len(WONDER_STEP_INFO_HEAD))
+    if end < 0:
+        end = len(s)
+    body = s[start:end]
+    if WONDER_STEP_INFO_MARK in body:
+        return s
+    if body.count(WONDER_STEP_INFO_STORE) != 2 or body.count(WONDER_STEP_INFO_LOAD) != 4:
+        raise RuntimeError("Wonder frame info step stores no longer match expected sites")
+    body = body.replace(WONDER_STEP_INFO_STORE, WONDER_STEP_INFO_STORE + WONDER_STEP_INFO_MARK)
+    out = s[:start] + body + s[end:]
+    if WONDER_STEP_INFO_DECL not in out:
+        out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_STEP_INFO_DECL, 1)
+    return out
+
+
 # GetSnakePoleInfo (the Wonder's snake poles, Pole Block Passage) builds the pole's shape from
 # the tip's path: once the tip is 0.5 from the last bend, f_81768c30 classifies the tip's move
 # since the previous update (atan2 of current - previous, +84) into four directions, and a new
@@ -688,6 +717,46 @@ def patch_wonder_snake_dir(s):
     out = s[:at] + body + s[end:]
     if WONDER_SNAKE_DIR_DECL not in out:
         out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_SNAKE_DIR_DECL, 1)
+    return out
+
+
+# SetRailPosByGlobalCount (f_8166f5e0) puts an object on its rail at a count: a double through +0x28 when
+# linked, otherwise the 32-bit count at +0x20, which advances once per 60 Hz frame. Above 60 FPS the object
+# then stands still every other update and jumps on the next (SuperWonders v1.0.0, #163, found the same).
+# While the count is advancing, add the part of the 60 Hz frame already run (the frame step, as the other
+# Wonder high-FPS fixes); at 60 FPS that part is always whole, so the count is the game's own.
+WONDER_RAIL_COUNT_HEAD = "void f_8166f5e0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_RAIL_COUNT_CONVERT = ("    { uint64_t _r=recomp_fixed_to_fp(c->x[8],64,32,0,1,c->fpcr,&c->fpsr); "
+                             "a64_vset64(c->vreg[0],0); c->vreg[0][0]=_r; }\n")
+WONDER_RAIL_COUNT_SMOOTH = r"""    {
+    const uint64_t step_at = hos_step_info_addr;
+    float step = 1.0f;
+    if (step_at) { uint32_t bits = recomp_load32(c, step_at); memcpy(&step, &bits, 4); }
+    const double count = hos_rail_count_smooth(c->x[19], (uint32_t)c->x[8], step);
+    memcpy(&c->vreg[0][0], &count, 8);
+    }
+"""
+WONDER_RAIL_COUNT_DECL = ("extern volatile uint64_t hos_step_info_addr;\n"
+                          "extern double hos_rail_count_smooth(uint64_t, uint32_t, float);\n")
+
+
+def patch_wonder_rail_count(s):
+    at = s.find(WONDER_RAIL_COUNT_HEAD)
+    if at < 0:
+        return s
+    end = s.find("\n}\n", at)
+    body = s[at:end]
+    if "hos_rail_count_smooth" in body:
+        return s
+    if body.count(WONDER_RAIL_COUNT_CONVERT) != 1 or "c->x[8]=recomp_load32(c,c->x[8] + 0);\n" not in body:
+        raise RuntimeError("SetRailPosByGlobalCount: f_8166f5e0 changed shape")
+    body = body.replace(WONDER_RAIL_COUNT_CONVERT, WONDER_RAIL_COUNT_CONVERT + WONDER_RAIL_COUNT_SMOOTH, 1)
+    out = s[:at] + body + s[end:]
+    if "extern double hos_rail_count_smooth" not in out:
+        decl = WONDER_RAIL_COUNT_DECL
+        if "extern volatile uint64_t hos_step_info_addr;\n" in out:
+            decl = decl.split("\n", 1)[1]
+        out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
     return out
 
 
@@ -1962,10 +2031,18 @@ def patch_file(s, name, protect_hearts=False):
     if player_counter != out:
         lines.append("oot_patches: Wonder player counters carry fractional ticks in " + name)
         out = player_counter
+    step_info = patch_wonder_step_info(out)
+    if step_info != out:
+        lines.append("oot_patches: Wonder frame info step address published in " + name)
+        out = step_info
     snake_dir = patch_wonder_snake_dir(out)
     if snake_dir != out:
         lines.append("oot_patches: Wonder snake poles keep their direction on still updates in " + name)
         out = snake_dir
+    rail_count = patch_wonder_rail_count(out)
+    if rail_count != out:
+        lines.append("oot_patches: Wonder rail objects placed between 60 Hz counts in " + name)
+        out = rail_count
     pulse = patch_wonder_timer_pulse(out)
     if pulse != out:
         lines.append("oot_patches: Wonder timer pulses retain the deadline crossing in " + name)
