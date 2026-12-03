@@ -44,7 +44,8 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PY = [sys.executable, "-I", "-u", "-X", "utf8"]
-EXE, VK = "wonder.exe", "wonder_vk.dll"
+LINUX = sys.platform == "linux"
+EXE, VK = ("longshot", "longshot_vk.so") if LINUX else ("wonder.exe", "wonder_vk.dll")
 # (the build the patches were made from: the Switch 2 Edition's main module. The hooks are keyed to its addresses)
 SUPPORTED_BUILD = "ec47e6f8"
 
@@ -546,7 +547,15 @@ def llvm_problem(folder):
 
 
 def ensure_tools(tools):
-    """The build tools in `tools` (python is the builder's own: not fetched here when it runs the script already)"""
+    """Find packaged Linux tools or prepare the Windows Builder's tool cache."""
+    if LINUX:
+        sys.path.insert(0, os.path.join(ROOT, "builder", "linux"))
+        import linux_tools
+        found, error = linux_tools.ensure(True, linux_tools.text_say())
+        if error:
+            fail(error)
+        os.environ.update(linux_tools.environment(found))
+        return
     os.makedirs(tools, exist_ok=True)
     needed = [t for t in lock_tools() if t[0] != "python" and t[3] in MARKERS]
     for name, sha, _, dest, _, _ in needed:
@@ -610,6 +619,10 @@ def ensure_tools(tools):
 # ---- the build ----
 def tool_env(tools, work, exefs, romfs):
     env = dict(os.environ)
+    if LINUX:
+        env.update(OOT_EXEFS=exefs, OOT_ROMFS=romfs, OOT_WORK=work)
+        env.pop("RX_TARGET", None)
+        return env
     env.update({
         "LONGSHOT_MINGW": os.path.join(tools, "llvm-mingw"),
         "RX_CPM": os.path.join(tools, "cpm"),
@@ -752,7 +765,8 @@ def build(game, out, work, tools, jobs, update=None, files="link"):
         stage("layer", "Putting the Switch 2 Edition's files over your romfs")
         layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy")
     assemble(out, work, tools, dlc, romfs, exefs, files, layered)
-    make_hdr(out, tools)
+    if not LINUX:
+        make_hdr(out, tools)
     stage("finish", "All set")
     say("@@progress", "1")
     say("built in %.0f minutes" % ((time.time() - t0) / 60))
@@ -780,6 +794,8 @@ def link_or_copy(src, dst):
 def lp(path):
     """A path Windows takes beyond 260 characters (the game's romfs has long ones)"""
     path = os.path.abspath(path)
+    if LINUX:
+        return path
     return path if path.startswith("\\\\?\\") or len(path) < 240 else "\\\\?\\" + path
 
 
@@ -862,7 +878,7 @@ def layer_romfs(dst, base, addon, link=True):
     otherwise copied. A file already there and the same is kept, so a build again only does what changed; files an earlier
     build left that are no longer in it go. Nothing of the dump is written: a link is only removed, never written through."""
     if os.path.lexists(dst) and is_link(dst):
-        os.rmdir(dst)   # (a junction of an earlier build: only the link goes)
+        (os.unlink if LINUX else os.rmdir)(dst)
     plan = layer_plan(base, addon)
     top = lp(dst)
     os.makedirs(top, exist_ok=True)
@@ -922,7 +938,7 @@ def copy_game_files(out, pairs):
     it points at), copied from where the dump is. Big files go through a .part file, so a stop leaves none half made"""
     for src, dst in pairs:
         if os.path.lexists(dst) and is_link(dst):
-            os.rmdir(dst)
+            (os.unlink if LINUX else os.rmdir)(dst)
         os.makedirs(lp(dst), exist_ok=True)
         for base, _, names in os.walk(lp(dst)):   # (a copy stopped before: its half-made files go)
             for n in names:
@@ -949,6 +965,13 @@ def copy_game_files(out, pairs):
 
 def junction(link, target):
     """A directory junction (no administrator needed): the game folder reads the player's dump where it is"""
+    if LINUX:
+        if os.path.islink(link):
+            os.unlink(link)
+        elif os.path.lexists(link):
+            return False
+        os.symlink(target, link, target_is_directory=True)
+        return True
     if os.path.lexists(link):
         if os.path.islink(link) or os.path.isjunction(link):
             os.rmdir(link)   # (a junction of an earlier build: only the link goes, never what it points at)
@@ -967,7 +990,11 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False):
     for name, src in ((EXE, os.path.join(build_dir, EXE)), (VK, os.path.join(build_dir, VK)), ("image.bin", image)):
         if not os.path.isfile(src):
             fail("The build did not make %s." % name)
-        shutil.copy2(src, os.path.join(out, name))
+        # The Linux loader maps wonder_vk.dll to wonder_vk.so beside the executable.
+        dest = {EXE: "wonder", VK: "wonder_vk.so"}.get(name, name) if LINUX else name
+        shutil.copy2(src, os.path.join(out, dest))
+    if LINUX:
+        shutil.copy2(os.path.join(build_dir, "libSDL2-2.0.so.0"), out)
     third = os.path.join(tools, "third_party")
     for sub, names in (("sdl2", ("SDL2.dll", "SDL3.dll")),):
         for n in names:
@@ -1004,7 +1031,8 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False):
     # the button icons' font, drawn here (nx2/wonder_prompt_font.py) from Windows' own Segoe UI for the letters
     prompts = os.path.join(out, "prompts")
     os.makedirs(prompts, exist_ok=True)
-    r = subprocess.run(PY + [os.path.join(HERE, "wonder_prompt_font.py"), "--out", os.path.join(prompts, "wonder_ext.ttf")],
+    font = ["--base", os.path.join(ROOT, "third_party", "fonts", "libertinus", "LibertinusSans-Bold.ttf")] if LINUX else []
+    r = subprocess.run(PY + [os.path.join(HERE, "wonder_prompt_font.py"), "--out", os.path.join(prompts, "wonder_ext.ttf")] + font,
                        capture_output=True, text=True, cwd=ROOT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         say("the button icons' font could not be made (%s): the game shows ? for its buttons" % (r.stderr.strip().splitlines() or ["?"])[-1])

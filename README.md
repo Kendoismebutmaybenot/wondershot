@@ -1,6 +1,9 @@
 # Wondershot
 
-> **Alpha.** Get **WondershotBuilder** from [Releases](https://github.com/Kendoismebutmaybenot/wondershot/releases), unzip it
+> **Experimental Linux x86-64.** Get the AppImage or Linux ZIP from [Releases](https://github.com/Kendoismebutmaybenot/wondershot/releases).
+> See the [Linux setup and automatic update guide](builder/linux/Wondershot.md). A full native build passed in a Linux VM. Gameplay still needs testing.
+
+> **Windows x64 alpha.** Get **WondershotBuilder** from [Releases](https://github.com/Kendoismebutmaybenot/wondershot/releases), unzip it
 > anywhere, run `WondershotBuilder.exe`, point it at your own game dump (a folder with `exefs` and `romfs`, or the game's `.nup`),
 > press Build, then Play. The download carries every build tool (compiler, libraries, shader tools, CMake), so building needs no
 > internet and keeps working if an upstream address changes. The first build recompiles the game on your PC and sets the folder up; it takes a while and wants a fair amount of RAM. When a

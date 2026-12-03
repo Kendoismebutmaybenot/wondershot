@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+base=$(dirname "$(readlink -f "$0")")
+export LONGSHOT_TOOLS="$base/usr/share/longshot"
+export WONDERSHOT_TOOLS="$LONGSHOT_TOOLS"
+exec "$base/usr/python/bin/python3.12" -I -B "$LONGSHOT_TOOLS/builder/linux/wondershot.py" "$@"
