@@ -69,6 +69,7 @@ FIXTURE_HEAD = r'''
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 using VkResult = int;
@@ -329,7 +330,6 @@ int main() {
             dev.policy.acquire_ahead = std::strcmp(e, "0") != 0, dev.policy.by_switch = true;
     }
     const bool on = dev.policy.acquire_ahead, counted = on && dev.policy.by_switch;
-    presenter.started = true;   // (the model runs the presenter itself: presenter_run)
     { VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; vkCreateFence(dev.device, &fi, nullptr, &acquire_fence); }
     // 1. the window seen, the image back 3 ms after its acquire, frames of 10 ms: 600 presents
     int64_t waited = 0, waited_later = 0;
@@ -580,8 +580,8 @@ BROKEN = [
      "        std::lock_guard pq(dev.presenter_queue_mu);\n        res = vkAcquireNextImageKHR(dev.device, sc, 0,",
      "        res = vkAcquireNextImageKHR(dev.device, sc, 0,"),
     ("the ahead acquire after a present that came back suboptimal",
-     "if (presenter.ahead && res == VK_SUCCESS) acquire_ahead(sc, generation);",
-     "if (presenter.ahead) acquire_ahead(sc, generation);"),
+     "if (!presenter.stop && presenter.ahead && res == VK_SUCCESS) acquire_ahead(sc, generation);",
+     "if (!presenter.stop && presenter.ahead) acquire_ahead(sc, generation);"),
     ("a drain that gave up leaves the ahead acquire on",
      "    presenter.ahead = false;   // (acquire ahead: none after a present the caller goes on without)",
      "    // (the ahead acquire left on)"),
@@ -667,7 +667,8 @@ def fixture(replay, windows, mode):
     idle = (idle.replace("presenter.cv.wait_for(lk, std::chrono::milliseconds(limit_ms), idle)", "model_wait(lk, idle)")
                 .replace("presenter.cv.wait(lk, idle);", "if (!model_wait(lk, idle)) problem(\"a hand-over waits without end\");"))
     hand = block(replay, "void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, OutputTrialFrame trial) {")
-    hand = hand.replace("std::thread(presenter_loop).detach();", "")
+    # presenter_run drives the worker synchronously in this model.
+    hand = hand[:hand.index("    if (!presenter.worker)")] + hand[hand.index("    presenter_wait_idle(lk);"):]
     drain = block(replay, "bool present_thread_drain() {")
     loop = block(replay, "void presenter_loop() {")
     head = cut(loop, "        const uint32_t index = presenter.index;", "        lk.unlock();", "presenter_loop's take of a hand-over")

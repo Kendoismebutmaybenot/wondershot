@@ -58,6 +58,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define HOS_FS_PATH 1024
 #define R_PATH_NOT_FOUND 0x202
 static int hos_trace;
+void hos_wonder_scene_open(const char *) {}
 static int fs_trace(void) { return 0; }
 static void hos_log(const char *f, ...) { (void)f; }
 static const char *gstr(uint64_t a) { return (const char *)(uintptr_t)a; }
@@ -83,7 +84,14 @@ static HANDLE CreateFileA(const char *p, DWORD a, DWORD s, void *sa, DWORD d, DW
     held_in_create = held;
     return create_ok ? (HANDLE)(intptr_t)0x1234 : INVALID_HANDLE_VALUE;
 }
-typedef struct { HANDLE h; int writable; char path[HOS_FS_PATH]; } Handle;
+struct SaveWrite;
+typedef struct { HANDLE h; int writable; char path[HOS_FS_PATH]; SaveWrite *save; } Handle;
+#ifndef _WIN32
+static int save_writes_open;
+// This fixture only opens ROM files. Staging a save here would be a regression.
+static HANDLE save_write_open(const char *, HANDLE, SaveWrite **) { abort(); }
+static void CloseHandle(HANDLE) { abort(); }
+#endif
 static uint64_t new_handle(Handle *h) { free(h); return 7; }
 static int writes_open;
 

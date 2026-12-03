@@ -46,12 +46,15 @@ present_loss = present_out[present_loss_start:present_out.index('\n    present_f
 # (longshot) the close's own wiring, verbatim from mkwvk_close_asked: the flag, the presenter
 # drain, the retire under the close's locks. Without this extraction the test checks the
 # mechanics only: deleting the close's statements from the source would stay invisible.
-close_start = main.index('    dev.closing.store(true, std::memory_order_release);')
+close_start = main.index('    if (dev.closing.exchange(true, std::memory_order_acq_rel)) return;')
+join_start = main.index('    const bool joined = stop_replay_and_presenter();', close_start)
+retire_guard = main.index('    if (!joined) return;', join_start)
 # (up to the function's own closing brace at column zero, without taking it: the close body has
 # 4-space closing braces of its own now — the patience loop — and the old 'newline + 4 spaces'
 # anchor would have stopped in the middle of them)
 close_end = main.index('\n}', close_start)
-close_seq = main[close_start:close_end]
+close_seq = (main[close_start:main.index('\n', close_start)] + '\n' +
+             main[join_start:main.index('\n', join_start)] + '\n' + main[retire_guard:close_end])
 # (longshot) and the same for the initial chain: start() takes the close's lock and checks its
 # flag before the first create_swapchain, so a window closing during startup gets no chain.
 SDL_LOCKED = '        std::lock_guard pi(present_image_mu);\n        if (dev.closing.load(std::memory_order_acquire)) return 0;\n        if (!create_swapchain((uint32_t)width, (uint32_t)height)) {'
@@ -60,7 +63,11 @@ guard_end = main.index('\n        }', guard_start) + len('\n        }')
 start_guard_seq = main[guard_start:guard_end]
 # (longshot) the Windows path carries the same guard (hos_win runs the renderer on its own
 # thread: the same close race exists there): pinned by its own anchor text.
-WIN_LOCKED = '        std::lock_guard pi(present_image_mu);\n        if (dev.closing.load(std::memory_order_acquire)) return 0;\n        if (!create_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top))) return 0;'
+WIN_LOCKED = """            std::lock_guard pi(present_image_mu);
+            if (dev.closing.load(std::memory_order_acquire)) return 0;
+            RECT r{};
+            GetClientRect((HWND)hwnd, &r);
+            made = create_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top));"""
 assert WIN_LOCKED in main, "start(): the Windows initial chain is not under the close's lock and flag"
 assert SDL_LOCKED in main, "start(): the SDL initial chain is not under the close's lock and flag"
 # (longshot) and the create_swapchain guard: the real function answers not-made while a present is
@@ -187,6 +194,9 @@ std::mutex present_image_mu;
 // (longshot) the close's wiring and start's guard, verbatim from the sources: the fixture runs
 // them as the sources write them. Delete either block in vk_main.cpp and the extraction above
 // stops finding it; change its behaviour and these calls fail.
+bool workers_joined = true;
+bool menu_hdr_running() { return opts.hdr != 0; }
+bool stop_replay_and_presenter() { return workers_joined; }
 void close_now() {
 ''' + close_seq + r'''
 }
@@ -391,7 +401,10 @@ int main() {
     if(!dev.swapchain || idle || destroyed_swapchain)return 54;   // (chain left to the exit, nothing destroyed)
     if(!dev.closing.load())return 55;               // (the flag went up all the same)
     drain_says=true;
-    close_now();                                    // (the present over: the close retires as usual)
+    close_now();                                    // repeated close is idempotent
+    if (!dev.swapchain || destroyed_swapchain) return 64;
+    dev.closing.store(false);
+    close_now();
     if(dev.swapchain || !idle || !destroyed_swapchain)return 56;
     // (and the drain's answer alone gates the destroy: mutex free, presenter stuck mid-present:
     // destroying would leave it touching a chain that is gone)
@@ -419,7 +432,13 @@ int main() {
     if(qms<4500 || qms>7000)return 60;              // (the bounded wait, not a hung close)
     if(dev.swapchain!=q_chain || idle!=q_idle || destroyed_swapchain!=q_destroyed)return 61;   // (nothing changed: the chain is left to the exit)
     if(!dev.closing.load())return 62;               // (the flag went up all the same)
-    close_now();                                    // (the queue free again: the close retires as usual)
+    dev.closing.store(false);
+    workers_joined = false;
+    close_now();
+    if (dev.swapchain != q_chain || destroyed_swapchain != q_destroyed) return 65;
+    dev.closing.store(false);
+    workers_joined = true;
+    close_now();
     if(dev.swapchain || !idle || destroyed_swapchain!=q_chain)return 63;
     std::puts("PASS: per-image semaphores, retirement, query/allocation/create failures, latest-resize retry and acquire guard");
     std::puts("PASS: acquire/present/create surface loss, ordered destruction, and deferred present invalidation with handle reuse");

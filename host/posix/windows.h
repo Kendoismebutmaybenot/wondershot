@@ -404,6 +404,8 @@ typedef struct {
     CHAR cAlternateFileName[14];
 } WIN32_FIND_DATAA, *LPWIN32_FIND_DATAA;
 HANDLE CreateFileA(LPCSTR path, DWORD access, DWORD share, void *attr, DWORD disposition, DWORD flags, HANDLE tmpl);
+HANDLE hos_file_from_fd(int fd);  /* takes ownership */
+int hos_file_fd(HANDLE h);        /* borrowed until CloseHandle */
 #define CreateFile CreateFileA
 BOOL ReadFile(HANDLE h, void *buf, DWORD n, DWORD *got, OVERLAPPED *ov);
 BOOL WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *put, OVERLAPPED *ov);

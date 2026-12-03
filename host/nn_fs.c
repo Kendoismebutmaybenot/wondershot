@@ -90,6 +90,11 @@ static BOOL fs_FindNextFile(HANDLE h, WIN32_FIND_DATAA *fd) {
 #define FindFirstFileA fs_FindFirstFile
 #define FindNextFileA fs_FindNextFile
 #endif
+#ifndef _WIN32
+#include "hos_atomic_file.h"
+#include <sys/file.h>
+#include <sys/stat.h>
+#endif
 
 const char *hos_romfs_dir, *hos_user_dir;
 #ifdef WONDER_WITH_ONLINE
@@ -225,7 +230,20 @@ static void make_dirs(const char *path) {   /* every parent of path */
 
 /* ---- handles: a FileHandle / DirectoryHandle is one pointer-sized value; ours are table indices + 1 ----------- */
 typedef struct { char name[HOS_FS_PATH]; int is_dir; uint64_t size; } ExtraEntry;   /* (a listed folder's mod-only entries) */
+#ifndef _WIN32
+/* A writable save handle edits a private copy. Close publishes a complete file,
+   never a partial write. The host can still lose progress not yet closed by the
+   game; it cannot replace an earlier save with the half-written copy. */
 typedef struct {
+    char path[HOS_FS_PATH], temp[HOS_FS_PATH];
+    HANDLE original;  /* pin the source inode until publication, even across unlink/recreate */
+    int dirty, failed;
+} SaveWrite;
+#endif
+typedef struct {
+#ifndef _WIN32
+    SaveWrite *save;
+#endif
     HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
     ExtraEntry *extras; int nextras, extra_pos;
 } Handle;
@@ -257,10 +275,85 @@ static void free_handle(uint64_t id) {
    go on meanwhile */
 static int writes_open;
 static int64_t last_write_ns;
+#ifndef _WIN32
+static int save_writes_open, save_write_failed;
+static SRWLOCK save_replace_lock = SRWLOCK_INIT;
+
+static HANDLE save_write_open(const char *path, HANDLE in, SaveWrite **result) {
+    SaveWrite *save = calloc(1, sizeof *save);
+    if (!save) return INVALID_HANDLE_VALUE;
+    snprintf(save->path, sizeof save->path, "%s", path);
+    for (char *p = save->path; *p; ++p) if (*p == '\\') *p = '/';
+    struct stat original, current;
+    if (fstat(hos_file_fd(in), &original) || !S_ISREG(original.st_mode) ||
+        lstat(save->path, &current) || current.st_dev != original.st_dev || current.st_ino != original.st_ino) {
+        free(save);
+        return INVALID_HANDLE_VALUE;
+    }
+    /* mkstemp creates it exclusively with mode 0600. Do not reuse a temporary
+       file left by an interrupted process or follow a link. Keep it beside the
+       destination so the rename works on any filesystem we can save to. */
+    if (!hos_af_name(save->temp, sizeof save->temp, save->path, ".hosnew.XXXXXX")) {
+        free(save);
+        return INVALID_HANDLE_VALUE;
+    }
+    int fd = mkostemp(save->temp, O_CLOEXEC);
+    if (fd < 0) {
+        free(save);
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE h = hos_file_from_fd(fd);
+    if (h == INVALID_HANDLE_VALUE || !hos_af_copy_handle(in, h)) {
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        DeleteFileA(save->temp);
+        free(save);
+        return INVALID_HANDLE_VALUE;
+    }
+    save->original = in;
+    *result = save;
+    return h;
+}
+
+static void save_write_close(Handle *fh) {
+    SaveWrite *save = fh->save;
+    int ok = !save->failed && (!save->dirty || FlushFileBuffers(fh->h));
+    ok = CloseHandle(fh->h) && ok;
+    if (ok && save->dirty) {
+        /* A second writer's close or a guest delete/move must not be undone by
+           publishing a copy of the old inode. Serialize our check and rename. */
+        const int fd = hos_file_fd(save->original);
+        struct stat original, current;
+        /* Other game processes lock the same original inode. Closing it releases the lock. */
+        ok = flock(fd, LOCK_EX) == 0 && fstat(fd, &original) == 0;
+        if (ok) {
+            AcquireSRWLockExclusive(&save_replace_lock);
+            ok = !lstat(save->path, &current) && current.st_dev == original.st_dev &&
+                 current.st_ino == original.st_ino && !chmod(save->temp, current.st_mode & 0777) &&
+                 hos_af_move(save->temp, save->path);
+            ReleaseSRWLockExclusive(&save_replace_lock);
+        }
+    }
+    CloseHandle(save->original);
+    if (!ok || !save->dirty) DeleteFileA(save->temp);
+    if (!ok) {
+        __atomic_store_n(&save_write_failed, 1, __ATOMIC_RELEASE);
+        hos_log("fs: save update not published: %s", fh->path);
+    }
+    free(save);
+    __atomic_sub_fetch(&save_writes_open, 1, __ATOMIC_RELEASE);
+}
+#endif
 static void wrote_now(void) { __atomic_store_n(&last_write_ns, hos_now_ns(), __ATOMIC_RELAXED); }
 static int fs_writing(void) {
+#ifndef _WIN32
+    if (__atomic_load_n(&save_writes_open, __ATOMIC_ACQUIRE)) return 1;
+#endif
     return __atomic_load_n(&writes_open, __ATOMIC_RELAXED) > 0 &&
            hos_now_ns() - __atomic_load_n(&last_write_ns, __ATOMIC_RELAXED) < 1000000000LL;
+}
+void hos_fs_wait_writes_quiet(void) {
+    const int64_t t0 = hos_now_ns();
+    while (fs_writing() && hos_now_ns() - t0 < 3000000000LL) hos_sleep_ns(10000000);
 }
 void hos_fs_wait_writes(void) {
     const int64_t t0 = hos_now_ns();
@@ -418,7 +511,15 @@ HLE(_ZN2nn2fs7UnmountEPKc) {
         if (!strcmp(mounts[i].name, gstr(ARG(0)))) { mounts[i] = mounts[--nmounts]; break; }
     ReleaseSRWLockExclusive(&mount_lock);
 }
-HLE(_ZN2nn2fs6CommitEPKc) { RET(0); }
+HLE(_ZN2nn2fs6CommitEPKc) {
+#ifndef _WIN32
+    if (!strcmp(gstr(ARG(0)), "save") && __atomic_exchange_n(&save_write_failed, 0, __ATOMIC_ACQ_REL)) {
+        RET(0x2EE202);
+        return;
+    }
+#endif
+    RET(0);
+}
 HLE(_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE) {}
 
 /* ---- files ---------------------------------------------------------------------------------------------------- */
@@ -490,6 +591,16 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     }
     HANDLE h = CreateFileA(path, GENERIC_READ | (want_write ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+#ifndef _WIN32
+    SaveWrite *save = NULL;
+    if (h != INVALID_HANDLE_VALUE && want_write && !strncmp(g, "save:/", 6)) {
+        __atomic_add_fetch(&save_writes_open, 1, __ATOMIC_RELEASE);
+        HANDLE temp = save_write_open(path, h, &save);
+        if (!save) CloseHandle(h);
+        h = temp;
+        if (!save) __atomic_sub_fetch(&save_writes_open, 1, __ATOMIC_RELEASE);
+    }
+#endif
     if (away) hos_vcore_back();
     if (h == INVALID_HANDLE_VALUE) {
         if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s): not found", g);
@@ -499,6 +610,9 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     Handle *fh = (Handle *)calloc(1, sizeof *fh);
     fh->h = h;
     fh->writable = want_write;
+#ifndef _WIN32
+    fh->save = save;
+#endif
     if (want_write) __atomic_add_fetch(&writes_open, 1, __ATOMIC_RELAXED);
     snprintf(fh->path, sizeof fh->path, "%s", g);
     G64(ARG(0)) = new_handle(fh);
@@ -587,6 +701,9 @@ HLE(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE) {
     /* (longshot) from guest memory only, and the whole size: a DWORD cut wrote less than asked and said so */
     if (ARG(3) <= 0xFFFFFFFFu && hos_guest_range(ARG(2), ARG(3))) {
         if (ARG(3) && !hos_commit(ARG(2), ARG(3))) {   /* (as the read: refused, an error, not a short write) */
+#ifndef _WIN32
+            if (fh->save) fh->save->failed = 1;
+#endif
             RET(R_OUT_OF_MEMORY);
             return;
         }
@@ -594,6 +711,12 @@ HLE(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE) {
         WriteFile(fh->h, GP(ARG(2)), (DWORD)ARG(3), &put, &ov);
         wrote_now();
     }
+#ifndef _WIN32
+    if (fh->save) {
+        fh->save->dirty |= ARG(3) != 0;
+        fh->save->failed |= put != ARG(3);
+    }
+#endif
     RET(put == ARG(3) ? 0 : 0x2EE202);
 }
 HLE(_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl) {
@@ -601,14 +724,33 @@ HLE(_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl) {
     LARGE_INTEGER sz;
     sz.QuadPart = (LONGLONG)ARG(1);
     wrote_now();
-    SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN);
-    SetEndOfFile(fh->h);
-    RET(0);
+    const int ok = SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN) && SetEndOfFile(fh->h);
+#ifndef _WIN32
+    if (fh->save) {
+        fh->save->dirty = 1;
+        fh->save->failed |= !ok;
+    }
+#endif
+    RET(ok ? 0 : 0x2EE202);
 }
-HLE(_ZN2nn2fs9FlushFileENS0_10FileHandleE) { FlushFileBuffers(get_handle(c, ARG(0))->h); RET(0); }
+HLE(_ZN2nn2fs9FlushFileENS0_10FileHandleE) {
+    Handle *fh = get_handle(c, ARG(0));
+    const int ok = FlushFileBuffers(fh->h);
+#ifndef _WIN32
+    if (fh->save) fh->save->failed |= !ok;
+#endif
+    RET(ok ? 0 : 0x2EE202);
+}
 HLE(_ZN2nn2fs9CloseFileENS0_10FileHandleE) {
     Handle *fh = get_handle(c, ARG(0));
-    CloseHandle(fh->h);
+#ifndef _WIN32
+    if (fh->save) {
+        const int away = hos_vcore_away();
+        save_write_close(fh);
+        if (away) hos_vcore_back();
+    } else
+#endif
+        CloseHandle(fh->h);
     if (fh->writable) __atomic_sub_fetch(&writes_open, 1, __ATOMIC_RELAXED);
     free_handle(ARG(0));
     free(fh);
@@ -632,8 +774,15 @@ HLE(_ZN2nn2fs10CreateFileEPKcl) {
 HLE(_ZN2nn2fs10DeleteFileEPKc) {
     char path[HOS_FS_PATH];
     int writable = 0;
-    if (!host_path(gstr(ARG(0)), path, sizeof path, &writable) || !writable || !DeleteFileA(path)) { RET(R_PATH_NOT_FOUND); return; }
-    RET(0);
+    if (!host_path(gstr(ARG(0)), path, sizeof path, &writable) || !writable) { RET(R_PATH_NOT_FOUND); return; }
+#ifndef _WIN32
+    AcquireSRWLockExclusive(&save_replace_lock);
+#endif
+    const int ok = DeleteFileA(path);
+#ifndef _WIN32
+    ReleaseSRWLockExclusive(&save_replace_lock);
+#endif
+    RET(ok ? 0 : R_PATH_NOT_FOUND);
 }
 HLE(_ZN2nn2fs15CreateDirectoryEPKc) {
     char path[HOS_FS_PATH];
@@ -666,20 +815,32 @@ HLE(_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc) {
     int writable = 0;
     if (!host_path(gstr(ARG(0)), path, sizeof path, &writable) || !writable) { RET(R_PATH_NOT_FOUND); return; }
     /* (longshot) the folder named itself a link: the link goes, never what it points to (as for the links inside) */
+#ifndef _WIN32
+    AcquireSRWLockExclusive(&save_replace_lock);
+#endif
     const DWORD at = GetFileAttributesA(path);
     if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_REPARSE_POINT)) {
         if (!DeleteFileA(path)) RemoveDirectoryA(path);
-        RET(0);
-        return;
+    } else {
+        delete_tree(path);
     }
-    delete_tree(path);
+#ifndef _WIN32
+    ReleaseSRWLockExclusive(&save_replace_lock);
+#endif
     RET(0);
 }
 HLE(_ZN2nn2fs10RenameFileEPKcS2_) {
     char a[HOS_FS_PATH], b[HOS_FS_PATH];
     int w1 = 0, w2 = 0;
     if (!host_path(gstr(ARG(0)), a, sizeof a, &w1) || !host_path(gstr(ARG(1)), b, sizeof b, &w2) || !w1 || !w2) { RET(R_PATH_NOT_FOUND); return; }
-    RET(MoveFileExA(a, b, MOVEFILE_REPLACE_EXISTING) ? 0 : R_PATH_NOT_FOUND);
+#ifndef _WIN32
+    AcquireSRWLockExclusive(&save_replace_lock);
+#endif
+    const int ok = MoveFileExA(a, b, MOVEFILE_REPLACE_EXISTING);
+#ifndef _WIN32
+    ReleaseSRWLockExclusive(&save_replace_lock);
+#endif
+    RET(ok ? 0 : R_PATH_NOT_FOUND);
 }
 /* a RomFS folder that only mods have: rom:/x -> some mod entry lies under x */
 static void count_extra(void *arg, const char *name, int is_dir, uint64_t size) { (void)name, (void)is_dir, (void)size; ++*(int *)arg; }

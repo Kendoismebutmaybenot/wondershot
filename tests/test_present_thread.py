@@ -69,6 +69,8 @@ def main():
     need("presenter_wait_idle(lk, 5000)" in block(replay, "bool present_thread_drain() {"), "present_thread_drain does not wait, or without a limit")
 
     loop = block(replay, "void presenter_loop() {")
+    need("if (presenter.stop && !presenter.busy) return;" in loop,
+         "stopping can abandon a pending frame with presenter.busy still set")
     need("presenter.reflex_id = reflex_id;" in give and "const uint64_t reflex_id = presenter.reflex_id;" in loop,
          "the presenter does not take the Reflex id handed over with the present")
     need("const bool reflex = reflex_id > next_id;" in loop and "pi.pNext = dev.present_wait || reflex ? &pid : nullptr;" in loop,

@@ -1,7 +1,7 @@
 """Closing the game waits for a file the game is writing, so a save in progress is not cut short (host/nn_fs.c,
 host/hos_relaunch.c).
 
-nn::fs::Commit is nothing here: a save goes straight into its files. Every close (the window, the control bridge's
+Every close (the window, the control bridge's
 quit, the Windows stop worker) runs hos_close_finish, which waits up to 3 s while a file open for writing was written in
 the last second. The wait in host/nn_fs.c is compiled with a made-up clock and checked:
 
@@ -73,6 +73,12 @@ int main(void) {
     wrote_now();
     hos_fs_wait_writes();
     assert(!sleeps && !logs);   /* written just now, but closed */
+#ifndef _WIN32
+    save_writes_open = 1;
+    t0 = now_ns;
+    hos_fs_wait_writes_quiet();
+    assert(!logs && now_ns - t0 == 3000000000LL);
+#endif
     puts("ok");
     return 0;
 }
@@ -105,7 +111,9 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="longshot-close-waits-") as temp:
         src, exe = Path(temp) / "close_waits.c", Path(temp) / "close_waits.exe"
-        src.write_text(HARNESS.replace("/* NN_FS_WRITES */", between(fs, "static int writes_open;", "/* ---- mounts")),
+        counters = between(fs, "static int writes_open;", "#ifndef _WIN32")
+        timing = between(fs, "static void wrote_now(void)", "/* ---- mounts")
+        src.write_text(HARNESS.replace("/* NN_FS_WRITES */", counters + "#ifndef _WIN32\nstatic int save_writes_open;\n#endif\n" + timing),
                        encoding="utf-8")
         subprocess.run([args.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)],
                        check=True, timeout=120)

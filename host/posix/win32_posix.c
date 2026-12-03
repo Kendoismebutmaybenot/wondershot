@@ -934,9 +934,20 @@ HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD share, void *attr, DWORD dis
         last_error = ERROR_ACCESS_DENIED;
         return INVALID_HANDLE_VALUE;
     }
+    return hos_file_from_fd(fd);
+}
+HANDLE hos_file_from_fd(int fd) {
     HFile *f = (HFile *)calloc(1, sizeof *f);
+    if (!f) {
+        close(fd);
+        last_error = error_of(ENOMEM);
+        return INVALID_HANDLE_VALUE;
+    }
     f->h.type = H_FILE, f->fd = fd;
     return f;
+}
+int hos_file_fd(HANDLE h) {
+    return is(h, H_FILE) ? ((HFile *)h)->fd : -1;
 }
 BOOL ReadFile(HANDLE h, void *buf, DWORD n, DWORD *got, OVERLAPPED *ov) {
     if (got) *got = 0;
