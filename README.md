@@ -13,28 +13,6 @@
 > stay where they are (the game folder links to them) or be copied into the game folder, which then stands alone; the builder asks. The app is
 > `builder/WondershotBuilder` (WPF, .NET 8); `scripts/wonder_builder_package.py` makes its folder and zip.
 
-<a name="online-play"></a>
-
-> **Online play.** Online play is experimental and uses Bellabel Park's existing Local Wireless Game Rooms. This is native game networking: each PC runs its own game. No screen streaming, Nintendo account, Cloudflare account or port forwarding is required.
->
-> 1. Update with WondershotBuilder and rebuild the game. Both players need compatible game data, including the Bellabel Park add-on.
-> 2. Open **Insert → Online**, enable Online multiplayer and set an **Online name**. Use a nickname: it is shown to other players in the room list and game.
-> 3. Leave **Connection → Private relay** selected to keep IP addresses hidden from peers. For a potential latency improvement, both players can choose **Direct preferred** before entering a room. It tries direct P2P and falls back to TURN; direct peers can learn each other's IP addresses. Connection status reports the selected route. A direct connection does not guarantee lower latency on every network.
-> 4. In the game, select **Play via Local Wireless**. The host creates a room and can set an optional four-digit invite code on the room creation screen. A PC text-entry dialog replaces the Switch keyboard; enter the invite code using number keys and press Enter. The guest selects the room from the game's room list and enters the same invite code if prompted.
-> 5. Leave the room normally before changing connection settings. The settings apply to the next room. Names and a randomly generated network identity are saved in `user/online/profile.json`. Renaming preserves the identity and existing saves. Do not share that file or copy it between players.
->
-> Gameplay uses encrypted WebRTC data channels, through Cloudflare TURN in Private relay mode or directly when available in Direct preferred mode. Cloudflare handles room discovery and connection setup. Permanent service credentials stay on the server. Clients receive temporary session and TURN credentials automatically.
->
-> If a connection drops, try joining again or create a new room.
->
-> A room now holds as many PCs as the game's Local Wireless room asks for (up to eight), and every PC connects to every other one. Four instances on one PC have played together in Direct preferred mode: joining, playing, the hub and minigames, and the host leaving while the others carry on. Native transport tests cover a four-PC mesh, a full room, leaving, replacing and rejoining, two rooms at once with an invite code, rejection, closed rooms and host migration. Two-player TURN and direct play were tested earlier, including different frame-rate caps. Rooms of more than two PCs in Private relay, and play across separate internet connections and different router/NAT combinations, still need testing.
->
-> Known issue: in Bellabel Park minigames, a player running above 60 fps sees "Someone's connection has become unstable." every few seconds once the minigame starts, even on a healthy connection. It is only a warning; play continues. Players at 60 fps do not see it.
->
-> Online connection-status logging was introduced in alpha.35 and is only generated when Online multiplayer is enabled and used. Earlier releases did not include these online connection logs.
->
-> If reporting a problem, include the Wondershot version, the selected connection mode and the relevant connection-status/error lines from `logs/wondershot.log`. Logs and copied bug reports automatically hide your home folder, account name in paths, IP addresses and labelled online names and credentials. Share the log, rather than profiles or other user files.
-
 By default, the Builder reuses `build-workspace` inside the Wondershot install folder, alongside `wonder.exe`. Clear
 **Store the build workspace in the install folder** to use `build-workspace` beside `WondershotBuilder.exe`.
 The Builder also saves its settings and logs beside its executable. Extract the Builder to a folder you can write to.
@@ -96,3 +74,25 @@ Nintendo code or assets. Licensed under the GNU GPL v3, as Longshot is (see [LIC
 ## AI assistance
 
 AI was used to assist in writing code for this project. All of it was reviewed and tested by the author.
+
+<a name="online-play"></a>
+
+> **Online play.** Online play is experimental and uses Bellabel Park's existing Local Wireless Game Rooms. This is native game networking: each PC runs its own game. No screen streaming, Nintendo account, Cloudflare account or port forwarding is required.
+>
+> 1. Update with WondershotBuilder and rebuild the game. Both players need compatible game data, including the Bellabel Park add-on.
+> 2. Open **Insert → Online**, enable Online multiplayer and set an **Online name**. Use a nickname: it is shown to other players in the room list and game.
+> 3. Leave **Connection → Private relay** selected to keep IP addresses hidden from peers. For a potential latency improvement, both players can choose **Direct preferred** before entering a room. It tries direct P2P and falls back to TURN; direct peers can learn each other's IP addresses. Connection status reports the selected route. A direct connection does not guarantee lower latency on every network.
+> 4. In the game, select **Play via Local Wireless**. The host creates a room and can set an optional four-digit invite code on the room creation screen. A PC text-entry dialog replaces the Switch keyboard; enter the invite code using number keys and press Enter. The guest selects the room from the game's room list and enters the same invite code if prompted.
+> 5. Leave the room normally before changing connection settings. The settings apply to the next room. Names and a randomly generated network identity are saved in `user/online/profile.json`. Renaming preserves the identity and existing saves. Do not share that file or copy it between players.
+>
+> Gameplay uses encrypted WebRTC data channels, through Cloudflare TURN in Private relay mode or directly when available in Direct preferred mode. Cloudflare handles room discovery and connection setup. Permanent service credentials stay on the server. Clients receive temporary session and TURN credentials automatically.
+>
+> If a connection drops, try joining again or create a new room.
+>
+> A room now holds as many PCs as the game's Local Wireless room asks for (up to eight), and every PC connects to every other one. Four instances on one PC have played together in Direct preferred mode: joining, playing, the hub and minigames, and the host leaving while the others carry on. Native transport tests cover a four-PC mesh, a full room, leaving, replacing and rejoining, two rooms at once with an invite code, rejection, closed rooms and host migration. Two-player TURN and direct play were tested earlier, including different frame-rate caps. Rooms of more than two PCs in Private relay, and play across separate internet connections and different router/NAT combinations, still need testing.
+>
+> Known issue: in Bellabel Park minigames, a player running above 60 fps sees "Someone's connection has become unstable." every few seconds once the minigame starts, even on a healthy connection. It is only a warning; play continues. Players at 60 fps do not see it.
+>
+> Online connection-status logging was introduced in alpha.35 and is only generated when Online multiplayer is enabled and used. Earlier releases did not include these online connection logs.
+>
+> If reporting a problem, include the Wondershot version, the selected connection mode and the relevant connection-status/error lines from `logs/wondershot.log`. Logs and copied bug reports automatically hide your home folder, account name in paths, IP addresses and labelled online names and credentials. Share the log, rather than profiles or other user files.
