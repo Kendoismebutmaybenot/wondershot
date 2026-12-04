@@ -10,9 +10,11 @@
 #include "hos.h"
 #include <stdlib.h>
 #include <string.h>
-#if defined(_WIN32) && defined(WONDER_WITH_ONLINE)
+#ifdef WONDER_WITH_ONLINE
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
+#endif
 #include <windows.h>
 #include "wonder_online/online_ui.h"
 #endif
@@ -26,14 +28,14 @@ enum { INFO_SIZE = 0x480, NODE = 0x68, NODE_SIZE = 0x40, MAX_NODES = 8, AD_SIZE 
 enum { REASON_NONE, REASON_USER, REASON_SYSTEM, REASON_DESTROYED, REASON_DESTROYED_SYSTEM, REASON_REJECTED, REASON_LOST };
 
 int hos_wonder_ldn_enabled(void) {
-#if defined(_WIN32) && defined(WONDER_WITH_ONLINE)
+#ifdef WONDER_WITH_ONLINE
     return 1; /* SDK replacement stays active even when online is disabled in the menu. */
 #else
     return 0;
 #endif
 }
 
-#if defined(_WIN32) && defined(WONDER_WITH_ONLINE)
+#ifdef WONDER_WITH_ONLINE
 enum { FD_COUNT = 16, FD_BASE = 3, DATA_SIZE = 2048, BROADCAST = 0xff };
 #define VIRTUAL_IP(node) (0xa9fe7201u + (unsigned)(node))
 
@@ -73,8 +75,11 @@ static void room_changed(void) {
 void f_83e23480(Ctx *);
 void hos_wonder_discovery_socket_init(Ctx *c) {
     if (!socket_initialized) {
+        if (!wonder_profile_enabled()) { RET(LDN_DISABLED); return; }
+#ifdef _WIN32
         WSADATA data;
-        if (!wonder_profile_enabled() || WSAStartup(MAKEWORD(2, 2), &data)) { RET(LDN_DISABLED); return; }
+        if (WSAStartup(MAKEWORD(2, 2), &data)) { RET(LDN_DISABLED); return; }
+#endif
         wonder_online_set_logger(online_log);
         wonder_online_set_listener(room_changed);
         InterlockedExchange(&socket_initialized, 1);

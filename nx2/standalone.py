@@ -28,11 +28,20 @@ OS_NAMESPACES = {"audio", "hid", "oe", "prepo", "nfp", "time", "account", "vi", 
                  "chat", "camera", "gs", "movie", "npns", "news", "fatal", "lbl", "capture", "syncpt"}
 
 
+def linux_online_archive(host=HOST):
+    return os.path.join(host, "wonder_online", "libwonder_online.a")
+
+
+def online_enabled(host=HOST):
+    """The lift and linker must agree on who implements Local Wireless."""
+    return toolchain.windows() or os.path.isfile(linux_online_archive(host))
+
+
 def implemented(host=HOST):
     """C names of the HLE functions in host/*.c: `void imp_x(Ctx` definitions and `HLE(x)` macros"""
     names = set()
     for f in os.listdir(host):
-        if f.endswith(".c") and not (f == "nn_wonder_ldn.c" and not toolchain.windows()):
+        if f.endswith(".c") and (f != "nn_wonder_ldn.c" or online_enabled(host)):
             src = open(os.path.join(host, f), errors="replace").read()
             names |= set(re.findall(r"^void (imp_\w+)\(Ctx", src, re.M))
             names |= {"imp_" + n for n in re.findall(r"^HLE\((\w+)\)", src, re.M)}

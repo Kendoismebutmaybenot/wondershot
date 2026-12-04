@@ -12,6 +12,22 @@ ROOT = Path(__file__).resolve().parents[2]
 T = "usr/share/longshot/"
 RUNTIME = "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"
 PYTHON = "ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20"
+QT = {
+    "pyside6_essentials-6.10.2-cp39-abi3-manylinux_2_34_x86_64.whl": "660aea45bfa36f1e06f799b934c2a7df963bd31abc5083e8bb8a5bfaef45686b",
+    "shiboken6-6.10.2-cp39-abi3-manylinux_2_34_x86_64.whl": "ace0790032d9cb0adda644b94ee28d59410180d9773643bb6cf8438c361987ad",
+}
+
+
+def gui_file(name):
+    if not name.startswith("PySide6/"):
+        return True
+    if name.startswith("PySide6/Qt/lib/"):
+        return Path(name).name.startswith(("libicu", "libQt6Core.", "libQt6Gui.", "libQt6Widgets.", "libQt6DBus.",
+                                           "libQt6XcbQpa.", "libQt6WaylandClient.", "libQt6OpenGL.", "libQt6Network."))
+    return name.startswith(("PySide6/Qt/plugins/platforms/", "PySide6/Qt/plugins/wayland",
+                            "PySide6/Qt/plugins/xcbglintegrations/", "PySide6/Qt/plugins/imageformats/",
+                            "PySide6/QtCore.", "PySide6/QtGui.", "PySide6/QtWidgets.", "PySide6/libpyside6.",
+                            "PySide6/__init__.", "PySide6/_config.", "PySide6/_git_pyside_version."))
 
 
 def verify(path, digest):
@@ -32,6 +48,19 @@ def pack(tar, deps, version):
         tar.addfile(item, io.BytesIO(data))
 
     put("AppRun", (ROOT / "builder/linux/Wondershot.AppRun").read_bytes(), 0o755)
+    for package, src, dst, sha in (
+        ("glslang-tools", "glslangValidator", "glslang", "cf71ac44d16516e311ccfb9796757d6d11d7a59d4a733aa27214bef4cef381ad"),
+        ("spirv-cross", "spirv-cross", "spirv-cross", "e04286e2d4965aeaed0b6cf8d842e8cb98f536d5a1f2deb1b6aa5c76f1801a68"),
+    ):
+        binary = deps / "debtools/usr/bin" / src
+        verify(binary, sha)
+        put(T + "shader-tools/" + dst, binary.read_bytes(), 0o755)
+        put(T + "shader-tools/" + dst + ".copyright", (deps / "debtools/usr/share/doc" / package / "copyright").read_bytes())
+    put(T + "host/wonder_online/libwonder_online.a", (deps / "netbuild/wondershot-linux.a").read_bytes())
+    for name in ("selawk.ttf", "selawksb.ttf", "selawik-license.txt",
+                 "BarlowSemiCondensed-SemiBold.ttf", "barlow-license.txt"):
+        path = "builder/linux/fonts/" + name
+        put(T + path, (ROOT / path).read_bytes())
     put("wondershot.desktop", b"[Desktop Entry]\nType=Application\nName=Wondershot Builder\nExec=AppRun\nIcon=wondershot\nCategories=Game;\nTerminal=false\n")
     from PIL import Image
     icon = io.BytesIO()
@@ -43,8 +72,9 @@ def pack(tar, deps, version):
     paths = subprocess.check_output(["git", "ls-files", "-z", "--", "nx2", "gpu", "host", "third_party",
                                      "assets/profiles", "scripts", "tools.lock", "LICENSE", "README.md",
                                      "requirements.txt", "builder/linux/linux_tools.py"], cwd=ROOT).decode().split("\0")
-    for p in sorted(set(paths) | {"builder/linux/wondershot.py"}):
-        if not p or p.startswith(("third_party/wonder-online/", "third_party/sdl2/", "scripts/linux/wonder_appimage.py")):
+    for p in sorted(set(paths) | {"builder/linux/wondershot.py", "builder/linux/wonder_gui.py",
+                                  "host/wonder_online/linux_http.inc", "scripts/linux/wonder_online_archive.py"}):
+        if not p or p.startswith(("third_party/sdl2/", "scripts/linux/wonder_appimage.py")):
             continue
         if p.endswith((".dll", ".exe", ".so", ".pyc")):
             continue
@@ -63,10 +93,12 @@ def pack(tar, deps, version):
             if member.isfile() or member.issym():
                 put("usr/" + member.name, py.extractfile(member).read() if member.isfile() else b"",
                     member.mode, member.linkname if member.issym() else None)
-    for wheel in sorted((deps / "pinned").glob("*.whl")):
+    for wheel, digest in QT.items():
+        verify(deps / "qt-linux" / wheel, digest)
+    for wheel in [*sorted((deps / "pinned").glob("*.whl")), *(deps / "qt-linux" / name for name in QT)]:
         with zipfile.ZipFile(wheel) as z:
             for m in z.infolist():
-                if not m.is_dir():
+                if not m.is_dir() and gui_file(m.filename):
                     put("usr/python/lib/python3.12/site-packages/" + m.filename, z.read(m))
     for line in (ROOT / "tools.lock").read_text().splitlines():
         if not line.startswith("tool ") or " linux-x64 " not in line:

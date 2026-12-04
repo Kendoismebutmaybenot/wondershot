@@ -20,6 +20,7 @@ own line of stdout:
     @@stage <id> <text>      a step begins: tools, dump, lift, compile, files (copy mode), layer (an add-on put over
                              the romfs), assemble, hdr, finish
     @@progress <0..1>        how far the whole build is
+    @@files <done> <total>   completed compilation jobs, including cache hits
     @@eta <seconds>          the compile's time left
     @@check <ok|bad> <text>  (--check) the answer
     @@update <available|current|dev|unknown> <tag> <url>   (--check-update) the answer
@@ -688,6 +689,38 @@ def nup_dump(game, work):
     return dump
 
 
+class CompileProgress:
+    """Read one stream per build. Only timed builds emit @@plan and @@file."""
+    def __init__(self):
+        self.total = self.done = 0
+        self.timed = False
+
+    def __call__(self, line):
+        if line.startswith("@@eta "):
+            say(line)
+            return
+        if line.startswith("@@plan "):
+            # The first number excludes cache hits. Use all jobs, including cached files.
+            self.total = int(line.split()[2])
+            self.timed = True
+            return
+        if self.timed:
+            if not line.startswith("@@file ") or line.endswith(" failed"):
+                return
+        else:
+            plan = re.match(r"^(\d+) files, \d+ jobs,", line)
+            if plan:
+                self.total = int(plan[1])
+                return
+            # build.py prints a separate success line for a job retried alone.
+            if not re.match(r"^  .+?\s+\d+ MB\s+\d+s\s+\(\d+s(?:, alone)?\)$", line):
+                return
+        if self.done < self.total:
+            self.done += 1
+            say("@@files", self.done, self.total)
+            progress("compile", self.done / self.total)
+
+
 def build(game, out, work, tools, jobs, update=None, files="link"):
     t0 = time.time()
     GAME_PATH[0] = game
@@ -741,19 +774,7 @@ def build(game, out, work, tools, jobs, update=None, files="link"):
 
     # the compile
     stage("compile", "Compiling the game for your PC")
-    plan = [0, 0]   # (files to build, built so far)
-
-    def build_line(line):
-        if line.startswith("@@plan "):
-            plan[0] = int(line.split()[1])
-        elif line.startswith("@@file "):
-            plan[1] += 1
-            if plan[0]:
-                progress("compile", plan[1] / plan[0])
-        elif line.startswith("@@eta "):
-            say(line)
-
-    run(PY + [os.path.join(HERE, "build.py"), "--standalone", "--jobs", str(jobs)], env=env, on_line=build_line)
+    run(PY + [os.path.join(HERE, "build.py"), "--standalone", "--jobs", str(jobs)], env=env, on_line=CompileProgress())
     progress("compile", 1.0)
 
     # the folder
@@ -765,8 +786,7 @@ def build(game, out, work, tools, jobs, update=None, files="link"):
         stage("layer", "Putting the Switch 2 Edition's files over your romfs")
         layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy")
     assemble(out, work, tools, dlc, romfs, exefs, files, layered)
-    if not LINUX:
-        make_hdr(out, tools)
+    make_hdr(out, tools)
     stage("finish", "All set")
     say("@@progress", "1")
     say("built in %.0f minutes" % ((time.time() - t0) / 60))
@@ -1066,8 +1086,14 @@ class HdrSkipped(Exception):
 
 
 def ensure_shader_tools(tools):
-    """tools/shader-tools with glslang.exe and spirv-cross.exe (fetched and made once)"""
+    """Use the packaged Linux tools or prepare the Windows shader tool cache."""
     d = os.path.join(tools, "shader-tools")
+    if LINUX:
+        for name in ("glslang", "spirv-cross"):
+            if not os.access(os.path.join(d, name), os.X_OK):
+                raise HdrSkipped("missing Linux shader tool " + name)
+        progress("hdr", 0.25)
+        return d
     os.makedirs(d, exist_ok=True)
     glslang, cross = os.path.join(d, "glslang.exe"), os.path.join(d, "spirv-cross.exe")
     if not os.path.isfile(glslang):
@@ -1113,52 +1139,64 @@ def ensure_shader_tools(tools):
     return d
 
 
-def dump_hdr_programs(out):
-    """The game's two programs' SPIR-V, from one run of the folder's wonder.exe: {key: path}"""
-    for k in HDR_PROGRAMS:
-        p = os.path.join(out, k + ".frag.spv")
+def dump_hdr_programs(out, dumps):
+    """Capture the two fragment programs from one local run of the installed game."""
+    for p in dumps.values():
         if os.path.exists(p):
             os.remove(p)
     # (a folder played before has its programs in cache/, and a program read from there is not translated, so not dumped: the
     # cache waits beside the folder for the run, and comes back after it)
     cache, aside = os.path.join(out, "cache"), os.path.join(out, "cache.hdr-aside")
-    moved = os.path.isdir(cache) and any(n != "prompts" for n in os.listdir(cache))
+    moved = not LINUX and os.path.isdir(cache) and any(n != "prompts" for n in os.listdir(cache))
     if moved:
-        shutil.rmtree(aside, ignore_errors=True)
+        if os.path.lexists(aside):
+            raise HdrSkipped("an earlier cache.hdr-aside folder needs restoring first")
         os.rename(cache, aside)
         os.makedirs(cache)
     env = dict(os.environ)
     env["RX_VK_DUMP_FRAG"] = ",".join(HDR_PROGRAMS)
     env["HOS_WONDER_HDR_BUILD"] = "1"
+    if LINUX:
+        # Cancellation can terminate the entire process group. Never move the
+        # player's cache out of the way for a Linux shader capture.
+        env.update(RX_VK_NO_PROGRAM_CACHE="1", RX_VK_PCACHE_LOAD="0", LONGSHOT_NO_UPDATE_CHECK="1")
+        for key in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "LONGSHOT_TOOLS", "WONDERSHOT_TOOLS"):
+            env.pop(key, None)
     log = os.path.join(out, "logs", "hdr_dump.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     try:
         with open(log, "w", encoding="utf-8", errors="replace") as lf:
-            p = subprocess.Popen([os.path.join(out, EXE)], cwd=out, env=env, stdout=lf, stderr=subprocess.STDOUT)
+            p = subprocess.Popen([os.path.join(out, "wonder" if LINUX else EXE)], cwd=out, env=env, stdout=lf, stderr=subprocess.STDOUT)
             t0 = time.time()
             try:
                 while True:
-                    got = [k for k in HDR_PROGRAMS if os.path.isfile(os.path.join(out, k + ".frag.spv"))]
+                    got = [path for path in dumps.values() if os.path.isfile(path)]
                     progress("hdr", 0.25 + 0.6 * min(1.0, (len(got) + (time.time() - t0) / HDR_WAIT) / (len(HDR_PROGRAMS) + 1)))
                     if len(got) == len(HDR_PROGRAMS):
                         time.sleep(1)   # (the second file's last words written)
                         break
                     if p.poll() is not None:
-                        raise HdrSkipped("the game closed before it drew its title (exit code %s; logs\\hdr_dump.log)" % p.returncode)
+                        raise HdrSkipped("the game closed before it drew its title (exit code %s, see logs/hdr_dump.log)" % p.returncode)
                     if time.time() - t0 > HDR_WAIT:
-                        raise HdrSkipped("the game did not draw its title within %d s (logs\\hdr_dump.log)" % HDR_WAIT)
+                        raise HdrSkipped("the game did not draw its title within %d s (see logs/hdr_dump.log)" % HDR_WAIT)
                     time.sleep(0.5)
             finally:
                 if p.poll() is None:   # (this run only: its own process tree, by its id)
-                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    if LINUX:
+                        p.terminate()
+                        try:
+                            p.wait(5)
+                        except subprocess.TimeoutExpired:
+                            p.kill()
+                    else:
+                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     p.wait(30)
     finally:
         if moved:
             time.sleep(1)
             shutil.rmtree(cache, ignore_errors=True)
             os.rename(aside, cache)
-    return {k: os.path.join(out, k + ".frag.spv") for k in HDR_PROGRAMS}
 
 
 def make_hdr(out, tools):
@@ -1167,18 +1205,24 @@ def make_hdr(out, tools):
     dumps = {}
     try:
         shader_tools = ensure_shader_tools(tools)
-        dumps = dump_hdr_programs(out)
+        dumps = {k: os.path.join(out, k + ".frag.spv") for k in HDR_PROGRAMS}
+        dump_hdr_programs(out, dumps)
         env = dict(os.environ)
         env["RENODX_TOOLS"] = shader_tools
-        r = subprocess.run(PY + [os.path.join(ROOT, "scripts", "renodx_wonder_sw2.py"), "--dump", dumps[HDR_PROGRAMS[0]],
-                                 "--copy-dump", dumps[HDR_PROGRAMS[1]], "--game", out],
-                           cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        for line in (r.stdout + r.stderr).splitlines():
-            say(line)
-        if r.returncode != 0:
-            raise HdrSkipped("the HDR edit stopped: %s" % ((r.stderr or r.stdout).strip().splitlines() or ["?"])[-1])
-        say("HDR shaders made: shader_overrides\\hdr")
+        # A failed second conversion must not leave a newly encoded scene with an old decoder.
+        with tempfile.TemporaryDirectory(prefix=".hdr-", dir=out) as staging:
+            r = subprocess.run(PY + [os.path.join(ROOT, "scripts", "renodx_wonder_sw2.py"), "--dump", dumps[HDR_PROGRAMS[0]],
+                                     "--copy-dump", dumps[HDR_PROGRAMS[1]], "--game", staging],
+                               cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if r.returncode != 0:
+                raise HdrSkipped("the HDR edit stopped: %s" % ((r.stderr or r.stdout).strip().splitlines() or ["?"])[-1])
+            dest = os.path.join(out, "shader_overrides", "hdr")
+            os.makedirs(dest, exist_ok=True)
+            for k in HDR_PROGRAMS:
+                name = k + ".frag.spv"
+                os.replace(os.path.join(staging, "shader_overrides", "hdr", name), os.path.join(dest, name))
+        say("HDR shaders made: shader_overrides/hdr")
     except (HdrSkipped, OSError, zipfile.BadZipFile, subprocess.TimeoutExpired) as why:
         say("@@warn", "The game build is complete. The HDR shaders could not be made (%s). Press Build again to retry." % why)
     finally:
@@ -1229,7 +1273,7 @@ def main():
             fail("The Builder update could not be installed: %s" % error)
         return 0
     if a.hdr_only:
-        if not a.out or not os.path.isfile(os.path.join(a.out, EXE)):
+        if not a.out or not os.path.isfile(os.path.join(a.out, "wonder" if LINUX else EXE)):
             fail("--hdr-only needs --out: a folder Wondershot was built into.")
         make_hdr(os.path.abspath(a.out), os.path.abspath(tools))
         return 0

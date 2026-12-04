@@ -21,6 +21,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 #include "../../host/wonder_online/online_ui.h"
 #include <chrono>

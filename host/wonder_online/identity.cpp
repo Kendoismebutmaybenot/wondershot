@@ -1,6 +1,11 @@
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <sys/random.h>
+#include <unistd.h>
+#endif
 #include <mbedtls/md.h>
 #include <nlohmann/json.hpp>
 #include <filesystem>
@@ -38,11 +43,19 @@ bool validName(const char *text) {
 bool save() {
     try {
         std::filesystem::create_directories(path.parent_path());
+#ifdef _WIN32
         auto temp = path; temp += ".tmp-" + std::to_string(GetCurrentProcessId());
+#else
+        auto temp = path; temp += ".tmp-" + std::to_string(getpid());
+#endif
         nlohmann::json data = {{"version",1},{"network_id",encode(uid)},{"save_id",encode(saveUid)},
                                {"name",name},{"enabled",enabled},{"hide_ip",privacy}};
         { std::ofstream file(temp, std::ios::binary | std::ios::trunc); file << data.dump(2) << '\n'; file.flush(); if (!file) return false; }
+#ifdef _WIN32
         return MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+        return std::rename(temp.c_str(), path.c_str()) == 0;
+#endif
     } catch (...) { return false; }
 }
 void load() {
@@ -58,7 +71,11 @@ void load() {
         if (validName(savedName.c_str())) name = savedName;
         enabled = data.value("enabled", 1) != 0; privacy = data.value("hide_ip", 1) != 0;
     } else {
+#ifdef _WIN32
         if (BCryptGenRandom(nullptr, (PUCHAR)uid, sizeof uid, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0 || !(uid[0] || uid[1]))
+#else
+        if (getrandom(uid, sizeof uid, 0) != sizeof uid || !(uid[0] || uid[1]))
+#endif
             throw std::runtime_error("Unable to generate online identity");
         const char *role = std::getenv("WONDER_LDN_ROLE");
         if (role && !std::strcmp(role, "guest")) { saveUid[0] = 2; name = "Guest"; }

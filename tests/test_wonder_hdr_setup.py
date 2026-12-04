@@ -17,6 +17,8 @@ SPEC.loader.exec_module(wonder)
 
 class HdrSetupTests(unittest.TestCase):
     def test_spirv_cross_stages_only_the_files_needed_for_the_cli(self):
+        windows = patch.object(wonder, "LINUX", False)
+        self.enterContext(windows)
         tools = Path(self.enterContext(tempfile.TemporaryDirectory())) / "tools"
         cache = tools / "shader-tools"
         cache.mkdir(parents=True)
@@ -46,6 +48,51 @@ class HdrSetupTests(unittest.TestCase):
         self.assertEqual((cache / "spirv-cross.exe").read_bytes(), b"compiled CLI")
         self.assertEqual((cache / "SPIRV-Cross-LICENSE.txt").read_text(), "LICENSE")
         self.assertFalse(list(cache.glob("sc-*")))
+
+    def test_linux_capture_failure_keeps_cache_and_removes_partial_dump(self):
+        game = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (game / "cache").mkdir()
+        saved = game / "cache/original"
+        saved.write_bytes(b"keep")
+        partial = game / (wonder.HDR_PROGRAMS[0] + ".frag.spv")
+
+        def start(command, *, env, cwd, **kwargs):
+            self.assertEqual(command, [str(game / "wonder")])
+            self.assertEqual(env["RX_VK_NO_PROGRAM_CACHE"], "1")
+            self.assertTrue(saved.exists())
+            partial.write_bytes(b"partial")
+            raise OSError("no display")
+
+        with (patch.object(wonder, "LINUX", True),
+              patch.object(wonder, "ensure_shader_tools", return_value="shader-tools"),
+              patch.object(wonder.subprocess, "Popen", side_effect=start),
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            wonder.make_hdr(str(game), "tools")
+        self.assertIn("@@warn", output.getvalue())
+        self.assertEqual(saved.read_bytes(), b"keep")
+        self.assertFalse(partial.exists())
+
+    def test_failed_second_edit_preserves_both_previous_shaders(self):
+        game = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        old = game / "shader_overrides/hdr"
+        old.mkdir(parents=True)
+        for key in wonder.HDR_PROGRAMS:
+            (old / (key + ".frag.spv")).write_bytes(b"original")
+
+        def edit(cmd, **kwargs):
+            stage = Path(cmd[cmd.index("--game") + 1]) / "shader_overrides/hdr"
+            stage.mkdir(parents=True)
+            (stage / (wonder.HDR_PROGRAMS[0] + ".frag.spv")).write_bytes(b"new")
+            return subprocess.CompletedProcess(cmd, 1, "", "second conversion failed")
+
+        with (patch.object(wonder, "ensure_shader_tools", return_value="shader-tools"),
+              patch.object(wonder, "dump_hdr_programs"),
+              patch.object(wonder.subprocess, "run", side_effect=edit),
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            wonder.make_hdr(str(game), "tools")
+        self.assertIn("second conversion failed", output.getvalue())
+        self.assertEqual([p.read_bytes() for p in old.iterdir()], [b"original", b"original"])
+        self.assertFalse(list(game.glob(".hdr-*")))
 
     def test_hdr_tool_setup_failure_is_a_warning(self):
         for error in (FileNotFoundError("path too long"), zipfile.BadZipFile("unreadable archive")):

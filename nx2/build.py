@@ -50,6 +50,7 @@ import logo_rgba
 import object_store
 import ui_fonts
 import toolchain
+import standalone
 import third_party_objects
 import tracy_funcs
 import translator_files
@@ -1827,10 +1828,14 @@ def main():
     part_mb = chunk_part_mb() if CHUNK_OPT_O2 is not None and not KEPT else 0
     split_flag = chunk_split_flag(part_mb) if part_mb else ""
     jobs, cut = [], False
+    with_online = a.standalone and standalone.online_enabled()
     for s in srcs:
         name = os.path.basename(s)
         obj = os.path.join(obj_dir, name[:-2] + ".o")
         sfl = source_flags(s, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl)
+        if LINUX and with_online and name == "code_019.c":
+            # Only this chunk calls the private discovery initializer. Leave its definition intact.
+            sfl = sfl + ["-Df_83e23480=hos_wonder_discovery_socket_init"]
         selected = part_mb and name.startswith("code_") and not name.startswith("code_hot") and os.path.dirname(s) == gen \
             and (CHUNK_OPT_O2 == "*" or name in CHUNK_OPT_O2)
         parts = chunk_parts(s, part_mb, split_dir, split_flag) if selected else None
@@ -1878,7 +1883,7 @@ def main():
     host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
         ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-DA64_POLLING"] + CX16 + WRITE_TRACK + \
         (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
-    if a.standalone and not LINUX:
+    if with_online:
         host_fl += ["-DWONDER_WITH_ONLINE"]
     host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD)
     host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party"))
@@ -2268,6 +2273,9 @@ def main():
                 return 1
         objs = [renamed.get(o, o) for o in objs]
     online_libs = []
+    if LINUX and with_online and not vk_only:
+        online_libs = [standalone.linux_online_archive(), "-Wl,--export-dynamic-symbol=wonder_online_ui",
+                       "-Wl,-u,wonder_online_ui", "-static-libstdc++", "-static-libgcc"]
     if a.standalone and not vk_only and not LINUX:
         import wonder_online
         try:
@@ -2284,12 +2292,12 @@ def main():
         # (--export-dynamic-symbol: the window's state, which the Vulkan back end's own Win32 calls read by name)
         # (LONGSHOT_TRACY: Tracy's client is C++, so the C++ driver links, its runtime inside as the back end's is, and the
         # client's C API is exported for the back end's module)
-        r = run_link([toolchain.need(toolchain.find("clang++")) if TRACY else cc] + target() + ["-fuse-ld=lld", "-o", exe] +
+        r = run_link([toolchain.need(toolchain.find("clang++")) if TRACY or online_libs else cc] + target() + ["-fuse-ld=lld", "-o", exe] +
                      linker("-Map=" + exe + ".map") +
                      ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "@" + rsp] + HOT_ORDER() +
                      (["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"] if TRACY else []) +
                      (["-fprofile-instr-generate"] if PGO == "gen" else []) +
-                     (FFMPEG_LX[1] if FFMPEG_LX else []) + HOST_LIBS, exe)
+                     (FFMPEG_LX[1] if FFMPEG_LX else []) + online_libs + HOST_LIBS, exe)
         undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})
         if r.returncode:
             print("link FAILED (%.0fs), %d undefined symbols" % (time.time() - t, len(undefined)))

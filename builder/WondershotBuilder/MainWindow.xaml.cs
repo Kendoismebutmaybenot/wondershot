@@ -328,6 +328,14 @@ public partial class MainWindow : Window
 
     void OnLine(string line)
     {
+        if (line.StartsWith("@@files "))
+        {
+            var counts = line.Split(' ');
+            if (counts.Length == 3 && int.TryParse(counts[1], out var done) && int.TryParse(counts[2], out var total)
+                && done >= 0 && done <= total && total > 0)
+                BuildSub.Text = $"{done} of {total} files";
+            return;
+        }
         log.AppendLine(line);
         try { if (!line.StartsWith("@@progress ") && !line.StartsWith("@@eta ")) logFile?.WriteLine(line); } catch (IOException) { }
         if (line.StartsWith("@@stage "))
@@ -337,6 +345,7 @@ public partial class MainWindow : Window
             var id = sp < 0 ? rest : rest[..sp];
             var text = sp < 0 ? "" : rest[(sp + 1)..];
             BuildTitle.Text = text.Length > 0 ? text : id;
+            BarEta.Text = "";
             BuildSub.Text = id switch
             {
                 "update" => "Fetching the new release's sources from GitHub.",

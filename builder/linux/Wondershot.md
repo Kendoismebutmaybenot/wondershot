@@ -2,7 +2,18 @@
 
 This x86-64 AppImage builds the game locally from your own Super Mario Bros. Wonder Nintendo Switch 2 Edition dump (main build ec47e6f8). It includes the compiler, Python and build libraries. You need a recent Linux desktop with glibc 2.35 or newer and a writable game folder with room for the build. Playing requires a Vulkan driver. The AppImage is for native x86-64 Linux only.
 
-## Playing
+## Build and play without a terminal
+
+1. Extract the Linux ZIP, then double-click **Wondershot-Builder-x86_64.AppImage**. If your file manager asks, choose **Run**. If it will not run, open **Properties → Permissions** and enable **Allow executing file as program** or **Is executable**.
+2. Drop your own game folder or .nup onto the window, or use **Choose folder…** or **Choose .nup file…**.
+3. Choose the install location and whether to link or copy your game files. For a linked build, leave your original game files and workspace in place.
+4. Click **Build Wondershot**. When it finishes, click **Play**. Next time, open the AppImage and click **Play** on the setup screen. **Game settings** starts the game with its settings menu open.
+
+The desktop interface uses Qt and supports X11 and Wayland. Your desktop needs AppImage support, including FUSE for ordinary double-click launches. Some X11 installations also need the XCB cursor library. You can install missing desktop packages through your distribution’s software manager.
+
+The Builder uses Segoe UI and Bahnschrift when available. It includes [Microsoft Selawik 1.01](https://github.com/microsoft/Selawik/releases/tag/1.01) and [Barlow Semi Condensed](https://github.com/google/fonts/tree/main/ofl/barlowsemicondensed) for desktops without those fonts. Their SIL Open Font License files are in `builder/linux/fonts`.
+
+## Optional command line
 
 In a terminal in the download folder, run
 
@@ -12,13 +23,22 @@ chmod +x Wondershot-Builder-x86_64.AppImage
 ./Wondershot-Builder-x86_64.AppImage --play
 ```
 
-On desktops with Zenity, opening the executable AppImage also offers a .nup picker on first use and starts the default game on later launches. The terminal works without Zenity. If FUSE is unavailable, insert `--appimage-extract-and-run` before the Builder arguments.
+If FUSE is unavailable, use `--appimage-extract-and-run` to start the desktop interface or insert it before the other arguments.
 
 - Use a directory containing exefs and romfs in place of the .nup if already extracted. Add `--check` to validate the input without compiling.
 - The default output is `~/Games/Wondershot`. To choose another empty folder, use the same `--out "/path/to/folder"` for building and playing. Keep it separate from the dump and any Windows installation.
 - The first compile can take a long time. Try `--jobs 1` on low-memory PCs. Keep the dump and build-workspace in place because the default build links to game data. Use `--game-files copy` for independent copies.
 - Saves live in the game's user directory. Back them up before testing. Keep the build, logs, game files and saves private.
-- This preview skips Windows HDR shader generation and the Windows online service. Native gameplay still needs validation on a Vulkan PC.
+
+## Experimental online play and HDR
+
+Open **Game settings → Online** to choose a name and connection mode. Then use **Play via Local Wireless** in the game to create or join a room. Linux uses the same room service and WebRTC data channels as Windows. It polls the service for room changes, so updates can take a couple of seconds. Online play requires the system's libcurl.so.4 and trusted HTTPS certificates. Offline play works without libcurl.
+
+**Private relay** is the default. It requires TURN and stops if the service cannot provide a relay. **Direct preferred** can expose your IP address to other players in the room.
+
+At the end of a build, Wondershot opens briefly to capture two shaders locally. The Builder converts them with the included Linux shader tools. If the title screen cannot render, the Builder shows a warning and keeps the game installed. Check `logs/hdr_dump.log` and press **Build again** after fixing the graphics issue. HDR output needs an HDR-enabled desktop and a Vulkan driver that exposes an HDR10 surface. Restart the game after changing its HDR setting.
+
+The Linux preview still needs gameplay, internet multiplayer and HDR display testing on physical hardware.
 
 ## Automatic updates
 
@@ -34,7 +54,16 @@ Run `python scripts/linux/wonder_appimage.py DEPS Wondershot-Builder-x86_64.AppI
 
 - `runtime` from AppImage/type2-runtime x86_64, revision fedfad5, and `python.tar.gz` from the x86_64 standalone stripped CPython release pinned in scripts/linux/deps.sh. Both digests are checked.
 - `pinned/` with Linux x86_64 CPython 3.12 wheels for requirements.txt including nx2/prompt_requirements.txt. Use `python3.12 -m pip download --only-binary=:all: --no-deps -r requirements.txt -d DEPS/pinned` on x86_64 Linux.
+- `qt-linux/` with PySide6 Essentials and Shiboken. Run `python3.12 -m pip download --only-binary=:all: PySide6-Essentials==6.10.2 -d DEPS/qt-linux` on x86_64 Linux. The packer verifies both wheel digests.
 - The linux-x64 archives in tools.lock, named emsdk.zip, ffmpeg.zip, sdl2.zip, sysroot.zip and cpm.zip. The packer verifies each digest and preserves Unix symlinks.
 - `liba64emit.so` and `zbic.so` built from this checkout using the native helper steps in scripts/linux/appimage.sh. Copy the two shared libraries into DEPS before packaging.
+- Extract the Debian 12 amd64 packages `glslang-tools` (12.0.0-2) and `spirv-cross` into `DEPS/debtools` with `dpkg-deb -x`. The packer checks both binary hashes and includes the copyright notices.
+- For the online archive, verify `third_party/wonder-online/sources.zip` against its adjacent manifest and extract it to `DEPS/netdeps`. Use Clang, CMake, Ninja, libcurl development headers and the same Linux target ABI as the game. The AppImage includes the dependency sources and their license notices.
+
+```sh
+cmake -S host/wonder_online -B DEPS/netbuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DWONDER_DEPS="$PWD/DEPS/netdeps"
+cmake --build DEPS/netbuild --target wonder_online -j4
+python scripts/linux/wonder_online_archive.py DEPS/netbuild
+```
 
 For a smoke test, extract with `--appimage-extract` and run `squashfs-root/AppRun --help`. Run `tests/wonder_linux_smoke.sh` under Linux with the extracted root as its argument to exercise offline compilation, assembly and launching with synthetic data.

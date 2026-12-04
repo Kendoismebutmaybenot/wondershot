@@ -3,9 +3,17 @@
 // its own encrypted, unordered, unreliable data channel, as nodes on a real Local Wireless network reach
 // each other directly. A channel belongs to the one member the service authenticated for it, so a packet's
 // source node is checked against its channel: no member can speak as another.
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winhttp.h>
+#else
+#include <curl/curl.h>
+#include <dlfcn.h>
+#include <cstdint>
+using DWORD = uint32_t;
+using ULONGLONG = uint64_t;
+#endif
 #include <rtc/rtc.hpp>
 #include <nlohmann/json.hpp>
 #include <mbedtls/md.h>
@@ -42,6 +50,7 @@ void logOnline(const std::string &message) {
     if (auto logger = gameLogger.load()) logger(clean.c_str());
 }
 void notifyChange() { if (auto listener = changeListener.load()) listener(); }
+#ifdef _WIN32
 struct Handle {
     HINTERNET value;
     explicit Handle(HINTERNET v) : value(v) { if (!v) throw std::runtime_error("HTTP handle failed"); }
@@ -49,6 +58,12 @@ struct Handle {
     operator HINTERNET() const { return value; }
 };
 std::wstring wide(const std::string &s) { return {s.begin(), s.end()}; }
+#else
+uint64_t GetTickCount64() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+#include "linux_http.inc"
+#endif
 std::string hex(const void *data, unsigned size) {
     static const char digits[] = "0123456789abcdef";
     const auto *bytes = static_cast<const unsigned char *>(data);
@@ -76,12 +91,17 @@ std::string serviceUrl() {
 // One HTTPS endpoint of the room service. Replies the service gives on purpose (refusals with a reason) come
 // back with their status; transport failures, rate limits and server errors throw.
 struct Http {
+#ifdef _WIN32
     std::wstring host, prefix;
     INTERNET_PORT port = 0;
     bool secure = true;
+#else
+    std::string prefix;
+#endif
     std::string token, testAccess;
     static Http forService() {
         Http http;
+#ifdef _WIN32
         auto address = wide(serviceUrl()); URL_COMPONENTS parsed{};
         parsed.dwStructSize = sizeof parsed; parsed.dwHostNameLength = parsed.dwUrlPathLength = (DWORD)-1;
         if (!WinHttpCrackUrl(address.c_str(), 0, 0, &parsed)) throw std::runtime_error("Invalid service address");
@@ -91,6 +111,13 @@ struct Http {
         http.prefix += L"/v2";
         http.port = parsed.nPort; http.secure = parsed.nScheme == INTERNET_SCHEME_HTTPS;
         if (!http.secure && http.host != L"127.0.0.1" && http.host != L"localhost") throw std::runtime_error("HTTPS required");
+#else
+        http.prefix = serviceUrl();
+        if (!std::regex_match(http.prefix, std::regex(R"(^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._/-]*)?$|^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[a-zA-Z0-9._/-]*)?$)")))
+            throw std::runtime_error("HTTPS required");
+        while (http.prefix.back() == '/') http.prefix.pop_back();
+        http.prefix += "/v2";
+#endif
         if (const char *file = std::getenv("WONDER_TEST_ACCESS_FILE"); file && *file) {
             std::ifstream input(file); http.testAccess = json::parse(input).at("key").get<std::string>();
         }
@@ -98,6 +125,7 @@ struct Http {
     }
     json request(const std::string &method, const std::string &path, const json *data = nullptr, DWORD *statusOut = nullptr) const {
         ++serviceRequests;
+#ifdef _WIN32
         Handle session(WinHttpOpen(L"Wondershot/3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
         WinHttpSetTimeouts(session, 3000, 3000, 3000, 3000);
         Handle connection(WinHttpConnect(session, host.c_str(), port, 0));
@@ -122,6 +150,10 @@ struct Http {
             result.append(buffer, count);
             if (result.size() > 262144) throw std::runtime_error("Service response too large");
         }
+#else
+        DWORD status = 0;
+        auto result = linuxRequest(prefix + path, method, token, testAccess, data, status);
+#endif
         if (statusOut) *statusOut = status;
         bool expected = status == 200 || status == 400 || status == 403 || status == 404 || status == 409 || status == 410;
         if (!expected) { logOnline("service returned HTTP " + std::to_string(status)); throw std::runtime_error("Service unavailable"); }
@@ -146,9 +178,13 @@ std::string admissionProof(const void *security) {
 
 struct Packet { int source; uint16_t sourcePort, port; uint64_t arrived; rtc::binary payload; }; // arrived: nowUs()
 uint64_t nowUs() {
+#ifndef _WIN32
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#else
     static const uint64_t frequency = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return (uint64_t)f.QuadPart; }();
     LARGE_INTEGER counter; QueryPerformanceCounter(&counter);
     return (uint64_t)counter.QuadPart / frequency * 1000000 + (uint64_t)counter.QuadPart % frequency * 1000000 / frequency;
+#endif
 }
 
 // The connection to one other member. The lower node offers and opens the channel.
@@ -385,11 +421,14 @@ struct Session : std::enable_shared_from_this<Session> {
 
     // The room socket. The room pushes changes as they happen and otherwise sleeps; WinHTTP's keep-alive
     // pings (free, and they do not wake the room) hold the connection open.
+#ifdef _WIN32
     HINTERNET socketSession = nullptr, socketConnection = nullptr, socket = nullptr;
     std::mutex socketMutex;              // Sends, and closing the handle.
+#endif
     std::atomic<bool> socketOpen{false};
     std::thread reader;
     json lastMembers = json::array();
+#ifdef _WIN32
     void closeSocket() {
         std::lock_guard<std::mutex> lock(socketMutex);
         socketOpen = false;
@@ -468,18 +507,24 @@ struct Session : std::enable_shared_from_this<Session> {
         socketOpen = false;
     }
     bool gotState = false;
+#else
+    // Use the service's HTTP fallback for signalling. Game packets still use WebRTC.
+    void closeSocket() {}
+#endif
     // Sends queued signals: over the socket when it is open, otherwise over HTTP.
     void flush() {
         std::vector<json> batch;
         { std::lock_guard<std::mutex> lock(signalMutex); if (outbound.empty()) return; batch.assign(outbound.begin(), outbound.begin() + std::min<size_t>(outbound.size(), 16)); }
         json body = {{"type", "signals"}, {"signals", batch}};
         bool sent = false;
+#ifdef _WIN32
         if (socketOpen) {
             const auto text = body.dump();
             std::lock_guard<std::mutex> lock(socketMutex);
             ++serviceRequests;
             sent = socket && WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (void *)text.data(), (DWORD)text.size()) == NO_ERROR;
         }
+#endif
         if (!sent) { DWORD status = 0; body.erase("type"); http.request("POST", "/rooms/" + code + "/signals", &body, &status); }
         std::lock_guard<std::mutex> lock(signalMutex);
         // A refused batch is dropped: the next member list restarts whatever it belonged to.
@@ -533,10 +578,12 @@ struct Session : std::enable_shared_from_this<Session> {
         while (!stopped) {
             try {
                 const ULONGLONG now = GetTickCount64();
+#ifdef _WIN32
                 if (!socketOpen && now >= nextSocket) {
                     if (openSocket()) { if (!announced) logOnline("room socket open"); announced = true; }
                     else if (!lostReason) { nextSocket = now + 15000; if (announced || !failures) logOnline("room socket unavailable; polling instead"); announced = false; }
                 }
+#endif
                 if (lostReason) { stopped = true; notifyChange(); break; }
                 flush();
                 if (!socketOpen && GetTickCount64() >= nextPoll) {
@@ -838,7 +885,13 @@ extern "C" unsigned wonder_online_open_mask() {
     for (auto &[n, peer] : active->peers) if (peer->open) mask |= 1u << n;
     return mask;
 }
-extern "C" __declspec(dllexport) int wonder_online_ui(int action, void *data, unsigned size) {
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+int wonder_online_ui(int action, void *data, unsigned size) {
     auto active = currentSession();
     try {
         if (action == WONDER_UI_GET && size == sizeof(WonderOnlineView)) {

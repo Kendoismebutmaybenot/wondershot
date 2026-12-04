@@ -4,7 +4,7 @@ WonderOnlineCall online_call() {
 #ifdef _WIN32
     return (WonderOnlineCall)GetProcAddress(GetModuleHandleW(nullptr), "wonder_online_ui");
 #else
-    return nullptr;
+    return reinterpret_cast<WonderOnlineCall>(dlsym(RTLD_DEFAULT, "wonder_online_ui"));
 #endif
 }
 int online_enabled = 1, online_direct = 0;
