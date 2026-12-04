@@ -140,7 +140,8 @@ def main():
     if a.check and not a.game:
         ap.error("--check requires --game")
     have = builder.installed_version(str(ROOT))
-    updates = not a.no_update and not a.check and builder.BUILDER_TAG.fullmatch(have)
+    updates = (os.environ.get("RECOMPLAUNCHER") != "1" and not a.no_update and not a.check
+               and builder.BUILDER_TAG.fullmatch(have))
     if not a.game and not a.play and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY") or os.getenv("QT_QPA_PLATFORM")):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import wonder_gui

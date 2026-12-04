@@ -204,7 +204,7 @@ class LicenseTests(unittest.TestCase):
     def test_recomplauncher_tick(self):
         # (RecompLauncher's Intel XeSS tick: starts off, shows Intel's license at the pinned commit, adds both flags; Windows
         # only, as Intel's library is)
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "builder/LongshotBuilder/recomplauncher.json").read_text(encoding="utf-8"))
         option = {o["id"]: o for o in manifest["prepare"]["options"]}["xess"]
         self.assertEqual(option["args"], ["--fetch-xess-runtime", "--accept-intel-license"])
         self.assertEqual(option["os"], ["windows"])

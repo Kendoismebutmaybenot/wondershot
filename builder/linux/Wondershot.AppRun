@@ -3,4 +3,8 @@ set -eu
 base=$(dirname "$(readlink -f "$0")")
 export LONGSHOT_TOOLS="$base/usr/share/longshot"
 export WONDERSHOT_TOOLS="$LONGSHOT_TOOLS"
+if [ "${1:-}" = "--cli" ]; then
+    shift
+    exec "$base/usr/python/bin/python3.12" -I -B -u "$LONGSHOT_TOOLS/nx2/make_wonder.py" "$@"
+fi
 exec "$base/usr/python/bin/python3.12" -I -B "$LONGSHOT_TOOLS/builder/linux/wondershot.py" "$@"

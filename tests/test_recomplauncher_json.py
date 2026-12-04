@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RecompLauncherJsonTests(unittest.TestCase):
     def test_settings_are_menu_rows(self):
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "builder/LongshotBuilder/recomplauncher.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["format"], 1)
         menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
         rows = {re.sub(" ", "_", name.lower()) for name in re.findall(r'\{TAB_[A-Z]+, "([^"]+)"', menu)}
@@ -33,7 +33,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
     def test_builds_into_the_launchers_game_folder(self):
         # (RecompLauncher issue 215: without --out the build went to ~/Games/Longshot, not the drive the player
         # installed to. The folder it builds into is the one it plays, and the settings and saves live in it.)
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "builder/LongshotBuilder/recomplauncher.json").read_text(encoding="utf-8"))
         prepare = manifest["prepare"]["args"]
         out = prepare[prepare.index("--out") + 1]
         self.assertTrue(out.startswith("{install}/"))
@@ -46,7 +46,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
     def test_builds_again_from_what_the_game_folder_kept(self):
         # (RecompLauncher's prepare.keeps_copy: with the player's copy gone, it runs the step again leaving out every argument
         # with {game} in it. What is left must still build into the same folder: make_game then builds from the files it kept)
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "builder/LongshotBuilder/recomplauncher.json").read_text(encoding="utf-8"))
         prepare = manifest["prepare"]
         self.assertTrue(prepare["keeps_copy"])
         with_copy = [arg for arg in prepare["args"] if "{game}" in arg]
@@ -60,7 +60,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
         # install folder it moves and uninstalls with the game, and nothing is left in the player's ~/.cache or LOCALAPPDATA.
         # recompdata/cache is RecompLauncher's {data}/cache, which its backups and cloud saves leave out. Written out, not
         # {data}, so a launcher from before {data} builds into the same place)
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "builder/LongshotBuilder/recomplauncher.json").read_text(encoding="utf-8"))
         args = manifest["prepare"]["args"]
         work = args[args.index("--work") + 1]
         self.assertEqual(work, "{install}/recompdata/cache/work")
@@ -70,7 +70,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
 
     def test_a_finished_build_is_told_by_its_image(self):
         # (prepare.done: the file every finished build has on Windows and Linux, the one Play's start script looks for)
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "builder/LongshotBuilder/recomplauncher.json").read_text(encoding="utf-8"))
         out = manifest["folders"]["game"][0]["path"]
         self.assertEqual(manifest["prepare"]["done"], [out + "/image.bin"])
         self.assertIn('[ -f "$folder/image.bin" ]', (ROOT / "builder" / "linux" / "longshot-launch").read_text(encoding="utf-8"))
@@ -85,7 +85,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
         # release's copy carries its own version, and nothing else of the file changes)
         bp = self.builder_package()
         shipped = json.loads(bp.release_manifest("v3.2.1").decode("utf-8"))
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "builder/LongshotBuilder/recomplauncher.json").read_text(encoding="utf-8"))
         self.assertEqual(shipped["prepare"]["version"], "v3.2.1")
         manifest["prepare"]["version"] = "v3.2.1"
         self.assertEqual(shipped, manifest)
@@ -130,7 +130,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
                 self.assertEqual(z.read("LongshotBuilder/tools/version.txt"), b"v3.0.0\n")
                 # (and in the setup step's version, so RecompLauncher builds the game again after the update)
                 self.assertEqual(json.loads(z.read("recomplauncher.json"))["prepare"]["version"], "v3.0.0")
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "builder/LongshotBuilder/recomplauncher.json").read_text(encoding="utf-8"))
         self.assertIn("LongshotBuilder.exe", manifest["start"]["program"])
         self.assertIn("LongshotBuilder.exe", manifest["prepare"]["program"])
         workflow = (ROOT / ".forgejo" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
@@ -138,7 +138,7 @@ class RecompLauncherJsonTests(unittest.TestCase):
 
     def test_no_repository_it_cannot_read(self):
         # (RecompLauncher's "repo" is a GitHub owner/name, and Longshot's releases are on git.magicbean.dev: none is named)
-        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "builder/LongshotBuilder/recomplauncher.json").read_text(encoding="utf-8"))
         self.assertNotIn("repo", manifest)
 
 

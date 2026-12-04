@@ -2172,7 +2172,8 @@ static int game_main(int argc, char **argv) {
         SetEnvironmentVariableA("WONDERSHOT_RUNTIME_LOG", NULL);
         const int runtime_log = !prepare_only && !env_on("HOS_WONDER_HDR_BUILD");
 #else
-        const int runtime_log = own_stderr;
+        const int runtime_log = own_stderr
+            || (!prepare_only && env_on("RECOMPLAUNCHER") && !env_on("HOS_WONDER_HDR_BUILD"));
 #endif
         if (runtime_log) {
             char path[MAX_PATH + 32];
@@ -2297,7 +2298,8 @@ static int game_main(int argc, char **argv) {
                 image = beside_image;
                 if (!hos_romfs_dir) hos_romfs_dir = beside_romfs;
 #ifndef _WIN32
-                if (!hos_user_dir) hos_user_dir = saves_dir(beside_user);
+                if (!hos_user_dir)
+                    hos_user_dir = env_on("RECOMPLAUNCHER") ? beside_user : saves_dir(beside_user);
 #else
                 if (!hos_user_dir) hos_user_dir = beside_user;
 #endif

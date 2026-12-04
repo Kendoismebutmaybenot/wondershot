@@ -1,5 +1,7 @@
 # Wondershot
 
+<a href="https://recomplauncher.com/game/wondershot"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 > **Experimental Linux x86-64.** Get the AppImage or Linux ZIP from [Releases](https://github.com/Kendoismebutmaybenot/wondershot/releases).
 > See the [Linux setup and automatic update guide](builder/linux/Wondershot.md). A full native build passed in a Linux VM. Gameplay still needs testing.
 

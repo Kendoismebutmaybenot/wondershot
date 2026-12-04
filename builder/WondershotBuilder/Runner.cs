@@ -10,6 +10,19 @@ sealed record Tools(string Root, string Python, string[] PythonArgs)
 {
     public string Script => Path.Combine(Root, "nx2", "make_wonder.py");
 
+    public ProcessStartInfo StartInfo(IEnumerable<string> args)
+    {
+        var info = new ProcessStartInfo(Python)
+        {
+            WorkingDirectory = Root,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var arg in PythonArgs.Concat(new[] { "-I", "-u", "-X", "utf8", Script }).Concat(args))
+            info.ArgumentList.Add(arg);
+        return info;
+    }
+
     public static Tools? Find()
     {
         var at = AppContext.BaseDirectory;
@@ -73,19 +86,11 @@ sealed class Runner
 
     public void Start()
     {
-        var psi = new ProcessStartInfo(tools.Python)
-        {
-            WorkingDirectory = tools.Root,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        foreach (var a in tools.PythonArgs) psi.ArgumentList.Add(a);
-        foreach (var a in new[] { "-I", "-u", "-X", "utf8", tools.Script }) psi.ArgumentList.Add(a);
-        foreach (var a in args) psi.ArgumentList.Add(a);
+        var psi = tools.StartInfo(args);
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        psi.StandardOutputEncoding = Encoding.UTF8;
+        psi.StandardErrorEncoding = Encoding.UTF8;
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
         try
         {

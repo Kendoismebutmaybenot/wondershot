@@ -52,6 +52,8 @@ If GitHub is unavailable, the installed Builder still works. Use `--no-update` t
 
 Run `python scripts/linux/wonder_appimage.py DEPS Wondershot-Builder-x86_64.AppImage` from the repository with Python 3.11+, Pillow, Git and mksquashfs with zstd and tar input. Use a clean checkout. DEPS is a writable staging directory with these inputs.
 
+Pass `--zip WondershotBuilder-Linux-x86_64-<version>.zip` to also make the Linux release ZIP with its RecompLauncher profile.
+
 - `runtime` from AppImage/type2-runtime x86_64, revision fedfad5, and `python.tar.gz` from the x86_64 standalone stripped CPython release pinned in scripts/linux/deps.sh. Both digests are checked.
 - `pinned/` with Linux x86_64 CPython 3.12 wheels for requirements.txt including nx2/prompt_requirements.txt. Use `python3.12 -m pip download --only-binary=:all: --no-deps -r requirements.txt -d DEPS/pinned` on x86_64 Linux.
 - `qt-linux/` with PySide6 Essentials and Shiboken. Run `python3.12 -m pip download --only-binary=:all: PySide6-Essentials==6.10.2 -d DEPS/qt-linux` on x86_64 Linux. The packer verifies both wheel digests.

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -7,6 +9,11 @@ public partial class App : Application
 {
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args is ["--cli", .. var args])
+        {
+            Shutdown(RunCli(args));
+            return;
+        }
         if (e.Args is ["--update-progress"])
         {
             base.OnStartup(e);
@@ -16,6 +23,29 @@ public partial class App : Application
         BuilderUpdate.Cleanup(e.Args);
         StartupUri = new Uri("MainWindow.xaml", UriKind.Relative);
         base.OnStartup(e);
+    }
+
+    static int RunCli(string[] args)
+    {
+        try
+        {
+            var tools = Tools.Find() ?? throw new IOException("The Wondershot build tools are missing.");
+            var info = tools.StartInfo(args);
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            using var process = Process.Start(info)
+                ?? throw new IOException("Python could not be started.");
+            var output = process.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardOutput());
+            var error = process.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError());
+            process.WaitForExit();
+            Task.WhenAll(output, error).GetAwaiter().GetResult();
+            return process.ExitCode;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
+        {
+            Console.Error.WriteLine(e.Message);
+            return 1;
+        }
     }
 
     async void ShowUpdateProgress()

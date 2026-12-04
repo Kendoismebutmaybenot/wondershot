@@ -48,6 +48,7 @@ def pack(tar, deps, version):
         tar.addfile(item, io.BytesIO(data))
 
     put("AppRun", (ROOT / "builder/linux/Wondershot.AppRun").read_bytes(), 0o755)
+    put("recomplauncher.json", (ROOT / "recomplauncher.json").read_bytes())
     for package, src, dst, sha in (
         ("glslang-tools", "glslangValidator", "glslang", "cf71ac44d16516e311ccfb9796757d6d11d7a59d4a733aa27214bef4cef381ad"),
         ("spirv-cross", "spirv-cross", "spirv-cross", "e04286e2d4965aeaed0b6cf8d842e8cb98f536d5a1f2deb1b6aa5c76f1801a68"),
@@ -119,6 +120,7 @@ def main():
     ap.add_argument("deps", type=Path)
     ap.add_argument("output", type=Path)
     ap.add_argument("--version", default="dev")
+    ap.add_argument("--zip", type=Path, help="Also package the AppImage as a Linux release ZIP")
     a = ap.parse_args()
     verify(a.deps / "runtime", RUNTIME)
     verify(a.deps / "python.tar.gz", PYTHON)
@@ -133,6 +135,11 @@ def main():
         for name in ("runtime", "payload.squashfs"):
             f.write((a.deps / name).read_bytes())
     a.output.chmod(0o755)
+    if a.zip:
+        with zipfile.ZipFile(a.zip, "w") as release:
+            release.write(a.output, a.output.name)
+            release.write(ROOT / "builder/linux/Wondershot.md", "README.md")
+            release.write(ROOT / "recomplauncher.json", "recomplauncher.json")
 
 
 if __name__ == "__main__":

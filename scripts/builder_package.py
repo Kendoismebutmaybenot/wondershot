@@ -130,7 +130,7 @@ def release_manifest(version):
     up through an update and builds it again only when prepare.version changes, and every Longshot release needs a new build
     (the game is what the builder makes): with a fixed version, a player who updated kept playing the build of the release they
     first set up. With prepare.keeps_copy that build runs from the game files the folder kept, without the player's copy"""
-    with open(os.path.join(ROOT, "recomplauncher.json"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "builder", "LongshotBuilder", "recomplauncher.json"), encoding="utf-8") as f:
         manifest = json.load(f)
     manifest["prepare"]["version"] = version
     return (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")

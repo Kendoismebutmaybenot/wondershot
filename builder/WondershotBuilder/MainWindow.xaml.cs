@@ -471,7 +471,7 @@ public partial class MainWindow : Window
     /// Asks GitHub (through the build script, which knows the release the sources are) whether the port has a newer release
     void CheckForUpdate()
     {
-        if (tools == null) return;
+        if (tools == null || Environment.GetEnvironmentVariable("RECOMPLAUNCHER") == "1") return;
         var asker = new Runner(tools, ["--check-update"]);
         string? answer = null, builderTag = null;
         asker.Line += line =>

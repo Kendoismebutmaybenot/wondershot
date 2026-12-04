@@ -52,6 +52,7 @@ def package(a):
     if os.path.exists(out):
         shutil.rmtree(out)
     shutil.copytree(a.publish, out)
+    shutil.copyfile(os.path.join(ROOT, "recomplauncher.json"), os.path.join(out, "recomplauncher.json"))
     dest = os.path.join(out, "tools")
     total = 0
     for rel in SOURCES:

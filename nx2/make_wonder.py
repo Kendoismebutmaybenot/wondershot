@@ -51,9 +51,10 @@ EXE, VK = ("longshot", "longshot_vk.so") if LINUX else ("wonder.exe", "wonder_vk
 SUPPORTED_BUILD = "ec47e6f8"
 
 # the share of the whole build each step is, for the bar
-SPAN = {"update": (0.00, 0.03), "tools": (0.03, 0.07), "dump": (0.07, 0.13), "lift": (0.13, 0.30), "compile": (0.30, 0.90),
+SPAN = {"keep": (0.00, 0.03), "update": (0.00, 0.03), "tools": (0.03, 0.07), "dump": (0.07, 0.13), "lift": (0.13, 0.30), "compile": (0.30, 0.90),
         "files": (0.90, 0.92), "layer": (0.92, 0.94), "assemble": (0.94, 0.955), "hdr": (0.955, 0.995)}
 LIFT_STEPS = 7   # (nx2/lift.py's "lift: <step> in <s>" lines)
+prepare_title = None
 
 
 def say(*words):
@@ -66,13 +67,20 @@ def fail(text):
 
 
 def stage(name, text):
+    global prepare_title
+    if prepare_title is not None:
+        prepare_title = text
     say("@@stage", name, text)
-    say("@@progress", "%.4f" % SPAN[name][0] if name in SPAN else "1")
+    progress(name, 0.0)
 
 
 def progress(name, fraction):
-    lo, hi = SPAN[name]
-    say("@@progress", "%.4f" % (lo + (hi - lo) * max(0.0, min(1.0, fraction))))
+    lo, hi = SPAN.get(name, (1.0, 1.0))
+    value = "%.4f" % (lo + (hi - lo) * max(0.0, min(1.0, fraction)))
+    if prepare_title is not None:
+        say("progress", value, prepare_title)
+    else:
+        say("@@progress", value)
 
 
 def run(cmd, env=None, on_line=None, cwd=ROOT):
@@ -642,13 +650,13 @@ def tool_env(tools, work, exefs, romfs):
 
 def extract_nup(game, dump):
     """The newest title of a .nup into dump (exefs, romfs), as nx2/nup.py --extract does it"""
-    stage("dump", "Reading your game's files")
-    last = [0.0]
+    phase = "keep" if prepare_title is not None else "dump"
+    stage(phase, "Reading your game's files")
 
     def on_line(line):
         m = re.search(r"(\d+(?:\.\d+)?)%", line)
         if m:
-            progress("dump", float(m.group(1)) / 100)
+            progress(phase, float(m.group(1)) / 100)
 
     run(PY + [os.path.join(HERE, "nup.py"), game, "--extract", dump], on_line=on_line)
 
@@ -787,8 +795,9 @@ def build(game, out, work, tools, jobs, update=None, files="link"):
         layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy")
     assemble(out, work, tools, dlc, romfs, exefs, files, layered)
     make_hdr(out, tools)
-    stage("finish", "All set")
-    say("@@progress", "1")
+    if prepare_title is None:
+        stage("finish", "All set")
+        say("@@progress", "1")
     say("built in %.0f minutes" % ((time.time() - t0) / 60))
     say("@@done", out)
 
@@ -953,7 +962,7 @@ def check_space(out, pairs, extra=0):
     say("copying the game's files will take about %.1f GB" % (need / 1e9))
 
 
-def copy_game_files(out, pairs):
+def copy_game_files(out, pairs, phase="files"):
     """romfs and dlc as real folders in the game folder (a junction of an earlier build goes first: only the link, never what
     it points at), copied from where the dump is. Big files go through a .part file, so a stop leaves none half made"""
     for src, dst in pairs:
@@ -978,7 +987,7 @@ def copy_game_files(out, pairs):
         done += size
         if done - last >= (64 << 20) or done == total:
             last = done
-            progress("files", done / total)
+            progress(phase, done / total)
             say("copied %.1f of %.1f GB" % (done / 1e9, total / 1e9))
     progress("files", 1.0)
 
@@ -1147,7 +1156,7 @@ def dump_hdr_programs(out, dumps):
     # (a folder played before has its programs in cache/, and a program read from there is not translated, so not dumped: the
     # cache waits beside the folder for the run, and comes back after it)
     cache, aside = os.path.join(out, "cache"), os.path.join(out, "cache.hdr-aside")
-    moved = not LINUX and os.path.isdir(cache) and any(n != "prompts" for n in os.listdir(cache))
+    moved = not LINUX and prepare_title is None and os.path.isdir(cache) and any(n != "prompts" for n in os.listdir(cache))
     if moved:
         if os.path.lexists(aside):
             raise HdrSkipped("an earlier cache.hdr-aside folder needs restoring first")
@@ -1156,9 +1165,11 @@ def dump_hdr_programs(out, dumps):
     env = dict(os.environ)
     env["RX_VK_DUMP_FRAG"] = ",".join(HDR_PROGRAMS)
     env["HOS_WONDER_HDR_BUILD"] = "1"
-    if LINUX:
-        # Cancellation can terminate the entire process group. Never move the
-        # player's cache out of the way for a Linux shader capture.
+    if prepare_title is not None:
+        env["RECOMPLAUNCHER"] = "1"
+        env["HOS_HEADLESS"] = "1"
+    if LINUX or prepare_title is not None:
+        # The setup process may be cancelled with its children. Leave the player's cache in place.
         env.update(RX_VK_NO_PROGRAM_CACHE="1", RX_VK_PCACHE_LOAD="0", LONGSHOT_NO_UPDATE_CHECK="1")
         for key in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "LONGSHOT_TOOLS", "WONDERSHOT_TOOLS"):
             env.pop(key, None)
@@ -1201,7 +1212,8 @@ def dump_hdr_programs(out, dumps):
 
 def make_hdr(out, tools):
     """shader_overrides/hdr/ for the folder; a failure leaves the game as it is (HDR off works, HDR on is the game's own SDR)"""
-    stage("hdr", "Making the HDR shaders (the game opens for a moment)")
+    stage("hdr", "Making the HDR shaders" if prepare_title is not None
+          else "Making the HDR shaders (the game opens for a moment)")
     dumps = {}
     try:
         shader_tools = ensure_shader_tools(tools)
@@ -1240,7 +1252,61 @@ def default_tools():
     return os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "WondershotBuilder", "tools")
 
 
+def playable(out):
+    names = ("wonder", "wonder_vk.so", "libSDL2-2.0.so.0") if LINUX else (EXE, VK)
+    return (os.path.isdir(os.path.join(out, "romfs"))
+            and all(os.path.isfile(os.path.join(out, n)) for n in (*names, "image.bin")))
+
+
+def prepare(game, out, work, tools, jobs):
+    """Keep a dump in the build cache so launcher updates can rebuild without the original."""
+    from pathlib import Path
+
+    marker = Path(out, "launcher-build-complete")
+    source_file = Path(work, "launcher-dump.txt")
+    version = installed_version(tools)
+    old = read_version(source_file)
+    saved = Path(work, old) if re.fullmatch(r"(?:dump-[0-9a-f]{24}|dump|launcher-source)", old) else None
+    if not game and marker.is_file() and playable(out) and read_version(marker) == version:
+        say("progress 1 Already built")
+        return
+    marker.unlink(missing_ok=True)
+    if game:
+        src = os.path.normcase(os.path.realpath(game))
+        for folder in (out, work):
+            dest = os.path.normcase(os.path.realpath(folder))
+            if src == dest or src.startswith(dest + os.sep) or dest.startswith(src + os.sep):
+                fail("Keep the dump, output and build cache in separate folders.")
+        if os.path.isdir(game):
+            exefs, romfs, dlc = dump_folders(game)
+            if not exefs or not romfs:
+                fail("Choose the folder containing exefs and romfs.")
+            saved = Path(work, "launcher-source")
+            # A selected folder can replace the earlier dump. Clear the private cache first so
+            # files absent from the replacement (including DLC) can't affect the new build.
+            if saved.exists():
+                if old == saved.name:
+                    source_file.unlink(missing_ok=True)
+                shutil.rmtree(lp(saved))
+            paths = ((exefs, "exefs"), (romfs, "romfs"), (dlc, "dlc/romfs"))
+            pairs = [(p, str(saved / name)) for p, name in paths if p]
+            stage("keep", "Keeping a local copy for future updates")
+            check_space(saved, pairs)
+            copy_game_files(saved, pairs, phase="keep")
+        else:
+            saved = Path(nup_dump(game, work))
+    elif saved is None or not saved.is_dir():
+        fail("The cached game files are missing. Pick your original dump again.")
+    build(str(saved), out, work, tools, jobs, files="copy")
+    for path, value in ((source_file, saved.name), (marker, version)):
+        pending = path.with_suffix(".part")
+        pending.write_text(value + "\n", encoding="utf-8")
+        pending.replace(path)
+    stage("finish", "All set")
+
+
 def main():
+    global prepare_title
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
@@ -1252,6 +1318,9 @@ def main():
     ap.add_argument("--work", help="build workspace (defaults to build-workspace inside --out)")
     ap.add_argument("--tools")
     ap.add_argument("--jobs", type=int, default=0)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--prepare", action="store_true", help="Build with RecompLauncher progress")
+    mode.add_argument("--play", action="store_true", help="Run the built game in --out")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--check-update", action="store_true")
     ap.add_argument("--update-builder")
@@ -1261,8 +1330,31 @@ def main():
     ap.add_argument("--update-to")
     ap.add_argument("--update-url")
     a = ap.parse_args()
+    prepare_title = "Starting the build" if a.prepare else None
     tools = a.tools or os.environ.get("WONDERSHOT_TOOLS") or default_tools()
     work = a.work or (os.path.join(a.out, "build-workspace") if a.out else None)
+    if a.play:
+        if not a.out:
+            fail("--play requires --out.")
+        out = os.path.abspath(a.out)
+        exe = os.path.join(out, "wonder" if LINUX else EXE)
+        if not playable(out):
+            fail("No complete Wondershot build in %s. Run setup first." % out)
+        env = dict(os.environ, LONGSHOT_NO_UPDATE_CHECK="1", RECOMPLAUNCHER="1")
+        for key in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "LONGSHOT_TOOLS", "WONDERSHOT_TOOLS"):
+            env.pop(key, None)
+        if LINUX:
+            os.chdir(out)
+            os.execve(exe, [exe], env)
+        return subprocess.call([exe], cwd=out, env=env)
+    if a.prepare:
+        if not a.out:
+            fail("--prepare requires --out.")
+        prepare(a.game, os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools),
+                a.jobs or min(4, os.cpu_count() or 1))
+        return 0
+    if os.environ.get("RECOMPLAUNCHER") == "1" and (a.check_update or a.update_builder or a.update_to):
+        fail("RecompLauncher manages updates for this installation.")
     if a.check_update:
         check_update(tools)
         return 0
