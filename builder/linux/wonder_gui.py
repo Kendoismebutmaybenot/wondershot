@@ -1,6 +1,7 @@
 """Desktop front end for the Linux Builder. All compilation runs in a child process."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -8,12 +9,14 @@ import signal
 import sys
 import threading
 
-from PySide6.QtCore import Qt, QProcess, QThread, Signal, QUrl
+from PySide6.QtCore import Qt, QProcess, QSize, QThread, QTimer, Signal, QUrl
 from PySide6.QtGui import QColor, QFontDatabase, QIcon, QDesktopServices, QPalette
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QFrame, QVBoxLayout, QHBoxLayout,
-                               QPushButton, QCheckBox, QFileDialog, QStackedWidget, QScrollArea,
+                               QPushButton, QCheckBox, QFileDialog, QStackedWidget,
                                QProgressBar, QPlainTextEdit, QMessageBox, QSizePolicy, QButtonGroup,
                                QDialog)
+
+from wonder_home import BuildTrack, DockAction, Tile
 
 STYLE = """
 QWidget { color:#f6f8fb; font-size:14px; font-family:"Segoe UI Variable Text","Segoe UI","Selawik","Noto Sans",sans-serif; }
@@ -21,9 +24,15 @@ QLabel#brand, QLabel#title, QLabel#step, QLabel#section, QLabel#drop, QPushButto
  font-family:"Bahnschrift SemiBold SemiConden","Bahnschrift SemiCondensed","Barlow Semi Condensed","Selawik",sans-serif;
  font-weight:600;
 }
-QWidget#window, QDialog#window { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #16181d,stop:0.55 #0e1013,stop:1 #08090b);
+QWidget#window, QDialog#window { background:#000000;
  border:1px solid #404349; border-radius:10px }
-QLabel, QScrollArea, QScrollArea > QWidget > QWidget {background:transparent;border:none}
+QWidget#builder {background:#000000}
+QLabel {background:transparent;border:none}
+QLabel#wordmark {font-size:17px;font-weight:600}
+QLabel#mark {background:#2c3e62;border-radius:9px}
+QFrame#dock {background:#323234;border-radius:43px}
+QFrame#setupPanel {background:#2d2d30;border:1px solid #46464b;border-radius:12px}
+QWidget#builder QPushButton:focus {border:2px solid #69e5ff;padding:7px 14px}
 QLabel#dim { color:#bcc5d2;font-size:12px }
 QLabel#soft {color:#e2e7ee;font-size:13px}
 QLabel#section {color:#bcc5d2;font-size:12px;font-weight:600}
@@ -92,7 +101,7 @@ def button(layout, text, action, style=""):
 
 def short(item, text, width):
     item.setToolTip(text)
-    item.setText(item.fontMetrics().elidedText(text, Qt.ElideMiddle, width))
+    item.setText(item.fontMetrics().elidedText(text, Qt.ElideMiddle, max(0, width)))
 
 
 class Cancelled(Exception):
@@ -219,132 +228,45 @@ class Builder(QWidget):
         self.relink_tried = None   # (the install folder whose own .nup was looked for inside it already: once each)
         self.process = None
         self.setWindowTitle("Wondershot Builder")
-        self.setWindowIcon(QIcon(str(launcher.APPDIR / "wondershot.png")))
-        self.setObjectName("window")
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        icon = launcher.APPDIR / "wondershot.png"
+        if not icon.is_file():
+            icon = Path(__file__).resolve().parent.parent / "setup" / "wonder.ico"
+        self.setWindowIcon(QIcon(str(icon)))
+        self.setObjectName("builder")
         self.setStyleSheet(STYLE)
         screen = QApplication.primaryScreen().availableGeometry()
-        self.setMinimumSize(min(850, screen.width()), min(600, screen.height()))
-        self.resize(min(976, screen.width()), min(776, screen.height()))
+        self.setMinimumSize(min(620, screen.width() - 16), min(440, screen.height() - 44))
+        self.resize(min(1440, screen.width() - 16), min(900, screen.height() - 44))
         self.move(screen.center() - self.rect().center())
         self.setAcceptDrops(True)
-        outer = box(self, gap=0)
-        banner = group(outer, True, (36, 12, 14, 12), 4)
-        banner.parentWidget().setFixedHeight(92)
-        branding = group(banner, margin=(0, 8, 0, 0), gap=0)
-        label(branding, "WONDERSHOT", "brand")
-        label(branding, "Super Mario Bros. Wonder – Builder", "soft")
+        outer = box(self, margin=(28, 0, 28, 0), gap=0)
+        banner = group(outer, True, gap=11)
+        banner.parentWidget().setFixedHeight(58)
+        mark = label(banner, "", "mark", center=True)
+        mark.setFixedSize(34, 34)
+        mark.setPixmap(self.windowIcon().pixmap(QSize(25, 25), self.devicePixelRatioF()))
+        label(banner, "Wondershot Builder", "wordmark")
         banner.addStretch()
-        for text, fn in [("−", self.showMinimized), ("×", self.close)]:
-            control = button(banner, text, fn, "chrome")
-            control.setFixedSize(36, 32)
-            banner.setAlignment(control, Qt.AlignTop)
-        line = label(outer)
-        line.setFixedHeight(1)
-        line.setStyleSheet("background:#46484d;margin:0 36px")
-        body = group(outer, True, (30, 22, 36, 26), 32)
-        outer.setStretch(2, 1)
-        rail = group(body, gap=6)
-        rail.parentWidget().setFixedWidth(208)
-        self.steps = []
-        for title, sub in [("Your game", "Choose your copy"), ("Build tools", "Compiler and libraries"),
-                           ("Build", "Recompile the game"), ("Play", "All set")]:
-            row = group(rail, True, (14, 0, 12, 0), 0)
-            row.parentWidget().setFixedHeight(56)
-            desc = group(row, gap=0)
-            desc.addStretch()
-            label(desc, title, "step")
-            note = label(desc, sub, "dim")
-            desc.addStretch()
-            row.addStretch()
-            self.steps.append((row.parentWidget(), label(row, "", "step"), note))
-        rail.addStretch()
-        self.update_text = label(rail, "", "soft", True)
-        self.found = None
-        self.update_button = button(rail, "Update Builder app", self.update_builder)
-        self.update_button.hide()
-        label(rail, f"Wondershot {version}  ·  Linux", "dim", True)
-        label(rail, "Not affiliated with or endorsed by Nintendo. Built on your own copy of the game, on your PC. Nothing of it is shared.", "dim", True)
+        self.home_button = button(banner, "‹  Home", self.show_home)
         self.pages = QStackedWidget()
-        body.addWidget(self.pages, 1)
-        setup = self.page()
-        heading = group(setup, True)
-        label(heading, "Set up", "title")
-        heading.addStretch()
-        button(heading, "Delete build cache…", self.clear_cache)
-        label(setup, "Wondershot is built right here on your PC from your own copy of Super Mario Bros. Wonder – Nintendo Switch 2 Edition. Point the builder at it and press Build.", "soft", True)
-        drop = group(setup, margin=(12, 15, 12, 15), gap=4, panel=True)
-        self.drop = label(drop, "Drop your game here", "drop", center=True)
-        self.drop.setStyleSheet("font-size:19px;font-weight:600")
-        self.source = label(drop, "a folder with exefs and romfs, or the game's .nup file", "dim", center=True)
-        choose = group(drop, True, (0, 10, 0, 0))
-        choose.addStretch()
-        button(choose, "Choose folder…", lambda: self.choose(False))
-        button(choose, "Choose .nup file…", lambda: self.choose(True))
-        choose.addStretch()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        inside = QWidget()
-        scroll.setWidget(inside)
-        setup.addWidget(scroll, 1)
-        fields = box(inside, gap=10)
-        status = group(fields, True, (14, 10, 14, 10), panel=True)
-        self.dot = label(status, "−", center=True)
-        self.dot.setFixedSize(20, 20)
-        self.status = label(status, "Waiting for your game", "soft", True)
-        status.setStretch(1, 1)
-        installed = group(fields, True, (12, 7, 12, 7), panel=True)
-        self.installed = installed.parentWidget()
-        info = group(installed, gap=2)
-        label(info, "Wondershot is installed here", "soft", True)
-        self.installed_version = label(info, "", "dim", True)
-        installed.setStretch(0, 1)
-        self.play_controls(installed)
-        label(fields, "INSTALL TO", "section")
-        dest = group(fields, True)
-        self.path = label(dest, "", "soft")
-        self.path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.path.setStyleSheet("background:#383b41;border:1px solid #54565b;border-radius:6px;padding:10px 14px")
-        dest.setStretch(0, 1)
-        button(dest, "Change…", self.change)
-        label(fields, "GAME FILES", "section")
-        choices = group(fields, True)
-        self.modes = QButtonGroup(self)
-        for i, (title, subtitle) in enumerate([("Link to your files", "Keep the dump in place."),
-                                                ("Copy the files", "Several GB more."),
-                                                ("Read from the .nup", "Nothing unpacked.")]):
-            card = button(choices, "", lambda i=i: self.pick(i))
-            card.clicked.connect(lambda: self.refresh_buttons())
-            card.setCheckable(True)
-            card.setAccessibleName(title)
-            card.setToolTip(("The game folder reads your dump through a link. Keep the dump in place.",
-                             "romfs and dlc are copied into the game folder, which then stands on its own.", "")[i])
-            card.setFixedHeight(56)
-            card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            content = box(card, margin=(12, 5, 8, 5), gap=0)
-            label(content, title).setStyleSheet("font-weight:600;font-size:13px")
-            label(content, subtitle, "dim", True)
-            self.modes.addButton(card, i)
-        # (the card the player clicked; None: the install's own choice, else the .nup read in place)
-        self.picked = saved.get("files") or ("copy" if saved.get("copy") else None)
-        self.modes.button(0).setChecked(True)
-        self.choose_files()
-        label(fields, "BUILD WORKSPACE", "section")
-        self.portable = QCheckBox("Store the build workspace in the install folder")
-        self.portable.setChecked(bool(saved.get("portable", True)))
-        self.portable.toggled.connect(self.save)
-        fields.addWidget(self.portable)
-        self.workspace = label(fields, "", "dim")
-        fields.addStretch()
-        foot = group(setup, True, gap=18)
-        self.hint = label(foot, "", "dim", True)
-        self.build = button(foot, "BUILD WONDERSHOT", self.primary, "primary")
-        self.build.setFixedSize(min(320, self.width() // 3), 48)
-        self.build.setEnabled(False)
+        outer.addWidget(self.pages, 1)
+        self.layout_timer = QTimer(self, singleShot=True)
+        self.layout_timer.timeout.connect(self.resize_contents)
+        footer = group(outer, True)
+        footer.parentWidget().setFixedHeight(39)
+        footer.parentWidget().setStyleSheet("border-top:1px solid #424245")
+        label(footer, version, "dim").setStyleSheet("border:0")
+        footer.addStretch()
+        ownership = label(footer, "Built locally from your own game", "dim")
+        ownership.setStyleSheet("border:0")
+        ownership.setToolTip("Not affiliated with or endorsed by Nintendo. Your own copy is used locally on your PC.")
+        self.found = None
+        self.build_home()
+        self.build_setup(saved)
         self.build_pages()
         self.verdict("Waiting for your game")
-        self.refresh()   # (after the verdict: an install that lost its .nup says so, or finds it)
+        self.refresh()
+        self.show_home()
         self.update_found.connect(self.offer_update)
         if self.game:
             self.check(self.game)
@@ -352,23 +274,239 @@ class Builder(QWidget):
             # Only asks. A daemon thread, so a slow network never holds the window open.
             threading.Thread(target=self.look_for_update, daemon=True).start()
 
-    def page(self):
+    def page(self, centered=False):
         page = QWidget()
         self.pages.addWidget(page)
-        return box(page, gap=12)
+        layout = box(page, gap=9)
+        if centered:
+            layout.addStretch()
+            content = QWidget()
+            content.setMaximumWidth(910)
+            layout.addWidget(content)
+            layout.addStretch()
+            layout = box(content, gap=10)
+        return page, layout
 
-    def play_controls(self, row):
-        button(row, "Game settings", lambda: self.play(True))
-        self.strip = button(row, "Play", self.strip_clicked, "primary")
+    def build_home(self):
+        self.home, layout = self.page()
+        # The tiles are sized from both viewport axes. Their row must not set the window's minimum.
+        self.home.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        layout.addStretch()
+        self.tile_row = group(layout, True, gap=0)
+        layout.setAlignment(self.tile_row.parentWidget(), Qt.AlignHCenter)
+        self.tiles = []
+        for name, caption, art, action in (
+            ("Your Game", "Choose your copy", "game", lambda: self.show_setup("game")),
+            ("Build Tools", "Compiler and libraries", "tools", lambda: self.show_setup("tools")),
+            ("Build", "Recompile the game", "build", lambda: self.show_setup("build")),
+            ("Play", "Build first", "play", lambda: self.show_setup("play")),
+        ):
+            tile = Tile(name, caption, art)
+            tile.clicked.connect(action)
+            self.tile_row.addWidget(tile)
+            self.tiles.append(tile)
+        layout.addSpacing(13)
+        dock = group(layout, True, margin=(9, 6, 9, 6), gap=0)
+        self.dock = dock.parentWidget()
+        self.dock.setObjectName("dock")
+        self.dock.setFixedSize(466, 86)
+        layout.setAlignment(self.dock, Qt.AlignHCenter)
+        self.settings_action = DockAction("Game Settings", "settings", "#dce7f6", lambda: self.play(True))
+        dock.addWidget(self.settings_action)
+        self.update_action = DockAction("Update", "update", "#82e5ab", lambda: self.show_setup("update"))
+        dock.addWidget(self.update_action)
+        dock.addWidget(DockAction("Delete Build Cache", "cache", "#ffb0b8", self.clear_cache))
+        dock.addWidget(DockAction("Build Logs", "logs", "#86c8ff", lambda: self.open(self.config)))
+        layout.addStretch()
 
-    def strip_clicked(self):
-        if self.current:
-            self.start()
-        else:
-            self.play()
+    def build_setup(self, saved):
+        self.setup = {}
+        for key, title in (("game", "Your Game"), ("tools", "Build Tools"), ("build", "Build"),
+                           ("play", "Play"), ("update", "Update")):
+            page, content = self.page(centered=True)
+            self.setup[key] = (page, content)
+            label(content, title, "title")
+        game = self.setup["game"][1]
+        columns = group(game, True, gap=10)
+        drop = group(columns, margin=(14, 10, 14, 10), gap=4)
+        drop.parentWidget().setObjectName("setupPanel")
+        label(drop, "GAME SOURCE", "section")
+        self.drop = label(drop, "Drop your game here", "drop")
+        self.drop.setStyleSheet("font-size:17px;font-weight:600")
+        self.source = label(drop, "A folder with exefs and romfs, or a .nup.", "dim")
+        self.source.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        choose = group(drop, True, gap=6)
+        self.folder_button = button(choose, "Choose folder…", lambda: self.choose(False))
+        button(choose, "Choose .nup…", lambda: self.choose(True))
+        choose.addStretch()
+
+        dest = group(columns, margin=(14, 10, 14, 10), gap=6)
+        dest.parentWidget().setObjectName("setupPanel")
+        label(dest, "INSTALL DESTINATION", "section")
+        self.path = label(dest, "", "soft")
+        self.path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        change = button(dest, "Change folder…", self.change)
+        dest.setAlignment(change, Qt.AlignLeft)
+        dest.addStretch()
+        columns.setStretch(0, 1)
+        columns.setStretch(1, 1)
+
+        status = group(game, True, (12, 7, 12, 7))
+        status.parentWidget().setObjectName("setupPanel")
+        self.dot = label(status, "−", center=True)
+        self.dot.setFixedSize(20, 20)
+        self.status = label(status, "Waiting for your game", "soft", True)
+        status.setStretch(1, 1)
+        label(game, "GAME FILES", "section")
+        choices = group(game, True, gap=8)
+        self.modes = QButtonGroup(self)
+        for i, (title, subtitle) in enumerate([("Link to your files", "Keep the dump in place."),
+                                                ("Copy the files", "Several GB more."),
+                                                ("Read from the .nup", "Nothing unpacked.")]):
+            card = button(choices, "", lambda i=i: self.pick(i))
+            card.setCheckable(True)
+            card.setAccessibleName(title)
+            card.setToolTip(("The game folder reads your dump through a link. Keep the dump in place.",
+                             "romfs and dlc are copied into the game folder, which then stands on its own.", "")[i])
+            card.setFixedHeight(56)
+            card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            content = box(card, margin=(10, 5, 8, 5), gap=0)
+            title_label = label(content, title)
+            title_label.setStyleSheet("font-weight:600;font-size:13px")
+            title_label.setAttribute(Qt.WA_TransparentForMouseEvents)
+            label(content, subtitle, "dim", True).setAttribute(Qt.WA_TransparentForMouseEvents)
+            self.modes.addButton(card, i)
+        self.picked = saved.get("files") or ("copy" if saved.get("copy") else None)
+        self.modes.button(0).setChecked(True)
+        self.choose_files()
+        next_button = button(game, "Build Tools  ›", lambda: self.show_setup("tools"))
+        game.setAlignment(next_button, Qt.AlignRight)
+
+        tools = self.setup["tools"][1]
+        columns = group(tools, True)
+        compiler = group(columns, margin=(14, 12, 14, 12), gap=5)
+        compiler.parentWidget().setObjectName("setupPanel")
+        label(compiler, "COMPILER AND LIBRARIES", "section")
+        label(compiler, "The Builder checks the compiler and libraries when you start a build.", "soft", True)
+        workspace = group(columns, margin=(14, 12, 14, 12), gap=5)
+        workspace.parentWidget().setObjectName("setupPanel")
+        label(workspace, "BUILD WORKSPACE", "section")
+        self.portable = QCheckBox("Keep the workspace in the install folder")
+        self.portable.setToolTip("Store the build workspace in the install folder")
+        self.portable.setChecked(bool(saved.get("portable", True)))
+        self.portable.toggled.connect(self.save)
+        workspace.addWidget(self.portable)
+        self.workspace = label(workspace, "", "dim")
+        self.workspace.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        columns.setStretch(0, 1)
+        columns.setStretch(1, 1)
+        next_button = button(tools, "Build  ›", lambda: self.show_setup("build"))
+        tools.setAlignment(next_button, Qt.AlignRight)
+
+        build = self.setup["build"][1]
+        summary = group(build, margin=(14, 12, 14, 12), gap=5)
+        summary.parentWidget().setObjectName("setupPanel")
+        self.hint = label(summary, "", "soft", True)
+        self.requirements = label(summary, "", "dim", True)
+        actions = group(build, True)
+        actions.addStretch()
+        button(actions, "Your Game", lambda: self.show_setup("game"))
+        self.build = button(actions, "Build Wondershot", self.primary, "primary")
+
+        play = self.setup["play"][1]
+        install = group(play, margin=(14, 12, 14, 12), gap=6)
+        self.installed = install.parentWidget()
+        self.installed.setObjectName("setupPanel")
+        label(install, "Wondershot is installed here", "wordmark")
+        self.installed_version = label(install, "", "dim", True)
+        self.installed_path = label(install, "", "dim")
+        self.installed_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        actions = group(install, True)
+        button(actions, "Play", self.play, "primary")
+        button(actions, "Game Settings", lambda: self.play(True))
+        button(actions, "Open folder", lambda: self.open(self.folder))
+        self.strip = button(actions, "Rebuild", self.start)
+        actions.addStretch()
+        missing = group(play, margin=(14, 12, 14, 12), gap=6)
+        self.missing = missing.parentWidget()
+        self.missing.setObjectName("setupPanel")
+        label(missing, "Build Wondershot before playing.", "soft", True)
+        build_link = button(missing, "Go to Build", lambda: self.show_setup("build"))
+        missing.setAlignment(build_link, Qt.AlignLeft)
+
+        updates = group(self.setup["update"][1], True)
+        game_update = group(updates, margin=(14, 12, 14, 12), gap=6)
+        game_update.parentWidget().setObjectName("setupPanel")
+        label(game_update, "Wondershot game", "wordmark")
+        self.game_update_status = label(game_update, "", "soft", True)
+        self.game_update = button(game_update, "Update Wondershot", self.update_game)
+        game_update.setAlignment(self.game_update, Qt.AlignLeft)
+        game_update.addStretch()
+        app_update = group(updates, margin=(14, 12, 14, 12), gap=6)
+        app_update.parentWidget().setObjectName("setupPanel")
+        label(app_update, "Builder app", "wordmark")
+        self.update_text = label(app_update, "No Builder update is available.", "soft", True)
+        self.update_button = button(app_update, "Update Builder app", self.update_builder)
+        app_update.setAlignment(self.update_button, Qt.AlignLeft)
+        app_update.addStretch()
+        updates.setStretch(0, 1)
+        updates.setStretch(1, 1)
+        self.update_button.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "layout_timer"):
+            self.layout_timer.start()
+
+    def resize_contents(self):
+        width = max(0, min(286, self.pages.width() // 4, self.pages.height() - 159))
+        for tile in self.tiles:
+            tile.setFixedSize(width, width + 50)
+        short(self.path, str(self.folder), self.path.width())
+        short(self.installed_path, str(self.folder), self.installed_path.width())
+        short(self.workspace, str(self.work()), self.workspace.width())
+        if self.game:
+            short(self.source, self.game, self.source.width())
+
+    def show_page(self, page, focus=None):
+        self.pages.setCurrentWidget(page)
+        self.home_button.setVisible(page is not self.home and not self.busy)
+        self.layout_timer.start()
+        if focus:
+            focus.setFocus(Qt.OtherFocusReason)
+
+    def show_home(self):
+        if not self.busy and self.pages.isEnabled():
+            self.show_page(self.home, getattr(self, "last_tile", self.tiles[0]))
+
+    def show_setup(self, key):
+        if self.busy or not self.pages.isEnabled():
+            return
+        page, _ = self.setup[key]
+        tile = {"game": 0, "tools": 1, "build": 2, "play": 3}.get(key)
+        if self.pages.currentWidget() is self.home:
+            self.last_tile = self.tiles[tile] if tile is not None else self.update_action
+        self.show_page(page, self.folder_button if key == "game" else self.home_button)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and not self.busy:
+            self.show_home()
+            return
+        if self.pages.currentWidget() is self.home:
+            focus = self.focusWidget()
+            if focus in self.tiles and event.key() in (Qt.Key_Left, Qt.Key_Right):
+                offset = -1 if event.key() == Qt.Key_Left else 1
+                self.tiles[(self.tiles.index(focus) + offset) % 4].setFocus(Qt.OtherFocusReason)
+                return
+            if focus in self.tiles and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+                focus.click()
+                return
+        super().keyPressEvent(event)
 
     def primary(self):
-        if self.relink_offered:
+        if self.choose_missing_nup:
+            self.show_setup('game')
+        elif self.relink_offered:
             self.relink_now()
         elif self.current:
             self.play()
@@ -418,36 +556,25 @@ class Builder(QWidget):
         self.verdict("Linked. Wondershot reads its files from your .nup again; nothing was built.", 1)
 
     def build_pages(self):
-        progress = self.page()
-        label(progress, "Building…", "title")
-        self.stage = label(progress, "", "soft", True)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
+        self.progress_page, progress = self.page()
+        self.stage = label(progress, "Starting…", "title", True)
+        self.build_note = label(progress, "", "soft", True)
+        self.bar = BuildTrack()
         progress.addWidget(self.bar)
-        self.percent = label(progress, "0%")
+        self.percent = label(progress, "")
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        self.log.setAccessibleName("Build log")
         self.log.setMaximumBlockCount(4000)
         progress.addWidget(self.log, 1)
         bottom = group(progress, True)
-        label(bottom, "You can leave this running in the background. To resume a stopped build, press Build again.", "dim", True)
-        button(bottom, "Cancel", self.cancel)
-        done = self.page()
-        done.addStretch()
-        label(done, "Ready to play", "brand", center=True)
-        self.done = label(done, "", "soft", True, True)
-        play = button(done, "Play", self.play, "primary")
-        play.setFixedSize(280, 52)
-        done.setAlignment(play, Qt.AlignHCenter)
-        row = group(done, True)
-        row.addStretch()
-        button(row, "Game settings", lambda: self.play(True))
-        button(row, "Open folder", lambda: self.open(self.folder))
-        button(row, "Build again", self.back)
-        row.addStretch()
-        done.addStretch()
-        error = self.page()
+        button(bottom, "Open log folder", lambda: self.open(self.config))
+        bottom.addStretch()
+        self.cancel_button = button(bottom, "Cancel", self.cancel)
+        self.ready_buttons = (button(bottom, "Build again", self.back),
+                              button(bottom, "Open folder", lambda: self.open(self.folder)),
+                              button(bottom, "Play", self.play, "primary"))
+        self.error_page, error = self.page()
         label(error, "Build stopped", "title")
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
@@ -456,7 +583,7 @@ class Builder(QWidget):
         button(row, "Open log folder", lambda: self.open(self.config))
         button(row, "Copy details", lambda: QApplication.clipboard().setText(self.details.toPlainText()))
         row.addStretch()
-        button(row, "Back", self.back, "primary")
+        button(row, "Back to Build", self.back, "primary")
 
     def look_for_update(self):
         found = self.launcher.find_update(self.version)
@@ -468,8 +595,16 @@ class Builder(QWidget):
 
     def offer_update(self, found):
         self.found = found
+        self.update_action.setToolTip("Builder update available")
+        self.update_text.setText(f"Builder {found[1][0]} is available.")
         self.update_button.setToolTip(f"Update Wondershot Builder to {found[1][0]} and reopen it.")
         self.update_button.show()
+
+    def update_game(self):
+        if self.valid:
+            self.start()
+        else:
+            self.show_setup("game")
 
     def update_builder(self):
         if self.busy or not self.found:
@@ -479,6 +614,7 @@ class Builder(QWidget):
         worker = Update(self, image, update)
         dialog = UpdateWindow(self, worker)
         self.pages.setEnabled(False)
+        self.home_button.setEnabled(False)
         self.update_button.setEnabled(False)
         worker.start()
         dialog.exec()
@@ -492,14 +628,8 @@ class Builder(QWidget):
         elif worker.error:
             QMessageBox.warning(self, "Wondershot Builder", f"The Builder update could not be completed.\n\n{worker.error}")
         self.pages.setEnabled(True)
+        self.home_button.setEnabled(True)
         self.update_button.setEnabled(True)
-
-    def step(self, active):
-        for i, (row, mark, _) in enumerate(self.steps):
-            row.setObjectName("current" if i == active else "inactive")
-            row.setStyleSheet("QFrame#current {background:rgba(255,255,255,46);border-left:3px solid white;border-radius:6px}")
-            mark.setText("✓" if i < active else str(i + 1))
-            mark.setStyleSheet("color:#7fe0a8" if i < active else "color:#f6f8fb")
 
     def work(self):
         if self.portable.isChecked():
@@ -508,7 +638,7 @@ class Builder(QWidget):
         return Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "wondershot" / key / "build-workspace"
 
     def save(self):
-        short(self.workspace, str(self.work()), self.width() - 360)
+        short(self.workspace, str(self.work()), self.workspace.width())
         try:
             self.config.mkdir(mode=0o700, parents=True, exist_ok=True)
             data = dict(game=self.game, out=str(self.folder), copy=self.modes.checkedId() == 1,
@@ -522,6 +652,9 @@ class Builder(QWidget):
     def refresh(self):
         installed = all((self.folder / p).is_file() for p in ("wonder", "image.bin", "wonder_vk.so", "libSDL2-2.0.so.0"))
         self.installed.setVisible(installed)
+        self.missing.setVisible(not installed)
+        self.settings_action.setEnabled(installed)
+        self.tiles[3].set_caption("Installed" if installed else "Build first")
         if installed:
             try:
                 lines = (self.folder / "wondershot_version.txt").read_text(encoding="utf-8").splitlines()
@@ -538,9 +671,7 @@ class Builder(QWidget):
             elif self.lost_nup(stamp):
                 self.find_own_nup()
         self.refresh_buttons()
-        short(self.path, str(self.folder), max(320, self.width() - 470))
-        short(self.workspace, str(self.work()), self.width() - 360)
-        self.step(1 if self.valid else 0)
+        self.resize_contents()
 
     def stamp_game(self, stamp):
         """The game an install was built from: a direct-read one names a .nup inside it relative to its own folder"""
@@ -553,6 +684,7 @@ class Builder(QWidget):
     def pick(self, mode):
         self.picked = ("link", "copy", "direct")[mode]
         self.save()
+        self.refresh_buttons()
 
     def choose_files(self):
         """A .nup is read in place unless the player or the install in this folder chose otherwise. Reading it needs a
@@ -591,6 +723,7 @@ class Builder(QWidget):
         self.relink_offered = bool(self.relink_ready and installed and not outdated and self.valid)
         # (a direct-read install whose .nup is not where it says, and no game chosen: say what to do instead of offering a rebuild)
         lost = bool(installed and not outdated and not self.game and self.lost_nup(stamp))
+        self.choose_missing_nup = lost
         self.build.setText("BUILD WONDERSHOT" if not installed else "UPDATE WONDERSHOT" if outdated else
                            "RELINK .NUP" if self.relink_offered else "CHOOSE YOUR .NUP" if lost else
                            "REBUILD WONDERSHOT" if changed else "PLAY")
@@ -603,8 +736,20 @@ class Builder(QWidget):
                           "Your choices differ from this install: rebuild to apply them." if changed else
                           "Wondershot is up to date.")
         self.build.setEnabled(self.current or self.relink_offered or self.valid)
-        self.strip.setText("Rebuild" if self.current else "Play")
-        self.strip.setEnabled(not self.current or self.valid)
+        self.strip.setVisible(self.current and not lost)
+        self.strip.setEnabled(self.valid)
+        self.requirements.setText("Choose a supported game dump in Your Game." if not self.valid and not self.current else "")
+        self.requirements.setVisible(bool(self.requirements.text()))
+        self.tiles[2].set_caption("Update available" if installed and outdated else "Relink your .nup" if self.relink_offered
+                                  else "Up to date" if self.current else "Rebuild" if installed and changed else "Recompile the game")
+        self.game_update.setVisible(installed and outdated)
+        self.game_update_status.setText(
+            "Build Wondershot to create a game install." if not installed else
+            f"Update this install with the current Builder ({self.version})." if outdated else
+            "This game install is up to date for this Builder.")
+        if installed and outdated and not self.valid:
+            self.game_update_status.setText(self.game_update_status.text() + " Choose your game to continue.")
+        self.update_action.setToolTip("Update available" if installed and outdated or self.found else "Update")
 
     def verdict(self, text, state=0):
         self.valid = state == 1
@@ -612,9 +757,8 @@ class Builder(QWidget):
         color = ["#7c8aa0", "#268552", "#b54151"][state]
         self.dot.setStyleSheet(f"background:{color};border-radius:10px;color:white;font-weight:bold")
         self.status.setText(text)
-        self.steps[0][2].setText("Found" if self.valid else "Choose your copy")
+        self.tiles[0].set_caption("Found" if self.valid else "Check your game" if state == 2 else "Choose your copy")
         self.refresh_buttons()
-        self.step(1 if self.valid else 0)
 
     def choose(self, file):
         path = (QFileDialog.getOpenFileName(self, "Choose your game", "", "Game dump (*.nup *.NUP)")[0]
@@ -677,7 +821,7 @@ class Builder(QWidget):
         self.relink_ready = False
         self.choose_files()
         self.drop.setText("Your game")
-        short(self.source, self.game, self.width() - 405)
+        short(self.source, self.game, self.source.width())
         self.verdict("Checking your game…")
         self.save()
         self.execute(["--check", "--game", self.game], True)
@@ -690,12 +834,17 @@ class Builder(QWidget):
         self.warning = ""
         self.busy = True
         self.cancelled = False
-        self.pages.setCurrentIndex(1)
         self.total_files = self.completed_files = 0
-        self.step(1)
-        self.stage.setText("Starting")
-        self.bar.setValue(0)
-        self.percent.setText("0%")
+        self.tiles[1].set_caption("Checking…")
+        self.stage.setText("Starting…")
+        self.build_note.clear()
+        self.bar.begin()
+        self.percent.clear()
+        self.cancel_button.setEnabled(True)
+        self.cancel_button.show()
+        for control in self.ready_buttons:
+            control.hide()
+        self.show_page(self.progress_page, self.cancel_button)
         self.log.clear()
         self.file = None
         try:
@@ -736,9 +885,12 @@ class Builder(QWidget):
             if text.startswith("@@progress "):
                 try:
                     value = float(text.split()[1])
-                    self.bar.setValue(int(value * 1000))
+                    if not math.isfinite(value):
+                        continue
+                    value = min(1.0, max(0.0, value))
+                    self.bar.report(value)
                     detail = f"    {self.completed_files} of {self.total_files} files" if self.total_files else self.eta
-                    self.percent.setText(f"{value:.0%}" + detail)
+                    self.percent.setText(f"{math.floor(value * 100 + 1e-9)}%" + detail)
                 except (ValueError, IndexError, OverflowError):
                     pass
             elif text.startswith("@@files "):
@@ -753,11 +905,15 @@ class Builder(QWidget):
                 except (ValueError, IndexError, OverflowError):
                     self.eta = ""
             elif text.startswith("@@stage "):
-                _, key, title = text.split(" ", 2)
+                _, _, rest = text.partition(" ")
+                key, _, title = rest.partition(" ")
                 self.eta = ""
                 self.completed_files = self.total_files = 0
-                self.stage.setText(title)
-                self.step(1 if key in ("tools", "dump") else 2)
+                self.percent.clear()
+                self.bar.await_report()
+                self.stage.setText(title or key)
+                if key not in ("tools", "update"):
+                    self.tiles[1].set_caption("Ready")
             elif text.startswith("@@warn "):
                 self.warning = text[7:]
                 self.log.appendPlainText(self.warning)
@@ -785,20 +941,33 @@ class Builder(QWidget):
             self.file.close()
         self.busy = False
         if self.cancelled:
+            self.bar.stop()
             self.back()
         elif code:
+            self.bar.stop()
             self.details.setPlainText(self.log.toPlainText()[-6000:] or p.errorString())
-            self.pages.setCurrentIndex(3)
+            self.tiles[2].set_caption("Stopped")
+            self.show_page(self.error_page, self.home_button)
         else:
-            self.step(4)
-            self.done.setText(f"Wondershot is in {self.folder}. " + (self.warning or "Plug in a controller or use your keyboard."))
-            self.pages.setCurrentIndex(2)
+            self.refresh()
+            self.tiles[2].set_caption("Built")
+            self.tiles[3].set_caption("Ready")
+            self.stage.setText("Ready to play")
+            self.build_note.setText(f"Wondershot is in {self.folder}." + (f"\n{self.warning}" if self.warning else ""))
+            self.percent.setText("100%")
+            self.bar.complete()
+            self.cancel_button.hide()
+            for control in self.ready_buttons:
+                control.show()
+            self.show_page(self.progress_page, self.ready_buttons[-1])
 
     def cancel(self):
         if self.busy and self.process:
             self.cancelled = True
             p = self.process
             self.stage.setText("Stopping…")
+            self.cancel_button.setEnabled(False)
+            self.bar.stop()
             if sys.platform == "linux" and p.processId():
                 try:
                     os.killpg(p.processId(), signal.SIGTERM)
@@ -808,8 +977,8 @@ class Builder(QWidget):
                 p.terminate()
 
     def back(self):
-        self.pages.setCurrentIndex(0)
         self.refresh()
+        self.show_setup("build")
         if self.game:
             self.check(self.game)
 
@@ -828,19 +997,18 @@ class Builder(QWidget):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def dragEnterEvent(self, event):
-        if self.pages.isEnabled() and not self.pages.currentIndex() and any(u.isLocalFile() for u in event.mimeData().urls()):
+        if self.pages.isEnabled() and not self.busy and any(u.isLocalFile() for u in event.mimeData().urls()):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        if self.busy or not self.pages.isEnabled():
+            return
         for url in event.mimeData().urls():
             if url.isLocalFile():
                 self.check(url.toLocalFile())
+                self.show_setup("game")
                 event.acceptProposedAction()
                 return
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and event.position().y() < 92:
-            self.windowHandle().startSystemMove()
 
     def closeEvent(self, event):
         if self.busy:
@@ -858,7 +1026,7 @@ def run(launcher, args, version, updates):
     app = QApplication(sys.argv[:1])
     app.setStyle("Fusion")
     palette = app.palette()
-    for role, color in [(QPalette.Window, "#16181d"), (QPalette.Base, "#101216"),
+    for role, color in [(QPalette.Window, "#000000"), (QPalette.Base, "#101216"),
                         (QPalette.AlternateBase, "#22252b"), (QPalette.Button, "#373a41"),
                         (QPalette.Text, "#f6f8fb"), (QPalette.WindowText, "#f6f8fb"),
                         (QPalette.ButtonText, "#f6f8fb"), (QPalette.Highlight, "#285ed2")]:

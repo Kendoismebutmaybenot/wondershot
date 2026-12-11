@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 
@@ -71,6 +71,32 @@ class HdrSetupTests(unittest.TestCase):
         self.assertIn("@@warn", output.getvalue())
         self.assertEqual(saved.read_bytes(), b"keep")
         self.assertFalse(partial.exists())
+
+    def test_windows_capture_stops_when_taskkill_times_out(self):
+        game = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        dumps = {key: str(game / (key + ".frag.spv")) for key in wonder.HDR_PROGRAMS}
+        capture = Mock(pid=1234)
+        capture.poll.return_value = None
+
+        def start(*args, **kwargs):
+            for path in dumps.values():
+                Path(path).touch()
+            return capture
+
+        def taskkill(command, *, timeout, **kwargs):
+            self.assertEqual(command, ["taskkill", "/T", "/F", "/PID", "1234"])
+            self.assertGreater(timeout, 0)
+            raise subprocess.TimeoutExpired(command, timeout)
+
+        with (patch.object(wonder, "LINUX", False),
+              patch.object(wonder.subprocess, "Popen", side_effect=start),
+              patch.object(wonder.subprocess, "run", side_effect=taskkill) as stop,
+              patch.object(wonder.time, "sleep"),
+              contextlib.redirect_stdout(io.StringIO())):
+            wonder.dump_hdr_programs(str(game), dumps)
+        stop.assert_called_once()
+        capture.kill.assert_called_once()
+        capture.wait.assert_called_once_with(30)
 
     def test_failed_second_edit_preserves_both_previous_shaders(self):
         game = Path(self.enterContext(tempfile.TemporaryDirectory()))

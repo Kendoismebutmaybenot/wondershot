@@ -48,11 +48,7 @@
             </Setter>
         </Style>
 
-        <LinearGradientBrush x:Key="WindowBrush" StartPoint="0,0" EndPoint="1,1">
-            <GradientStop Color="#16181D" Offset="0"/>
-            <GradientStop Color="#0E1013" Offset="0.55"/>
-            <GradientStop Color="#08090B" Offset="1"/>
-        </LinearGradientBrush>
+        <SolidColorBrush x:Key="WindowBrush" Color="#000000"/>
         <LinearGradientBrush x:Key="PinkGradient" StartPoint="0,0" EndPoint="1,0">
             <GradientStop Color="#3D78E6" Offset="0"/>
             <GradientStop Color="#1F58D2" Offset="1"/>

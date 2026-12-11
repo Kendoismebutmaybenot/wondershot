@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <Resource Include="..\setup\wonder.ico" Link="wonder.ico" />
+    <Resource Include="..\art\*.png" Link="Art\%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

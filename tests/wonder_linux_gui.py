@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
     window.modes.button(1).click()
     window.portable.click()
     assert window.work().is_relative_to(temp / "data")
-    cache_button = next(b for b in window.findChildren(gui.QPushButton) if b.text() == "Delete build cache…")
+    cache_button = next(b for b in window.findChildren(gui.QPushButton) if b.accessibleName() == "Delete Build Cache")
     external = window.work()
     for work in (portable, external):
         (work / "sa/build").mkdir(parents=True)
@@ -83,20 +83,22 @@ with tempfile.TemporaryDirectory() as tmp:
     print("WORKSPACE_CACHE_PASS", flush=True)
     # A process can deliver partial lines, or several messages in one read.
     stream = gui.QProcess(window)
+    window.bar.begin()
     window.process = stream
     window.buffer = b"@@stage compile Compiling\n@@files 1 2\n@@pro"
     with patch.object(stream, "readAllStandardOutput", return_value=b"gress 0.6000\n"):
         window.read(stream, False)
-    assert window.bar.value() == 600 and "1 of 2 files" in window.percent.text()
+    assert window.bar.reported == .6 and "1 of 2 files" in window.percent.text()
     with patch.object(stream, "readAllStandardOutput", return_value=b"@@stage assemble Installing\n@@progress 0.9400\n"):
         window.read(stream, False)
-    assert window.bar.value() == 940 and "files" not in window.percent.text()
+    assert window.bar.reported == .94 and "files" not in window.percent.text()
+    window.bar.stop()
     window.process = None
     print("PROGRESS_PASS", flush=True)
     (args.out / "wonder.exe").touch()
     window.build.click()
     wait(lambda: window.process is None)
-    assert window.pages.currentIndex() == 3 and "separate output" in window.details.toPlainText()
+    assert window.pages.currentWidget() is window.error_page and "separate output" in window.details.toPlainText()
     window.back()
     wait(lambda: window.process is None)
     (args.out / "wonder.exe").unlink()
@@ -106,6 +108,7 @@ with tempfile.TemporaryDirectory() as tmp:
     exe.write_text('#!/bin/sh\necho "$WONDER_MENU_AT_START" > started\n')
     exe.chmod(0o755)
     window.refresh()
+    window.show_setup("play")
     assert window.installed.isVisible()
     window.play(True)
     wait(lambda: (args.out / "started").is_file())
@@ -196,11 +199,15 @@ with tempfile.TemporaryDirectory() as tmp:
     (found_folder / "games").mkdir()
     (roms / "game.nup").replace(found_folder / "games" / "game.nup")
     os.environ["XDG_CONFIG_HOME"] = str(temp / "config relink 1")
-    with patch.object(gui.Builder, "execute"):
-        window = gui.Builder(launcher, SimpleNamespace(out=found_folder, jobs=1), "dev", False)
-        assert stamped(found_folder) == "games/game.nup", stamped(found_folder)
-        assert Path(window.game) == found_folder / "games" / "game.nup", window.game
-        window.close()
+    class RelinkBuilder(gui.Builder):
+        def execute(self, args, checking):
+            # Exercise relink on startup without launching the later dump check.
+            pass
+
+    window = RelinkBuilder(launcher, SimpleNamespace(out=found_folder, jobs=1), "dev", False)
+    assert stamped(found_folder) == "games/game.nup", stamped(found_folder)
+    assert Path(window.game) == found_folder / "games" / "game.nup", window.game
+    window.close()
 
     made.standard(roms / "again.nup")
     chosen_folder = direct_install(temp / "Chosen install", roms / "again.nup")
@@ -246,8 +253,15 @@ with tempfile.TemporaryDirectory() as tmp:
          patch.object(launcher, "restart") as restart:
         window = gui.Builder(launcher, args, new, True)
         window.show()
-        wait(lambda: window.update_button.isVisible() and window.process is None)
-        assert window.pages.currentIndex() == 0 and not window.busy and window.build.text() == "UPDATE WONDERSHOT"
+        wait(lambda: window.found is not None and window.process is None)
+        assert window.pages.currentWidget() is window.home and not window.busy and window.build.text() == "UPDATE WONDERSHOT"
+        install.assert_not_called()
+        window.update_action.click()
+        assert window.update_button.isVisible()
+        assert window.game_update.isVisible()
+        with patch.object(window, "start") as start:
+            window.game_update.click()
+            start.assert_called_once()
         install.assert_not_called()
 
         # The dialog: empty until the first percentage, then one number for the bar and the label.

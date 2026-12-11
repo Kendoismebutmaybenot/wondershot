@@ -5,9 +5,9 @@ This x86-64 AppImage builds the game locally from your own Super Mario Bros. Won
 ## Build and play without a terminal
 
 1. Extract the Linux ZIP, then double-click **Wondershot-Builder-x86_64.AppImage**. If your file manager asks, choose **Run**. If it will not run, open **Properties → Permissions** and enable **Allow executing file as program** or **Is executable**.
-2. Drop your own game folder or .nup onto the window, or use **Choose folder…** or **Choose .nup file…**.
-3. Choose the install location and whether to link or copy your game files. For a linked build, leave your original game files and workspace in place.
-4. Click **Build Wondershot**. When it finishes, click **Play**. Next time, open the AppImage and click **Play** on the setup screen. **Game settings** starts the game with its settings menu open.
+2. Drop your own game folder or .nup onto the window, or open **Your Game** and choose it there.
+3. In **Your Game**, choose the install location and how the Builder should use your game files. **Build Tools** shows the workspace location. For a linked build, leave your original game files and workspace in place.
+4. Open **Build** and click **Build Wondershot**. When it finishes, click **Play**. Next time, open the **Play** tile on HOME. **Game Settings** in the dock starts the game with its settings menu open.
 
 The desktop interface uses Qt and supports X11 and Wayland. Your desktop needs AppImage support, including FUSE for ordinary double-click launches. Some X11 installations also need the XCB cursor library. You can install missing desktop packages through your distribution’s software manager.
 
@@ -42,7 +42,7 @@ The Linux preview still needs gameplay, internet multiplayer and HDR display tes
 
 ## Updates
 
-Extract the Linux ZIP first or use the standalone AppImage. Keep the AppImage in a writable folder you own. The desktop interface checks GitHub for newer releases, including alphas, and shows **Update Builder app** when there is one. Nothing is downloaded until you click it. The Builder then downloads the standalone Linux AppImage, verifies the size and SHA-256 against GitHub's release metadata, replaces itself and reopens. From the command line, add `--update`.
+Extract the Linux ZIP first or use the standalone AppImage. Keep the AppImage in a writable folder you own. The desktop interface checks GitHub for newer releases, including alphas. Open **Update** in the HOME dock and click **Update Builder app** when it is available. The Builder downloads the standalone Linux AppImage, verifies the size and SHA-256 against GitHub's release metadata, replaces itself and reopens. From the command line, add `--update`.
 
 ## Read from the .nup
 
@@ -66,7 +66,7 @@ If the `.nup` was **not** inside the folder when you built (the game then rememb
 
 Saves, settings, caches and the add-on content are not touched. A different `.nup` (another game version) is refused: use **Rebuild** for that. To build again by hand, point `--game` at the `.nup` in its new place and pass `--game-files direct` again.
 
-After a Builder update, the big button reads **Update Wondershot** while your game build is older. On the command line, `--play` rebuilds an older game build from the original dump path and game-files setting before playing. Keep the original dump available. If you moved it, run with `--game` and the original `--out` to set the new path. Updates leave saves in place.
+After a Builder update, open **Update** on HOME and choose **Update Wondershot** if your game build is older. On the command line, `--play` rebuilds an older game build from the original dump path and game-files setting before playing. Keep the original dump available. If you moved it, run with `--game` and the original `--out` to set the new path. Updates leave saves in place.
 
 If GitHub is unavailable, the installed Builder still works. Use `--no-update` to skip the update check and the automatic rebuild for one launch. Input validation with `--check` always works offline.
 

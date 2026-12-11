@@ -19,6 +19,7 @@ static struct {
     void *CreateWindow, *SetWindowPosition, *SetWindowFullscreen, *SetRelativeMouseMode, *GetPrimaryDisplay,
         *GetDesktopDisplayMode, *Vulkan_CreateSurface, *PixelSize, *GetKeyboardState, *GetMouseState, *WaitEventTimeout,
         *PollEvent, *GetWindowSize, *LoadPNG, *SetWindowIcon, *DestroySurface, *GetWindowDisplay, *GetCurrentDisplayMode;
+    void *LoadBMP, *RWFromFile, *LoadBMP_RW;
     void *StartTextInput, *StopTextInput, *GetClipboardText;   /* (longshot: the menu's text fields; optional) */
     void *GetDisplays, *GetNumVideoDisplays, *GetDisplayName, *GetCurrentVideoDriver, *GetWindowPosition, *GetWindowFlags, *SyncWindow;
     /* sound */
@@ -103,6 +104,7 @@ static int get_all(HMODULE m, int three) {
     GET(GetCurrentVideoDriver,"SDL_GetCurrentVideoDriver");
     GET(GetWindowPosition,"SDL_GetWindowPosition");
     GET(GetWindowFlags,"SDL_GetWindowFlags");
+    *(FARPROC *)&f.SetWindowIcon = GetProcAddress(m, "SDL_SetWindowIcon");
     if (three) {
         *(FARPROC *)&f.GetJoystick = GetProcAddress(m, "SDL_GetGamepadJoystick");   /* (optional: diagnostics only) */
         GET(SetWindowPosition, "SDL_SetWindowPosition");
@@ -118,11 +120,14 @@ static int get_all(HMODULE m, int three) {
         /* (a pad's transport: SDL3 3.2 on. Optional: SDL2 cannot say, and a DualSense is then placed by its sound card) */
         *(FARPROC *)&f.PadWireless = GetProcAddress(m, "SDL_GetJoystickConnectionState");
         *(FARPROC *)&f.LoadPNG = GetProcAddress(m, "SDL_LoadPNG");   /* (3.4 on: the icon, when there) */
-        *(FARPROC *)&f.SetWindowIcon = GetProcAddress(m, "SDL_SetWindowIcon");
+        *(FARPROC *)&f.LoadBMP = GetProcAddress(m, "SDL_LoadBMP");
         *(FARPROC *)&f.DestroySurface = GetProcAddress(m, "SDL_DestroySurface");
         *(FARPROC *)&f.GetWindowDisplay = GetProcAddress(m, "SDL_GetDisplayForWindow");   /* (the refresh: hos_sdl_refresh_mhz) */
         *(FARPROC *)&f.GetCurrentDisplayMode = GetProcAddress(m, "SDL_GetCurrentDisplayMode");
     } else {
+        *(FARPROC *)&f.RWFromFile = GetProcAddress(m, "SDL_RWFromFile");
+        *(FARPROC *)&f.LoadBMP_RW = GetProcAddress(m, "SDL_LoadBMP_RW");
+        *(FARPROC *)&f.DestroySurface = GetProcAddress(m, "SDL_FreeSurface");
         GET(SetWindowPosition,"SDL_SetWindowPosition");
         GET(GetNumVideoDisplays,"SDL_GetNumVideoDisplays");
         *(FARPROC *)&f.Free = GetProcAddress(m, "SDL_free");   /* (optional: do not request an allocated mapping without it) */
@@ -350,12 +355,19 @@ void hos_sdl_pixel_size(void *window, int *width, int *height) {
 const uint8_t *hos_sdl_keys(int *count) {   /* (SDL3's bool and SDL2's Uint8: a byte each) */
     return CALL(const uint8_t *(*)(int *), GetKeyboardState)(count);
 }
-void hos_sdl_icon(void *window, const char *png) {
-    if (version != 3 || !f.LoadPNG || !f.SetWindowIcon || !f.DestroySurface) return;
-    void *icon = CALL(void *(*)(const char *), LoadPNG)(png);
-    if (!icon) return;
-    CALL(_Bool (*)(void *, void *), SetWindowIcon)(window, icon);
-    CALL(void (*)(void *), DestroySurface)(icon);
+void hos_sdl_icon(void *window, const char *bmp, const char *png) {
+    if (!f.SetWindowIcon || !f.DestroySurface) return;
+    void *icon = NULL;
+    if (version == 3) {
+        if (f.LoadBMP) icon = CALL(void *(*)(const char *), LoadBMP)(bmp);
+        if (!icon && f.LoadPNG) icon = CALL(void *(*)(const char *), LoadPNG)(png);
+        if (icon) CALL(_Bool (*)(void *, void *), SetWindowIcon)(window, icon);
+    } else if (version == 2 && f.RWFromFile && f.LoadBMP_RW) {
+        void *file = CALL(void *(*)(const char *, const char *), RWFromFile)(bmp, "rb");
+        if (file) icon = CALL(void *(*)(void *, int), LoadBMP_RW)(file, 1);
+        if (icon) CALL(void (*)(void *, void *), SetWindowIcon)(window, icon);
+    }
+    if (icon) CALL(void (*)(void *), DestroySurface)(icon);
 }
 void hos_sdl_text_input(void *window, int on) {
     void *fn = on ? f.StartTextInput : f.StopTextInput;

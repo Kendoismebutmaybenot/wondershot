@@ -401,14 +401,14 @@ static void create_window(void) {
     }
     vk_window.window = window;
     hos_posix_window[0] = 1;
-    {   /* the window's icon: longshot.png in the game folder (make_game.py puts it there: the game's own icon, else Longshot's),
-           for X11 and the compositors that take one from the window; the others find it through the menu entry. (The folder, not
-           the exe's: the game is bin/longshot in a packaged builder's folder, and the icon was looked for in bin/) */
-        char png[MAX_PATH];
-        DWORD n = hos_game_path_a(png, MAX_PATH);
-        while (n && png[n - 1] != '/') n--;
+    {   /* The packaged icon lives in the game folder. SDL3 can also read the legacy PNG. */
+        char bmp[MAX_PATH], png[MAX_PATH];
+        DWORD n = hos_game_path_a(bmp, MAX_PATH);
+        while (n && bmp[n - 1] != '/') n--;
+        memcpy(png, bmp, n);
+        snprintf(bmp + n, sizeof bmp - n, "wondershot.bmp");
         snprintf(png + n, sizeof png - n, "longshot.png");
-        hos_sdl_icon(window, png);
+        hos_sdl_icon(window, bmp, png);
     }
     refresh_monitors();
     if (hos_monitor_start_fullscreen()) set_fullscreen(1);

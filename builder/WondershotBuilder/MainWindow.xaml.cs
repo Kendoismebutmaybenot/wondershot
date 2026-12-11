@@ -2,27 +2,26 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
 using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace WondershotBuilder;
 
-/// A step of the rail on the left: 0 to do, 1 now, 2 done
+/// The status under a HOME tile.
 sealed class Step : INotifyPropertyChanged
 {
-    int state;
     string sub;
-    readonly int number;
-    public Step(int number, string title, string sub) { this.number = number; Title = title; this.sub = sub; }
-    public string Title { get; }
+    public Step(string sub) { this.sub = sub; }
     public string Sub { get => sub; set { sub = value; Raise(nameof(Sub)); } }
-    public int State { get => state; set { state = value; Raise(nameof(State)); Raise(nameof(Mark)); } }
-    public string Mark => state == 2 ? "✓" : number.ToString();
     public event PropertyChangedEventHandler? PropertyChanged;
     void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
@@ -41,10 +40,10 @@ public partial class MainWindow : Window
     readonly Tools? tools = Tools.Find();
     readonly ObservableCollection<Step> steps = new()
     {
-        new Step(1, "Your game", "Choose your copy"),
-        new Step(2, "Build tools", "Compiler and libraries"),
-        new Step(3, "Build", "Recompile the game"),
-        new Step(4, "Play", "All set"),
+        new Step("Choose your copy"),
+        new Step("Compiler and libraries"),
+        new Step("Recompile the game"),
+        new Step("Build first"),
     };
     readonly StringBuilder log = new();
     StreamWriter? logFile;   // (every build's lines, as they come: a logs folder beside the Builder, one build-<time>.log each)
@@ -61,13 +60,19 @@ public partial class MainWindow : Window
     string? buildWarning;   // (a step that did not finish but left a working game: "@@warn <text>", shown on the Done page)
     string? updateTag, updateUrl;   // (a newer release of the port than this install: its tag and its sources on GitHub)
     string? builderUpdateTag;
-    bool updatingBuilder;
+    bool updatingBuilder, uiReady, chooseMissingNup;
+    string view = "home";
+    Button? homeFocus;
+    bool initialSizing = true;
+    bool compactSetup;
 
     public MainWindow()
     {
         InitializeComponent();
-        StepList.ItemsSource = steps;
-        VersionText.Text = "Wondershot Builder " + AppVersion();
+        HomeTiles.DataContext = steps;
+        VersionText.Text = AppVersion();
+        ToolsStatus.Text = tools == null ? "Build tools were not found." : "Build tools found";
+        ToolsLocation.Text = tools?.Root ?? "Keep the Windows Builder beside its tools folder.";
         outDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Games", "Wondershot");
         try
         {
@@ -83,14 +88,23 @@ public partial class MainWindow : Window
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
         OutText.Text = outDir;
+        uiReady = true;
         RefreshWorkspacePath();
-        DragOver += (_, e) => { var ok = e.Data.GetDataPresent(DataFormats.FileDrop); e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None; DropGlow.Visibility = ok ? Visibility.Visible : Visibility.Collapsed; e.Handled = true; };
-        DragLeave += (_, _) => DropGlow.Visibility = Visibility.Collapsed;
+        DragOver += (_, e) =>
+        {
+            var ok = !building && !updatingBuilder && e.Data.GetDataPresent(DataFormats.FileDrop);
+            e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
+            if (ok) DropGlow.BorderBrush = (Brush)FindResource("FocusBrush");
+            else DropGlow.ClearValue(Border.BorderBrushProperty);
+            e.Handled = true;
+        };
+        DragLeave += (_, _) => DropGlow.ClearValue(Border.BorderBrushProperty);
         Drop += OnDrop;
         if (tools == null) SetStatus(2, "The build tools were not found next to this program.");
         else if (game != null) UseGame(game);
-        ShowStepsFor("setup");
         RefreshInstalled();
+        homeFocus = ReadStamp(outDir) == null ? GameTile : InstallTile;
+        Page("home");
         CheckForUpdate();
     }
 
@@ -106,22 +120,111 @@ public partial class MainWindow : Window
     }
 
     // ---- the window ----
-    void Banner_Drag(object sender, MouseButtonEventArgs e) { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); }
-    void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
-    void Close_Click(object sender, RoutedEventArgs e)
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfo
     {
-        if (updatingBuilder) return;
-        if (building && MessageBox.Show(this, "The build is still running. Stop it and close?", "Wondershot Builder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        runner?.Cancel();
-        Close();
+        public int Size, MonitorLeft, MonitorTop, MonitorRight, MonitorBottom;
+        public int WorkLeft, WorkTop, WorkRight, WorkBottom, Flags;
     }
+
+    [DllImport("user32.dll")]
+    static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    void Window_SourceInitialized(object? sender, EventArgs e)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var dark = 1;
+        _ = DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+        FitDisplay(VisualTreeHelper.GetDpi(this));
+        initialSizing = false;
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        FitDisplay(newDpi);
+    }
+
+    void FitDisplay(DpiScale dpi)
+    {
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(MonitorFromWindow(new WindowInteropHelper(this).Handle, 2), ref info)) return;
+        var width = (info.WorkRight - info.WorkLeft) / dpi.DpiScaleX;
+        var height = (info.WorkBottom - info.WorkTop) / dpi.DpiScaleY;
+        MinWidth = Math.Min(640, width);
+        MinHeight = Math.Min(440, height);
+        if (!initialSizing) return;
+        Width = Math.Min(1440, width);
+        Height = Math.Min(900, height);
+    }
+
+    void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        e.Cancel = updatingBuilder || building &&
+            MessageBox.Show(this, "The build is still running. Stop it and close?", "Wondershot Builder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes;
+        if (e.Cancel) return;
+        runner?.Cancel();
+        checker?.Cancel();
+    }
+
+    void Body_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var compact = ActualHeight < 630 || ActualWidth < 800;
+        HeaderRow.Height = new GridLength(compact ? 56 : 73);
+        FooterRow.Height = new GridLength(compact ? 37 : 53);
+        WindowLayout.Margin = new Thickness(compact ? 20 : 36, 0, compact ? 20 : 36, 0);
+        SetupContent.Width = Math.Clamp(e.NewSize.Width, 590, 910);
+        compactSetup = e.NewSize.Height < 438;
+        LayoutGameFields();
+    }
+
+    void LayoutGameFields()
+    {
+        GameSourceFields.Visibility = Visible(view != "files");
+        GameModeFields.Visibility = Visible(view == "files" || !compactSetup);
+        SourceBackButton.Visibility = Visible(view == "files");
+        ModesNextButton.Visibility = Visible(view == "game" && compactSetup);
+        ToolsNextButton.Visibility = Visible(view == "files" || !compactSetup);
+    }
+
+    void Home_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var size = e.NewSize;
+        var edge = Math.Max(0, Math.Min(286, Math.Min(size.Width / 4, size.Height - 170)));
+        HomeTiles.Width = edge * 4;
+        HomeTiles.Height = edge - 12 + 58;
+    }
+
+    void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || building || updatingBuilder || view == "home") return;
+        Page("home");
+        e.Handled = true;
+    }
+
+    void Tile_Click(object sender, RoutedEventArgs e)
+    {
+        if (building || updatingBuilder || sender is not Button { Tag: string target } tile) return;
+        if (view == "home") homeFocus = tile;
+        Page(target);
+    }
+
+    void Home_Click(object sender, RoutedEventArgs e) => Page("home");
 
     // ---- the game ----
     void OnDrop(object sender, DragEventArgs e)
     {
-        DropGlow.Visibility = Visibility.Collapsed;
+        DropGlow.ClearValue(Border.BorderBrushProperty);
         if (building || updatingBuilder || e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return;
         UseGame(files[0]);
+        Page("game");
     }
 
     void ChooseFolder_Click(object sender, RoutedEventArgs e)
@@ -144,9 +247,9 @@ public partial class MainWindow : Window
         relinkReady = false;
         RefreshBuildButton();
         DropTitle.Text = Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } n ? n : path;
-        DropSub.Text = Directory.Exists(path) ? "folder" : "file";
+        DropTitle.ToolTip = path;
+        DropSub.Text = Directory.Exists(path) ? "Game folder" : "Game file";
         SetStatus(0, "Checking your game…");
-        steps[0].State = 1;
         steps[0].Sub = "Checking…";
         if (tools == null) return;
         checker?.Cancel();
@@ -163,14 +266,12 @@ public partial class MainWindow : Window
             {
                 gameOk = true;
                 SetStatus(1, verdict[3..]);
-                steps[0].State = 2;
                 steps[0].Sub = "Found";
                 CheckRelink(path);
             }
             else
             {
                 SetStatus(2, verdict != null && verdict.StartsWith("bad ") ? verdict[4..] : why ?? "This isn't the game.");
-                steps[0].State = 0;
                 steps[0].Sub = "Choose your copy";
             }
             RefreshBuildButton();
@@ -238,6 +339,7 @@ public partial class MainWindow : Window
     void SetStatus(int kind, string text)
     {
         StatusText.Text = text;
+        if (kind == 2) steps[0].Sub = "Check your game";
         StatusDot.Fill = new SolidColorBrush(kind == 1 ? Color.FromRgb(0x4C, 0xB8, 0x80) : kind == 2 ? Color.FromRgb(0xE0, 0x5A, 0x64) : Color.FromRgb(0x7C, 0x8A, 0xA0));
         StatusIcon.Data = Geometry.Parse(kind == 1 ? "M0,6 L4,10 L11,1" : kind == 2 ? "M1,1 L10,10 M10,1 L1,10" : "M1,5.5 L10,5.5");
         StatusPill.BorderBrush = new SolidColorBrush(kind == 1 ? Color.FromArgb(0xB0, 0x9A, 0xF0, 0xC0) : kind == 2 ? Color.FromArgb(0xB0, 0xFF, 0x9A, 0xA2) : Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
@@ -374,21 +476,46 @@ public partial class MainWindow : Window
     // ---- the build ----
     void Page(string which)
     {
-        SetupPage.Visibility = which == "setup" ? Visibility.Visible : Visibility.Collapsed;
-        BuildPage.Visibility = which == "build" ? Visibility.Visible : Visibility.Collapsed;
-        DonePage.Visibility = which == "done" ? Visibility.Visible : Visibility.Collapsed;
-        ErrorPage.Visibility = which == "error" ? Visibility.Visible : Visibility.Collapsed;
+        view = which;
+        HomeButton.Visibility = which == "home" || building || updatingBuilder ? Visibility.Collapsed : Visibility.Visible;
+        HomePage.Visibility = Visible(which == "home");
+        SetupPage.Visibility = Visible(which is "game" or "files" or "tools" or "prepare" or "install" or "update");
+        BuildPage.Visibility = Visible(which == "build");
+        ErrorPage.Visibility = Visible(which == "error");
+        GameFields.Visibility = Visible(which is "game" or "files");
+        LayoutGameFields();
+        ToolFields.Visibility = Visible(which == "tools");
+        BuildFields.Visibility = Visible(which == "prepare");
+        InstallFields.Visibility = Visible(which == "install");
+        UpdateFields.Visibility = Visible(which == "update");
+        SetupTitle.Text = which switch
+        {
+            "game" => "Your Game", "files" => "Your Game · Files", "tools" => "Build Tools", "prepare" => "Build",
+            "install" => "Play", "update" => "Update", _ => "",
+        };
+        Control focus = which switch
+        {
+            "home" => homeFocus ?? GameTile, "game" => ChooseGameFolder, "files" => FilesLink,
+            "prepare" when BuildButton.IsEnabled => BuildButton,
+            "build" when building => CancelButton, "build" => ReadyPlay,
+            _ => HomeButton,
+        };
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { if (view == which) focus.Focus(); });
     }
 
-    void ShowStepsFor(string which)
+    static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
+
+    void BackToBuild()
     {
-        if (which == "setup") { steps[1].State = steps[2].State = steps[3].State = 0; steps[1].Sub = "Compiler and libraries"; steps[2].Sub = "Recompile the game"; steps[3].Sub = "All set"; }
-        Page(which);
+        steps[1].Sub = tools == null ? "Tools missing" : "Compiler and libraries";
+        RefreshBuildButton();
+        Page("prepare");
     }
 
     void Build_Click(object sender, RoutedEventArgs e)
     {
-        if (relinkOffered) StartRelink();
+        if (chooseMissingNup) Page("game");
+        else if (relinkOffered) StartRelink();
         else if (upToDate) PlaySetup_Click(sender, e);
         else Rebuild();
     }
@@ -401,7 +528,10 @@ public partial class MainWindow : Window
         else StartBuild();
     }
 
-    void FilesChoice_Checked(object sender, RoutedEventArgs e) { if (IsInitialized && StepList.ItemsSource != null) RefreshBuildButton(); }
+    void FilesChoice_Checked(object sender, RoutedEventArgs e)
+    {
+        if (uiReady) RefreshBuildButton();
+    }
 
     void StartBuild(params string[] extra)
     {
@@ -413,13 +543,17 @@ public partial class MainWindow : Window
         log.Clear();
         OpenLogFile(work);
         buildWarning = null;
+        builtFolder = null;
         LogBox.Clear();
-        Bar.Value = 0;
-        BarPercent.Text = "0%";
+        Bar.Begin();
+        BarPercent.Text = "";
+        DoneWarnText.Visibility = ReadyPlay.Visibility = ReadyFolder.Visibility = ReadyAgain.Visibility = Visibility.Collapsed;
+        CancelButton.Visibility = Visibility.Visible;
+        CancelButton.IsEnabled = true;
         BarEta.Text = "";
         BuildTitle.Text = "Starting…";
         BuildSub.Text = "Getting things ready";
-        steps[1].State = 1; steps[1].Sub = "Starting…"; steps[2].State = 0; steps[3].State = 0;
+        steps[1].Sub = "Starting…";
         building = true;
         Page("build");
         var mine = runner = new Runner(tools, args);
@@ -473,7 +607,8 @@ public partial class MainWindow : Window
             var id = sp < 0 ? rest : rest[..sp];
             var text = sp < 0 ? "" : rest[(sp + 1)..];
             BuildTitle.Text = text.Length > 0 ? text : id;
-            BarEta.Text = "";
+            BarEta.Text = BarPercent.Text = "";
+            Bar.AwaitReport();
             BuildSub.Text = id switch
             {
                 "update" => "Fetching the new release's sources from GitHub.",
@@ -484,17 +619,16 @@ public partial class MainWindow : Window
                 "files" => "Copying your game's romfs and dlc into the folder. A few minutes, and several GB.",
                 "layer" => "Your dump keeps the Switch 2 Edition's files in its add-on: they go over the romfs in the game folder. Your dump is not changed.",
                 "assemble" => "Putting the game folder together.",
-                "hdr" => "Making the HDR shaders from your game: it opens by itself for a moment, then closes.",
+                "hdr" => "Preparing HDR overrides from your game.",
                 _ => "",
             };
-            var step = id == "tools" || id == "update" ? 1 : id == "finish" ? 3 : 2;
-            for (var i = 1; i < 4; i++) steps[i].State = i < step ? 2 : i == step ? 1 : 0;
-            if (step == 1) steps[1].Sub = text; else { steps[1].Sub = "Ready"; if (step == 2) steps[2].Sub = text; }
+            if (id is "tools" or "update") steps[1].Sub = text;
+            else { steps[1].Sub = "Ready"; steps[2].Sub = text; }
         }
-        else if (line.StartsWith("@@progress ") && double.TryParse(line[11..], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var p))
+        else if (line.StartsWith("@@progress ") && double.TryParse(line[11..], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var p) && double.IsFinite(p))
         {
-            Bar.Value = Math.Clamp(p, 0, 1);
-            BarPercent.Text = $"{Math.Round(Bar.Value * 100)}%";
+            Bar.Report(p);
+            BarPercent.Text = $"{Math.Floor(Math.Clamp(p, 0, 1) * 100 + 1e-9)}%";
         }
         else if (line.StartsWith("@@eta ") && double.TryParse(line[6..], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var s))
         {
@@ -520,28 +654,43 @@ public partial class MainWindow : Window
         building = false;
         try { if (why != null && why != "cancelled") logFile?.WriteLine("-- stopped: " + why); } catch (IOException) { }
         CloseLogFile();
-        if (why == "cancelled") { ShowStepsFor("setup"); steps[0].State = gameOk ? 2 : 0; return; }
+        if (why == "cancelled") { Bar.Stop(); BackToBuild(); return; }
         if (why != null)
         {
             ErrorBox.Text = logPath == null ? why : why + "\n\nThe full log is saved at:\n" + logPath;
-            for (var i = 1; i < 4; i++) if (steps[i].State == 1) steps[i].State = 0;
+            Bar.Stop();
+            steps[2].Sub = "Stopped";
             Page("error");
             return;
         }
         builtFolder ??= outDir;
         RefreshInstalled();
-        for (var i = 0; i < 4; i++) steps[i].State = 2;
+        steps[1].Sub = "Ready";
         steps[2].Sub = "Built";
         steps[3].Sub = "Ready";
-        DoneWarn.Visibility = string.IsNullOrEmpty(buildWarning) ? Visibility.Collapsed : Visibility.Visible;
+        BuildTitle.Text = "Ready to play";
+        BuildSub.Text = "Wondershot is in " + builtFolder;
+        DoneWarnText.Visibility = Visible(!string.IsNullOrEmpty(buildWarning));
         DoneWarnText.Text = buildWarning ?? "";
-        DoneText.Text = "Wondershot is in " + builtFolder + ". Plug in a controller if you like: every pad, and the keyboard, can be a player.";
-        Page("done");
+        BarEta.Text = "";
+        BarPercent.Text = "100%";
+        Bar.Complete();
+        CancelButton.Visibility = Visibility.Collapsed;
+        ReadyPlay.Visibility = ReadyFolder.Visibility = ReadyAgain.Visibility = Visibility.Visible;
+        Page("build");
     }
 
-    void Cancel_Click(object sender, RoutedEventArgs e) => runner?.Cancel();
-    void Back_Click(object sender, RoutedEventArgs e) { ShowStepsFor("setup"); steps[0].State = gameOk ? 2 : 0; }
-    void Again_Click(object sender, RoutedEventArgs e) { ShowStepsFor("setup"); steps[0].State = gameOk ? 2 : 0; }
+    void Cancel_Click(object sender, RoutedEventArgs e)
+    {
+        Bar.Stop();
+        CancelButton.IsEnabled = false;
+        BuildTitle.Text = "Stopping…";
+        runner?.Cancel();
+    }
+
+    void Back_Click(object sender, RoutedEventArgs e) => BackToBuild();
+    void Again_Click(object sender, RoutedEventArgs e) => BackToBuild();
+
     void OpenLogs_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -577,7 +726,11 @@ public partial class MainWindow : Window
     void RefreshInstalled()
     {
         var stamp = ReadStamp(outDir);
-        InstalledStrip.Visibility = stamp != null ? Visibility.Visible : Visibility.Collapsed;
+        InstalledStrip.Visibility = Visible(stamp != null);
+        NoInstall.Visibility = Visible(stamp == null);
+        DockSettings.IsEnabled = stamp != null;
+        steps[3].Sub = stamp == null ? "Build first" : "Installed";
+        InstallLocation.Text = outDir;
         if (stamp != null)
         {
             stamp.TryGetValue("version", out var version);
@@ -614,29 +767,38 @@ public partial class MainWindow : Window
         var lostNup = stamp != null && !outdated && game == null && stamp.GetValueOrDefault("files") == "direct"
                       && StampGame(outDir, stamp) is { } lostAt && !File.Exists(lostAt);
         upToDate = stamp != null && !outdated && !changed;
+        chooseMissingNup = lostNup;
 
         BuildButton.Content = stamp == null ? "BUILD WONDERSHOT" : outdated ? "UPDATE WONDERSHOT" : relinkOffered ? "RELINK .NUP" : lostNup ? "CHOOSE YOUR .NUP" : changed ? "REBUILD WONDERSHOT" : "PLAY";
         BuildButton.IsEnabled = upToDate || relinkOffered || (gameOk && tools != null);
+        BuildRequirements.Text = tools == null ? ToolsStatus.Text : !gameOk && !upToDate
+            ? "Choose a supported game dump in Your Game." : "";
+        BuildRequirements.Visibility = Visible(BuildRequirements.Text.Length > 0);
+        steps[2].Sub = outdated ? "Update available" : relinkOffered ? "Relink your .nup" : changed ? "Rebuild" : upToDate ? "Up to date" : "Recompile the game";
         BuildHint.Text = stamp == null ? "The first build takes a while (your PC recompiles the whole game). After that, just press Play."
                          : outdated ? "Updating builds again from the same game, and only recompiles what changed: it is quick."
                          : relinkOffered ? "This is the .nup Wondershot was built from, but it is not where the install looks. Relink it: nothing is built."
                          : lostNup ? "Wondershot cannot find the .nup it was built from. Choose it above: when it is the same game, it is linked again and nothing is built."
                          : changed ? "Your choices differ from this install: rebuild to apply them."
                          : "Wondershot is up to date.";
-        // (up to date, the strip's button is the way to build again; otherwise it plays what is installed now)
-        StripButton.Content = upToDate ? "Rebuild" : "Play";
-        StripButton.IsEnabled = !upToDate || (gameOk && tools != null);
+        StripButton.Visibility = Visible(upToDate && !lostNup);
+        StripButton.IsEnabled = gameOk && tools != null;
 
-        var pill = updateTag != null && Newer(updateTag, stamp != null ? version : have);
-        UpdatePill.Visibility = pill ? Visibility.Visible : Visibility.Collapsed;
-        if (pill) UpdateSub.Text = stamp != null ? "Click to update your install" : "Click to build this release";
+        var remoteUpdate = updateTag != null && Newer(updateTag, stamp != null ? version : have);
+        GameUpdateButton.Visibility = Visible(remoteUpdate || outdated);
+        GameUpdateButton.IsEnabled = tools != null;
+        GameUpdateButton.Content = stamp == null ? "Build this release" : "Update Wondershot";
+        GameUpdateButton.Tag = remoteUpdate;
+        GameUpdateStatus.Text = tools == null ? ToolsStatus.Text :
+            remoteUpdate ? $"{updateTag} is available." : outdated ? $"Update this install with the current build tools ({have})." :
+            stamp == null ? "Build Wondershot to create a game install." : "This game install is up to date.";
+        if ((remoteUpdate || outdated) && tools != null && !gameOk)
+            GameUpdateStatus.Text += " Choose your game to continue.";
+        BuilderUpdateStatus.Text = builderUpdateTag != null ? $"{builderUpdateTag} is available." : "No Builder update is available.";
+        DockUpdate.ToolTip = remoteUpdate || outdated || builderUpdateTag != null ? "Update available" : "Update";
     }
 
-    void StripButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (upToDate) Rebuild();
-        else PlaySetup_Click(sender, e);
-    }
+    void Rebuild_Click(object sender, RoutedEventArgs e) => Rebuild();
 
     static bool SamePath(string a, string b)
     {
@@ -688,28 +850,27 @@ public partial class MainWindow : Window
                 BuilderUpdateButton.ToolTip = $"Update Wondershot Builder to {builderTag} and reopen it.";
                 BuilderUpdateButton.Visibility = Visibility.Visible;
             }
-            if (answer == null || !answer.StartsWith("available ")) return;
+            if (answer == null || !answer.StartsWith("available ")) { RefreshBuildButton(); return; }
             var parts = answer.Split(' ', 3);
             if (parts.Length < 3) return;
             updateTag = parts[1];
             updateUrl = parts[2];
-            UpdateTitle.Text = $"Wondershot {updateTag} is out";
             RefreshBuildButton();
         });
         asker.Start();
     }
 
-    void UpdatePill_Click(object sender, MouseButtonEventArgs e)
+    void GameUpdate_Click(object sender, RoutedEventArgs e)
     {
-        if (building || updatingBuilder || updateTag == null || updateUrl == null) return;
+        if (building || updatingBuilder) return;
         if (!gameOk || game == null)
         {
-            MessageBox.Show(this, $"Wondershot {updateTag} is ready to download. Choose your game first, then click this again: the update downloads the new release and rebuilds only what changed.",
-                            "Wondershot Builder", MessageBoxButton.OK, MessageBoxImage.Information);
+            Page("game");
             return;
         }
-        if (Newer(updateTag, ToolsVersion())) StartBuild("--update-to", updateTag, "--update-url", updateUrl);
-        else StartBuild();
+        if (GameUpdateButton.Tag is true && updateTag != null && updateUrl != null && Newer(updateTag, ToolsVersion()))
+            StartBuild("--update-to", updateTag, "--update-url", updateUrl);
+        else Rebuild();
     }
 
     void BuilderUpdate_Click(object sender, RoutedEventArgs e)
@@ -717,6 +878,7 @@ public partial class MainWindow : Window
         if (tools == null || builderUpdateTag == null || building || updatingBuilder) return;
         updatingBuilder = true;
         SetupPage.IsEnabled = false;
+        HomeButton.IsEnabled = false;
         BuilderUpdateButton.IsEnabled = false;
         BuilderUpdateButton.Content = "Updating Builder…";
         SaveSettings();
@@ -735,6 +897,7 @@ public partial class MainWindow : Window
                 try
                 {
                     BuilderUpdate.Start(exe, AppContext.BaseDirectory);
+                    updatingBuilder = false;
                     Close();
                     return;
                 }
@@ -742,6 +905,7 @@ public partial class MainWindow : Window
             }
             updatingBuilder = false;
             SetupPage.IsEnabled = true;
+            HomeButton.IsEnabled = true;
             BuilderUpdateButton.IsEnabled = true;
             BuilderUpdateButton.Content = "Update Builder app";
             MessageBox.Show(this, why ?? "The update did not return a Builder to open.", "Wondershot Builder",
@@ -768,7 +932,7 @@ public partial class MainWindow : Window
 
     void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
-        var folder = builtFolder ?? outDir;
+        var folder = view == "install" ? outDir : builtFolder ?? outDir;
         if (Directory.Exists(folder)) Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
     }
 }

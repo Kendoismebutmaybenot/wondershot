@@ -1182,6 +1182,9 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
         shutil.copy2(src, os.path.join(out, dest))
     if LINUX:
         shutil.copy2(os.path.join(build_dir, "libSDL2-2.0.so.0"), out)
+        icon = os.path.join(ROOT, "builder", "setup", "wonder.bmp")
+        if os.path.isfile(icon):
+            shutil.copy2(icon, os.path.join(out, "wondershot.bmp"))
     third = os.path.join(tools, "third_party")
     for sub, names in (("sdl2", ("SDL2.dll", "SDL3.dll")),):
         for n in names:
@@ -1371,8 +1374,14 @@ def dump_hdr_programs(out, dumps):
                         except subprocess.TimeoutExpired:
                             p.kill()
                     else:
-                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
-                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                        try:
+                            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                        # Process-tree enumeration can stall even after the capture process exits.
+                        if p.poll() is None:
+                            p.kill()
                     p.wait(30)
     finally:
         if moved:
