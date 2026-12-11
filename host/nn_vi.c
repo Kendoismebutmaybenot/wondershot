@@ -211,10 +211,122 @@ static void fps_refresh(void) {
 /* (Wonder) The Poplin houses' dialogue (Course5NN stages, e.g. Course510 in Petal Isles) softlocks above 60 fps: while one is
    loaded the frame cap is held at 60, and the chosen cap comes back when the world map's music opens again. After SuperWonders
    v0.7.1 (games/wonder/game.cpp). nn_fs.c OpenFile calls this with each path the game opens. */
+/* Wonder #56: uncapped save loads can spawn a player before the map's
+   floor catches them. Use console timing only around the world-map stage
+   and static-body load; never change the chosen cap or normal gameplay. */
+static volatile int64_t wonder_map_spawn_at, wonder_world_audio_at;
+static int wonder_map_spawn_hold(void) {
+    const int64_t at = __atomic_load_n(&wonder_map_spawn_at, __ATOMIC_RELAXED);
+    return at && hos_now_ns() - at < 1500000000LL;
+}
+static int wonder_numbered_world(const char *s, const char *suffix) {
+    return !strncmp(s, "World", 5) && s[5] == '0' &&
+           s[6] >= '0' && s[6] <= '9' && s[7] >= '0' && s[7] <= '9' &&
+           !strcmp(s + 8, suffix);
+}
+static void wonder_map_spawn_open(const char *p) {
+    static const char stage[] = "/Stage/StageLoadInfo/";
+    static const char body[] = "/Phive/StaticCompoundBody/";
+    static const char stage_suffix[] = ".game__stage__StageLoadInfo.bgyml";
+    const char *s = strstr(p, stage);
+    const char *b = strstr(p, body);
+    if (s) {
+        s += sizeof(stage) - 1;
+        if (strcmp(s, "DefaultWorldMap.game__stage__StageLoadInfo.bgyml") &&
+            strcmp(s, "WorldEnding.game__stage__StageLoadInfo.bgyml") &&
+            !wonder_numbered_world(s, stage_suffix)) return;
+    } else if (b) {
+        b += sizeof(body) - 1;
+        if (strcmp(b, "WorldEnding.Nin_Ounce_NVN2.bphsc.zs") &&
+            !wonder_numbered_world(b, ".Nin_Ounce_NVN2.bphsc.zs")) return;
+    } else return;
+    __atomic_store_n(&wonder_map_spawn_at, hos_now_ns(), __ATOMIC_RELAXED);
+    if (fps_now > 240) hos_log("vi: Wonder world-map spawn: console timing while the map loads (%s)", p);
+}
+
+/* At an uncapped course entry the same collision worker faulted twice
+   with an uninitialized input pointer; at 180 the course opened. Hold
+   native timing through the initial resource burst instead of skipping
+   that collision call. Once quiet, only a new scene can re-arm the hold. */
+/* The course's music starts after its actors are ready. Keep a time
+   limit for courses/restarts with cached or different music. */
+enum { WONDER_COURSE_LOAD_IDLE_MS = 12000, WONDER_COURSE_LOAD_MAX_MS = 30000,
+       WONDER_COURSE_LOAD_READY_MS = 3500 };
+static volatile int wonder_course_load_ready;
+static volatile int64_t wonder_course_load_begin, wonder_course_load_until;
+static int wonder_course_has_suffix(const char *s, const char *suffix) {
+    const size_t n = strlen(s), m = strlen(suffix);
+    return n > m && !strcmp(s + n - m, suffix);
+}
+static int wonder_course_load_hold(void) {
+    const int64_t until = __atomic_load_n(&wonder_course_load_until, __ATOMIC_RELAXED);
+    return until && hos_now_ns() < until;
+}
+static void wonder_course_load_open(const char *p) {
+    static const char stage[] = "/Stage/StageLoadInfo/";
+    static const char bank[] = "/BancMapUnit/";
+    const char *name = strstr(p, stage);
+    int start = 0;
+    if (name) {
+        name += sizeof(stage) - 1;
+        if (!strncmp(name, "Title.", 6) || !strcmp(name, "DefaultWorldMap.game__stage__StageLoadInfo.bgyml") ||
+            !strncmp(name, "World", 5)) {
+            __atomic_store_n(&wonder_course_load_until, 0, __ATOMIC_RELAXED);
+            return;
+        }
+        start = !strcmp(name, "DefaultCourse.game__stage__StageLoadInfo.bgyml") ||
+                wonder_course_has_suffix(name, "_Course.game__stage__StageLoadInfo.bgyml");
+    } else if ((name = strstr(p, bank))) {
+        name += sizeof(bank) - 1;
+        start = wonder_course_has_suffix(name, "_Course.bcett.byml.zs");
+    }
+    if (fps_now <= 240) return;
+    const int64_t idle = (int64_t)WONDER_COURSE_LOAD_IDLE_MS * 1000000;
+    const int64_t now = hos_now_ns();
+    int64_t until = __atomic_load_n(&wonder_course_load_until, __ATOMIC_RELAXED);
+    if (start && now >= until) {
+        __atomic_store_n(&wonder_course_load_ready, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&wonder_course_load_begin, now, __ATOMIC_RELAXED);
+        __atomic_store_n(&wonder_course_load_until, now + idle, __ATOMIC_RELAXED);
+        hos_log("vi: Wonder course load: console timing during initial asset loads (%s)", p);
+    } else if (now < until && strstr(p, "/Sound/Resource/Stream/BGM_Course_")) {
+        const int64_t next = now + (int64_t)WONDER_COURSE_LOAD_READY_MS * 1000000;
+        __atomic_store_n(&wonder_course_load_ready, 1, __ATOMIC_RELAXED);
+        if (next < until)
+            __atomic_compare_exchange_n(&wonder_course_load_until, &until, next, 0,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    } else if (now < until && !__atomic_load_n(&wonder_course_load_ready, __ATOMIC_RELAXED) &&
+               (start || strstr(p, "/Pack/Actor/") || strstr(p, "/Model/") || strstr(p, "/Phive/"))) {
+        const int64_t begin = __atomic_load_n(&wonder_course_load_begin, __ATOMIC_RELAXED);
+        const int64_t ceiling = begin + (int64_t)WONDER_COURSE_LOAD_MAX_MS * 1000000;
+        const int64_t next = now + idle < ceiling ? now + idle : ceiling;
+        if (next > until)
+            __atomic_compare_exchange_n(&wonder_course_load_until, &until, next, 0,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    }
+}
+
+static volatile int64_t wonder_load_recover_until;
+static volatile int wonder_load_recover_fps = 180;
+
+static int wonder_course_warm_fps(void) {
+    /* Diagnostic override for matching runs; the selected menu cap still
+       wins if it is lower. The known-safe fallback retains 180 FPS. */
+    const char *value = getenv("HOS_WONDER_LOAD_SETTLE_FPS");
+    char *end;
+    const long fps = value ? strtol(value, &end, 10) : 0;
+    return fps >= 180 && fps <= 600 && !*end ? (int)fps : 360;
+}
+static int wonder_load_native_hold(void) {
+    return fps_now > 240 && (wonder_map_spawn_hold() || wonder_course_load_hold());
+}
 static volatile int wonder_house_hold;
 void hos_wonder_scene_open(const char *p) {
     if (!p) return;
+    wonder_map_spawn_open(p);
+    wonder_course_load_open(p);
     if (strstr(p, "/Sound/Resource/Stream/BGM_World_")) {
+        __atomic_store_n(&wonder_world_audio_at, hos_now_ns(), __ATOMIC_RELAXED);
         if (wonder_house_hold) wonder_house_hold = 0, hos_log("vi: Wonder house left for the world map: the chosen frame cap again");
         return;
     }
@@ -271,7 +383,13 @@ static int wonder_event_hold(void) {
 }
 static int fps_max(void) {
     if (!fps_now) fps_refresh();
-    return fps_now > 60 && (wonder_house_hold || wonder_event_hold()) ? 60 : fps_now;
+    if (fps_now > 60 && (wonder_house_hold || wonder_event_hold() || wonder_load_native_hold())) return 60;
+    const int64_t until = __atomic_load_n(&wonder_load_recover_until, __ATOMIC_RELAXED);
+    if (fps_now > 240 && until && hos_now_ns() < until) {
+        const int rate = __atomic_load_n(&wonder_load_recover_fps, __ATOMIC_RELAXED);
+        return rate < fps_now ? rate : fps_now;
+    }
+    return fps_now;
 }
 static int64_t next_frame_at, window_start, frames_in_window;
 static volatile LONG64 presents;
@@ -719,6 +837,31 @@ static void whole_seen(uint32_t amount_bits, uint32_t times, uint32_t whole, int
             asked, given / asked, carry ? "kept" : "cut");
     asked = 0, given = 0;
 }
+/* These three Wonder actions need integer ticks for their original guest
+   counters. Their clocks advance at the game's rate, with no global change
+   to the meaning of either FCVTAS or FCVTZS. Keep stock at 60 Hz and below. */
+#include "wonder_actor_ticks.h"
+static WonderActorTicks wonder_actor_state;
+static SRWLOCK wonder_actor_ticks_lock = SRWLOCK_INIT;
+
+void hos_wonder_actor_ticks_reset(uint64_t node, uint32_t kind) {
+    AcquireSRWLockExclusive(&wonder_actor_ticks_lock);
+    wonder_actor_ticks_reset(&wonder_actor_state, node, kind);
+    ReleaseSRWLockExclusive(&wonder_actor_ticks_lock);
+}
+
+uint32_t hos_wonder_actor_ticks(uint64_t node, uint32_t kind, uint32_t bits, uint32_t stock) {
+    float step;
+    memcpy(&step, &bits, sizeof step);
+    const int timed = __atomic_load_n(&fps_now, __ATOMIC_RELAXED) > 60
+                      && __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED) != 0;
+    AcquireSRWLockExclusive(&wonder_actor_ticks_lock);
+    uint32_t whole = wonder_actor_ticks(&wonder_actor_state, node, kind, step, stock, timed);
+    ReleaseSRWLockExclusive(&wonder_actor_ticks_lock);
+    return whole;
+}
+
+
 uint32_t hos_frame_whole(uint64_t at, uint32_t amount_bits) {
     AcquireSRWLockExclusive(&frame_whole_lock);
     const int carry = carry_fractions();
@@ -797,6 +940,81 @@ static int realtime_rate(double ratio, int maximum, double *carry) {
     if (*carry < -4.0) *carry = -4.0;
     return fps;
 }
+/* Opening the music file alone is too early (physics can still be
+   initializing). Let the load cap go after the entry event and a short
+   run of actual scene renders, instead of waiting out the full safety
+   timeout. Keep the conservative fallback for unknown/quiet scenes. */
+static int wonder_transition_render_ready(int64_t now) {
+    static int64_t generation, last_frame, last_draws;
+    static int scene_frames;
+    const int64_t recover = __atomic_load_n(&wonder_load_recover_until, __ATOMIC_RELAXED);
+    if (fps_now <= 240 || (!wonder_load_native_hold() && now >= recover)) {
+        generation = last_frame = last_draws = 0;
+        scene_frames = 0;
+        return 0;
+    }
+    int64_t map_at = __atomic_load_n(&wonder_map_spawn_at, __ATOMIC_RELAXED);
+    const int64_t course_at = __atomic_load_n(&wonder_course_load_begin, __ATOMIC_RELAXED);
+    int64_t course_until = __atomic_load_n(&wonder_course_load_until, __ATOMIC_RELAXED);
+    const int64_t event_at = __atomic_load_n(&wonder_event_at, __ATOMIC_RELAXED);
+    const int map = map_at > course_at;
+    const int64_t scene = map ? map_at : course_at;
+    const int ready_signal = map ? (__atomic_load_n(&wonder_world_audio_at, __ATOMIC_RELAXED) >= map_at || event_at >= map_at)
+                                 : __atomic_load_n(&wonder_course_load_ready, __ATOMIC_RELAXED);
+    if (!scene || !ready_signal || (event_at && now - event_at < 250000000)) {
+        generation = last_frame = last_draws = 0;
+        scene_frames = 0;
+        return 0;
+    }
+    int64_t frame = 0, draws = 0;
+    int width = 0, height = 0;
+    int rx_control_frame_info(int64_t *, int64_t *, int *, int *);
+    if (!rx_control_frame_info(&frame, &draws, &width, &height)) return 0;
+    if (scene != generation || frame < last_frame || draws < last_draws) {
+        generation = scene;
+        last_frame = frame;
+        last_draws = draws;
+        scene_frames = 0;
+        return 0;
+    }
+    const int64_t count = frame - last_frame;
+    if (!count) return 0;
+    /* The loading/title card is a handful of UI passes; the measured
+       playable scene draws hundreds. Count distinct renderer presents. */
+    scene_frames = count <= 4 && draws - last_draws >= count * 150 ? scene_frames + (int)count : 0;
+    last_frame = frame;
+    last_draws = draws;
+    if (scene_frames < 12) return 0;
+    if (map) {
+        if (!__atomic_compare_exchange_n(&wonder_map_spawn_at, &map_at, 0, 0,
+                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return 0;
+    } else {
+        if (__atomic_load_n(&wonder_course_load_begin, __ATOMIC_RELAXED) != scene ||
+            !__atomic_compare_exchange_n(&wonder_course_load_until, &course_until, 0, 0,
+                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return 0;
+    }
+    /* A rendered course is not proof its physics worker is ready for
+       uncapped stepping. Colour-Switch Dungeon still faulted immediately
+       when releasing straight to uncapped here. Keep the known-good 180
+       cadence briefly, without keeping the visible scene locked at 60. */
+    if (map) {
+        __atomic_store_n(&wonder_load_recover_until, 0, __ATOMIC_RELAXED);
+    } else {
+        const int64_t settle = now + 1500000000LL;
+        const int rate = wonder_course_warm_fps();
+        __atomic_store_n(&wonder_load_recover_fps, rate, __ATOMIC_RELAXED);
+        __atomic_store_n(&wonder_load_recover_until, settle, __ATOMIC_RELAXED);
+        hos_log("vi: Wonder course warm-up: cap %d, start_ns=%lld, end_ns=%lld",
+                rate < fps_now ? rate : fps_now, (long long)now, (long long)settle);
+        /* This scene must not repeatedly re-arm on subsequent presents. */
+        __atomic_store_n(&wonder_course_load_ready, 0, __ATOMIC_RELAXED);
+    }
+    hos_log("vi: Wonder %s picture ready: %s after %d rendered frames",
+            map ? "world map" : "course", map ? "restored selected cap" : "physics warm-up", scene_frames);
+    scene_frames = 0;
+    return 1;
+}
+
 static void realtime_step(int64_t now) {
     fps_refresh();   /* (the menu's Game frame rate cap, in play: this present and the pacing after it run at it) */
     /* (Resolution 100% from the start: the fixed path skipped the dynamic block from the first frame, its fields stayed
@@ -855,7 +1073,16 @@ static void realtime_step(int64_t now) {
            the divide above. Real time: the most is 1, so the game never takes itself for a 30 fps game; Per frame: the game's own. */
         int *most = (int *)GP(hos_wonder_step_probe + 0x258 + 4);
         static int saved_most;
-        if (!rx_option(0, 1) && fps_max() == 60) {
+        static int was_load_hold;
+        const int pictured = wonder_transition_render_ready(now);
+        const int load_hold = wonder_load_native_hold();
+        const int release = pictured || (was_load_hold && !load_hold);
+        was_load_hold = load_hold;
+        if (release && !pictured) {
+            __atomic_store_n(&wonder_load_recover_fps, 180, __ATOMIC_RELAXED);
+            __atomic_store_n(&wonder_load_recover_until, now + 3000000000LL, __ATOMIC_RELAXED);
+        }
+        if (!load_hold && !rx_option(0, 1) && fps_max() == 60) {
             if (saved_most && *most == 1) *most = saved_most, saved_most = 0;
             __atomic_store_n(&hos_frame_seconds_bits, 0, __ATOMIC_RELAXED);
             return;
@@ -864,6 +1091,19 @@ static void realtime_step(int64_t now) {
             hos_log("vi: Wonder governor: vsyncs a frame %d..%d -> %d..1 (Real time)", *(int *)GP(hos_wonder_step_probe + 0x258), *most,
                     *(int *)GP(hos_wonder_step_probe + 0x258));
             saved_most = *most, *most = 1;
+        }
+        /* Keep the governor pinned across the temporary load cap. Letting it
+           return to a 30-Hz simulation while presenting at 60 can advance
+           two ticks per frame. Keep a whole tick during the guard for
+           scene initialization, then discard the paced interval on exit. */
+        if (load_hold || release) {
+            const float secs = load_hold ? 1.0f / 60.0f : 1.0f / fps_max();
+            uint32_t bits;
+            memcpy(&bits, &secs, sizeof bits);
+            wc = wn = 0;
+            __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
+            if (release) hos_log("vi: Wonder load timing released: fresh game step, cap %d", fps_max());
+            return;
         }
         if (dt <= 0 || dt > 0.25) { wc = wn = 0; return; }   /* (a load: the average starts again, the last step stays) */
         ws[wn++ % 5] = dt;

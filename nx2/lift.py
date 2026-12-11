@@ -31,6 +31,7 @@ import kit
 import nso2  # noqa: F401  (DT_RELR)
 import insn
 import fastvec   # (longshot) TBL/EXT, vector loads, DUP and FMUL by element as single vector instructions
+import wonder_actor_timing
 import oot_patches   # (longshot) the game's patches: asked which functions they change (nx2/guest_locals.py)
 import guest_locals as local_regs   # (longshot) registers and flags as C locals (A64_LOCAL_REGS, A64_LOCAL_FLAGS): nx2/guest_locals.py
 import vecfp   # (longshot) SSE fast paths for the lane-by-lane float forms (A64_VECFP): wraps insn's translate
@@ -56,7 +57,11 @@ insn.install()
 fastvec.install()   # (around the kit's vectorize_fpx, op_text and fpx_header)
 vecfp.install()   # (around insn's translate: the forms main's passes leave lane by lane, behind SSE fast paths)
 fastfp.install()   # (before lift_fixes and poll wrap emit_function: theirs go around this one)
-fastfp.set_patched(oot_patches.mentioned_addresses)   # (the functions the patches edit: no stores in their regions)
+def patched_addresses():
+    return oot_patches.mentioned_addresses() | wonder_actor_timing.ADDRESSES
+
+
+fastfp.set_patched(patched_addresses)   # (the functions the patches edit: no stores in their regions)
 local_regs.install(oot_patches.touches)   # (around fastfp's emit_function and the kit's localize_regs; the defaults; the patches asked)
 local_regs.install_plain()   # (around those: the functions the patches name keep the kit's context-flag text)
 dead_flags.install()
@@ -208,7 +213,7 @@ def main():
         print("locals: %d functions with spliced code kept in the context" % local_regs.keep_spliced(L))
         print("locals: %d functions entered above their first block kept in the context" % local_regs.keep_entered_below(L))
         print("locals: %d functions that hold an address the patches name kept in the context" % (
-            local_regs.keep_mentioned(L, oot_patches.mentioned_addresses())))
+            local_regs.keep_mentioned(L, patched_addresses())))
         cold = local_regs.keep_not_ran(L)   # (locals only where play runs the code: nx2/ran_funcs.txt, A64_LOCAL_FUNCS)
         print("locals: every function may have them (A64_LOCAL_FUNCS=all, or no nx2/ran_funcs.txt)" if cold is None else
               "locals: %d functions no play session ran kept in the context (nx2/ran_funcs.txt)" % cold)
@@ -250,6 +255,8 @@ def main():
         # (made in a process of their own while the C is edited: 4-8 s that waited for the edits. Where there is no fork, after them)
         side = chunks.start_side(tables)
         chunks.edit_c(gen, L.stats, a.standalone and main_build == oot_patches.LIFE_BUILD_ID, whole=not a.max_func, took=took)
+        if a.standalone and not a.max_func and main_build == wonder_actor_timing.BUILD_ID:
+            wonder_actor_timing.apply(gen)
         if a64_lift.local_regs() or a64_lift.local_flags():   # (nx2/guest_locals.py: the patched functions kept the context)
             print("locals: %d functions kept in the context for the patches; %d patched functions checked in the written C" % (
                 L.stats["locals_kept_for_patches"], local_regs.check_patched(gen)))
