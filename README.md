@@ -8,7 +8,7 @@
 ## Features
 
 - **High FPS** with an adjustable frame-rate cap. 240 FPS is tested; switch to 60 FPS if a level misbehaves.
-- **Experimental online multiplayer** in Bellabel Park, with optional room codes and private relay by default.
+- **Experimental online multiplayer** for main campaign levels and Bellabel Park activities, with optional room codes and private relay by default.
 - **Local multiplayer** for up to four players.
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
 - **F1 / Insert or start and select** opens recomp settings in game.
@@ -29,11 +29,11 @@ Built on [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot), with contr
 
 ## Online play
 
-Online play is experimental and limited to **Bellabel Park's Local Wireless game rooms**. No Nintendo account or port forwarding is required.
+Online play is experimental and uses **Local Wireless game rooms**. You can play main campaign levels online as well as Bellabel Park activities. Online rooms do not use the shared camera from local co-op. No Nintendo account or port forwarding is required.
 
 1. Update Wondershot on every PC. Everyone needs compatible game data with the Bellabel Park add-on.
 2. Open **F1 / Insert → Online**, enable **Online multiplayer**, and set a nickname. Leave **Private relay** on to keep your IP hidden from other players or direct connection for less latency.
-3. In Bellabel Park, choose **Play via Local Wireless**. The host creates a room and can set a four-digit code. Everyone else joins from the room list.
+3. In Bellabel Park, choose **Play via Local Wireless**. The host creates a room and can set a four-digit code. Everyone else joins from the room list. Once everyone has joined, choose a story level from the world map to play it together.
 
 If minigames repeatedly show connection warnings above 60 FPS, try a 60 FPS cap.
 
