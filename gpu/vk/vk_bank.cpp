@@ -16,6 +16,7 @@
 
 #include "vk_internal.h"
 #include "vk_state.h"
+#include "vk_texture.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -157,7 +158,7 @@ void register_texture(int id, const nvn_tex* t, const nvn_view* v) {
 void register_texture_copy(int id, const nvn_tex& tex, const nvn_view* v) {
     if (id < 0 || id >= (1 << 20)) return;
     const nvn_tex* t = &tex;
-    std::lock_guard lk(reg_mu);
+    std::unique_lock lk(reg_mu);
     if ((size_t)id >= tex_regs.size()) tex_regs.resize((size_t)id + 1024);
     TexReg& r = tex_regs[id];
     {   // (slots registered again at another size: the dynamic resolution's steps, counted and logged now and then)
@@ -188,6 +189,8 @@ void register_texture_copy(int id, const nvn_tex& tex, const nvn_view* v) {
     regs_by_serial[t->serial].push_back(id);
     slot_versions[id].fetch_add(1, std::memory_order_acq_rel);
     reg_gen++;   // (after the slot's version: the note at reg_gen)
+    lk.unlock();
+    texture_ahead_registered(tex);
 }
 uint32_t texture_slot_version(int id) {
     return id >= 0 && id < kSlotVersions ? slot_versions[id].load(std::memory_order_acquire) : 0;

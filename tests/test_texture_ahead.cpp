@@ -88,6 +88,28 @@ int main(int argc, char** argv) {
     q.made(0x7000, 200000, 11);
     CHECK(!q.take(200000 + kStaleMs + 1, &got) && q.waiting() == 0);   // (take lets them go too)
 
+    // ---- preloading an unlearned texture requires a registered descriptor of the same lifetime ----
+    Queue<int> cold;
+    bool registered = false;
+    cold.made(0x2000, 0, 1, 31);
+    cold.registered(0x2000, 30);
+    CHECK(cold.take(1000, &got, &registered) && got == 1 && !registered);
+    cold.made(0x2000, 2000, 2, 32);
+    cold.registered(0x2000, 32);
+    CHECK(!cold.take(2999, &got, &registered));
+    CHECK(cold.take(3000, &got, &registered) && got == 2 && registered);
+    cold.made(0x2000, 4000, 3, 33);
+    cold.registered(0x2000, 33);
+    cold.made(0x2000, 4100, 4, 34);
+    CHECK(cold.take(5100, &got, &registered) && got == 4 && !registered);
+    CHECK(cold_bytes(512, 512, 256 * 1024) == 2 * MB);
+    CHECK(cold_bytes(1024, 256, 256 * 1024) == 2 * MB);
+    CHECK(!cold_bytes(1024, 512, 256 * 1024));
+    CHECK(!cold_bytes(512, 512, 513 * 1024));
+    CHECK(!cold_bytes(512, 512, 0));
+    CHECK(!cold_bytes(0, 512, 256 * 1024));
+    CHECK(kColdFrameBytes == 4 * MB);
+
     // ---- when a texture was made, kept until it is released: what a draw's first upload of it is aged by ----
     Queue<int> m;
     int64_t at = -1;

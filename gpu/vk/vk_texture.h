@@ -55,6 +55,7 @@ struct Texture {
     nvn_texlayout L{};
     int nvn_format = 0;       // the format it was made for
     // contents
+    bool ahead_learn_on_draw = false;   // learn speculative uploads only once actually sampled
     bool uploaded = false;    // from guest memory, as of upload_gen
     uint64_t upload_gen = 0;
     uint64_t retry_frame = 0;   // (longshot) an image whose upload failed: tried again from this frame (vk_texture.cpp)
@@ -166,6 +167,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling);
 /// (longshot, RX_VK_TEX_AHEAD: texture_ahead.h) Textures made and uploaded before their first draw, while the frames are
 /// light. The host's announcements: a texture the game made, and one it released (any thread)
 void texture_ahead_made(const nvn_tex* t);
+void texture_ahead_registered(const nvn_tex& t);
 void texture_ahead_gone(const nvn_tex* t);
 /// Once a game frame, with the frame's draws: the next frame's allowance, and the list of textures drawn kept
 void texture_ahead_frame(int64_t draws);

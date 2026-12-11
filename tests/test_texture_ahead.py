@@ -55,7 +55,7 @@ def check_source():
     elif "draw_stats(" not in tick[:tick.index("texture_ahead_frame(")]:
         fail.append("vk_replay.cpp: status_tick does not give texture_ahead_frame the frame's draws (draw_stats)")
     # off unless asked for, block formats in the game's own memory only, and through the same path as a draw's first use
-    on = block(tex, "bool ahead_on()")
+    on = block(tex, "bool ahead_on() {")
     if 'getenv("RX_VK_TEX_AHEAD")' not in on or "atoi(e) != 0" not in on:
         fail.append("ahead_on: RX_VK_TEX_AHEAD no longer turns it on, or it is no longer off without it")
     wanted = block(tex, "bool ahead_wanted(const nvn_texdesc& d, uint64_t gpu, uint64_t size)")
@@ -88,6 +88,17 @@ def check_source():
     up = block(tex, "bool upload(Texture& tex, const Ranges* dirty)")
     if "ahead_learn(tex);" not in up or "!ahead_running" not in up:
         fail.append("upload() does not remember a draw's first upload (ahead_learn, outside the preparing)")
+    # First visits: registration, bounded prep, and first-draw fallback are wired to the real renderer.
+    bank = (ROOT / "gpu/vk/vk_bank.cpp").read_text(encoding="utf-8")
+    if "texture_ahead_registered(tex);" not in block(bank, "void register_texture_copy("):
+        fail.append("registered textures do not reach the preload queue")
+    for needle in ("ahead_queue.take(now, &t, &registered)", "sig && registered", "kColdFrameBytes",
+                   "tex->checked_epoch = epoch - 1", "tex->retry_frame = 0"):
+        if needle not in run:
+            fail.append("cold texture preload lacks: " + needle)
+    defer = block(tex, "bool upload_defer(const Texture& tex)")
+    if "ahead_on() && ahead_cold_bytes" not in defer:
+        fail.append("a missed cold preload can still bind a placeholder")
     # the switches are documented by their rows in gpu/vk/switches.def
     rows = {name: next((l for l in (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8").splitlines()
                         if l.startswith("SW(%s," % name)), "") for name in ("RX_VK_TEX_AHEAD", "RX_VK_TEX_AHEAD_MS")}

@@ -6,10 +6,9 @@
 // host announces a texture when the game makes it, and those were made 5 to 60 seconds before with their storage already
 // written. But the game makes three to six times more textures than the first frames sample (4500 waiting after a minute in
 // Kokiri Forest, 1.4 GB of storage), and nothing in the announcement tells which: so the ones a draw has sampled before are
-// remembered by a signature and where the game put them, kept between runs, and only those are prepared, a few milliseconds
-// a frame while the frames are light (a loading screen).
-// It does nothing for an area change in play: there the game keeps its textures (none is announced again), and what a
-// return uploads is what the cache's budget let go.
+// remembered by a signature and where the game put it, kept between runs. Wonder can also prepare a bounded number of
+// small ASTC textures once the game registers a descriptor, so the first visit does not depend on that saved list.
+// Only light frames spend time on preparation; an immediate first draw falls back to a demand upload.
 #pragma once
 
 #include <cstdint>
@@ -72,6 +71,15 @@ constexpr int64_t kLightDraws = 200;
 /// The time a frame may spend preparing textures: `budget_ns` after a light frame, none in play
 inline int64_t allowance_ns(int64_t last_draws, int64_t budget_ns) { return last_draws < kLightDraws ? budget_ns : 0; }
 
+/// Bound speculative preloads to ordinary 2D props; learned textures use the normal cache rules.
+constexpr uint64_t kColdFrameBytes = 4ull << 20;   // conservative RGBA8 allocation estimate
+inline uint64_t cold_bytes(uint32_t width, uint32_t height, uint64_t source_bytes) {
+    const uint64_t pixels = uint64_t(width) * height;
+    // Four bytes per texel plus the mip chain and padding, rounded conservatively.
+    return pixels && pixels <= 512ull * 512 && source_bytes && source_bytes <= (512ull << 10)
+        ? pixels * 8 : 0;
+}
+
 /// What stays free under the texture cache's budget
 constexpr uint64_t kReserveBytes = 256ull << 20;
 /// Whether the texture cache has room for one more: kReserveBytes under its budget stay free, so that a texture prepared
@@ -82,10 +90,15 @@ inline bool room(uint64_t cache_bytes, uint64_t budget_bytes) { return cache_byt
 template <class Item>
 class Queue {
 public:
-    void made(uint64_t key, int64_t now_ms, const Item& item) {
+    void made(uint64_t key, int64_t now_ms, const Item& item, uint64_t serial = 0) {
         order_.push_back({key, ++seq_, now_ms, item});
-        live_[key] = seq_;
+        live_[key] = {seq_, serial, false};
         made_at_[key] = now_ms;
+    }
+    /// A registered descriptor can be sampled; do not mark a replacement at the same address by mistake.
+    void registered(uint64_t key, uint64_t serial) {
+        auto it = live_.find(key);
+        if (it != live_.end() && it->second.serial == serial) it->second.registered = true;
     }
     /// Released: it waits no longer, and is no longer the game's
     void gone(uint64_t key) {
@@ -100,10 +113,11 @@ public:
         return true;
     }
     /// The oldest one made kSettleMs ago or more, taken out; false when none is due yet
-    bool take(int64_t now_ms, Item* item) {
+    bool take(int64_t now_ms, Item* item, bool* registered = nullptr) {
         trim(now_ms);
         if (order_.empty() || now_ms - order_.front().made_ms < kSettleMs) return false;
         *item = order_.front().item;
+        if (registered) *registered = live_.at(order_.front().key).registered;
         live_.erase(order_.front().key);
         order_.pop_front();
         return true;
@@ -115,7 +129,7 @@ public:
         while (!order_.empty()) {
             const Entry& e = order_.front();
             const auto it = live_.find(e.key);
-            if (it != live_.end() && it->second == e.seq) {
+            if (it != live_.end() && it->second.seq == e.seq) {
                 if (now_ms - e.made_ms <= kStaleMs) break;
                 live_.erase(it);
                 stale++;
@@ -133,7 +147,8 @@ private:
         Item item;
     };
     std::deque<Entry> order_;
-    std::unordered_map<uint64_t, uint64_t> live_;     // (where a storage starts -> the entry that is its texture now)
+    struct Live { uint64_t seq, serial; bool registered; };
+    std::unordered_map<uint64_t, Live> live_;     // (storage start -> current live descriptor)
     std::unordered_map<uint64_t, int64_t> made_at_;   // (and when the game made that texture, until it releases it)
     uint64_t seq_ = 0;
 };

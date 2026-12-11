@@ -1882,13 +1882,14 @@ int yoshi_match(Texture& tex) {
     return yoshi_colour::find(hash, tex.width, tex.height);
 }
 // (longshot, smoothness: textures prepared ahead, further down) a first upload a draw asked for is remembered
-thread_local bool ahead_running = false;
+thread_local bool ahead_running = false, ahead_first_upload_attempted = false;
 void ahead_learn(const Texture& tex);
 bool upload(Texture& tex, const Ranges* dirty) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("texture upload");
 #endif
     if (!tex.uploaded && !ahead_running) ahead_learn(tex);
+    if (!tex.uploaded && ahead_running) ahead_first_upload_attempted = true;
     const auto t0 = std::chrono::steady_clock::now();
     up_route = UP_CPU;
     const uint32_t yoshi_serial = yoshi_colour::g_serial.load();   // (before the colours are read)
@@ -3223,6 +3224,13 @@ uint32_t texture_epoch() {
 
 thread_local bool upload_defer_ok = false;
 namespace {
+bool ahead_on();
+
+uint64_t ahead_cold_bytes(const nvn_texdesc& d, uint64_t size) {
+    if (d.target != NVN_TEXTURE_TARGET_2D || d.samples > 1 || (d.flags & NVN_TEXTURE_FLAGS_SPARSE)) return 0;
+    const auto fi = vk_format(d.format);
+    return fi.astc || is_astc(fi.format) ? texture_ahead::cold_bytes(d.width, d.height, size) : 0;
+}
 /// (longshot) A new ASTC texture a draw samples, met after this frame's uploads took their budget: not uploaded now, the draw
 /// samples the placeholder, and the next frame's first look at it uploads it. An area's load makes 300-800 ASTC uploads in one
 /// frame, 200-600 ms of the replay thread (the "a frame's uploads took" lines): spread over several frames, the textures come
@@ -3234,24 +3242,26 @@ bool upload_defer(const Texture& tex) {
     // Terrain materials (layer arrays > 1 or very large surfaces) must always upload synchronously
     // to prevent ground flickering. Only defer smaller single-layer NPC/character/prop textures.
     if (upload_never_put_off(tex)) return false;
-
     // Limit NPC/prop ASTC upload stalls to 12 ms per frame to protect 60 fps frame pacing (16.6 ms target)
     static const int64_t budget_ns = (int64_t)(getenv("RX_VK_UPLOAD_BUDGET_MS") ? atof(getenv("RX_VK_UPLOAD_BUDGET_MS")) : 12.0) * 1000000;
     if (!budget_ns || !upload_defer_ok || tex.uploaded || !tex.astc || tex.gpu_written) return false;
     if (frame_upload_ns.load(std::memory_order_relaxed) < budget_ns) return false;
+    // Wonder's small materials must show on their first draw even if the loading frames missed them.
+    // Keep the regular upload budget for other textures; RX_VK_TEX_AHEAD=0 restores the old policy.
+    if (ahead_on() && ahead_cold_bytes(tex.d, tex.L.size)) return false;
     st_deferred.fetch_add(1, std::memory_order_relaxed), st_deferred_frame.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 }  // namespace
 
 // ---- (longshot, smoothness) textures prepared ahead of their first draw: texture_ahead.h says why and holds the rules ----
-// RX_VK_TEX_AHEAD=1: on (off without it: measured on a Steam Deck only, after a save is loaded). RX_VK_TEX_AHEAD_MS=<n>: what a
-// light frame may spend preparing (12 ms). The list of textures drawn before: the game folder's cache/longshot_textures_drawn.bin
+// RX_VK_TEX_AHEAD=0: off. Light frames spend up to RX_VK_TEX_AHEAD_MS (3 ms by default).
+// Previously drawn textures are learned; small registered ASTC textures can also be prepared on a cold run.
 namespace {
 bool ahead_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_TEX_AHEAD");
-        return e && atoi(e) != 0;
+        return !e || atoi(e) != 0;
     }();
     return on;
 }
@@ -3260,9 +3270,10 @@ texture_ahead::Queue<nvn_tex> ahead_queue;
 std::unordered_set<uint64_t> ahead_drawn;   // (the signatures of the textures a draw has sampled: this run's and the file's)
 bool ahead_loaded = false, ahead_dirty = false;
 std::atomic<int64_t> ahead_allow_ns{0}, ahead_spent_ns{0};   // (this frame's allowance and what the replay has spent of it)
+uint64_t ahead_cold_frame_bytes = 0;             // (cold candidates charged this frame; ahead_mu held)
 uint64_t ahead_budget_bytes = 0;                  // (the cache's budget as texture_frame last had it; 0: not known yet, no room)
 struct AheadCounts {
-    int64_t prepared, bytes, ns, not_drawn_before, learnt, late, not_soon, stale, no_room;
+    int64_t prepared, cold_prepared, bytes, ns, not_drawn_before, learnt, late, not_soon, stale, no_room;
 } ahead_n{};
 
 int64_t ahead_now_ms() {
@@ -3313,7 +3324,12 @@ void ahead_learn(const Texture& tex) {
 void texture_ahead_made(const nvn_tex* t) {
     if (!ahead_on() || !t || !ahead_wanted(t->d, t->gpu, t->L.size)) return;
     std::lock_guard lk(ahead_mu);
-    ahead_queue.made(t->gpu, ahead_now_ms(), *t);
+    ahead_queue.made(t->gpu, ahead_now_ms(), *t, t->serial);
+}
+void texture_ahead_registered(const nvn_tex& t) {
+    if (!ahead_on() || !t.serial || !t.gpu || t.gpu >= (1ull << 39) || !ahead_cold_bytes(t.d, t.L.size)) return;
+    std::lock_guard lk(ahead_mu);
+    ahead_queue.registered(t.gpu, t.serial);
 }
 void texture_ahead_gone(const nvn_tex* t) {
     if (!ahead_on() || !t) return;
@@ -3322,10 +3338,11 @@ void texture_ahead_gone(const nvn_tex* t) {
 }
 void texture_ahead_frame(int64_t draws) {
     if (!ahead_on()) return;
-    static const int64_t budget_ns = (int64_t)((getenv("RX_VK_TEX_AHEAD_MS") ? atof(getenv("RX_VK_TEX_AHEAD_MS")) : 12.0) * 1e6);
+    static const int64_t budget_ns = (int64_t)((getenv("RX_VK_TEX_AHEAD_MS") ? atof(getenv("RX_VK_TEX_AHEAD_MS")) : 3.0) * 1e6);
     ahead_allow_ns = texture_ahead::allowance_ns(draws, budget_ns);
     ahead_spent_ns = 0;
     std::lock_guard lk(ahead_mu);
+    ahead_cold_frame_bytes = 0;
     ahead_n.stale += ahead_queue.trim(ahead_now_ms());
     static uint64_t frames = 0;
     if (++frames % 300) return;
@@ -3338,10 +3355,10 @@ void texture_ahead_frame(int64_t draws) {
     }
     static AheadCounts last{};
     if (std::memcmp(&last, &ahead_n, sizeof last)) {
-        logf("vk: textures ahead: %lld prepared so far (%.0f MB of images, %.0f ms); a draw's first uploads: %lld new to the list, "
+        logf("vk: textures ahead: %lld prepared so far (%lld first-visit, %.0f MB of images, %.0f ms); a draw's first uploads: %lld new to the list, "
              "%lld known and not prepared in time, %lld drawn too long after they were made to be kept; made and never drawn "
              "before %lld, let go for their age %lld; %zu waiting, %zu in the list%s",
-             (long long)ahead_n.prepared, ahead_n.bytes / 1048576.0, ahead_n.ns / 1e6, (long long)ahead_n.learnt,
+             (long long)ahead_n.prepared, (long long)ahead_n.cold_prepared, ahead_n.bytes / 1048576.0, ahead_n.ns / 1e6, (long long)ahead_n.learnt,
              (long long)ahead_n.late, (long long)ahead_n.not_soon, (long long)ahead_n.not_drawn_before, (long long)ahead_n.stale,
              ahead_queue.waiting(),
              ahead_drawn.size(), ahead_n.no_room ? "; the cache had no room at times" : "");
@@ -3359,7 +3376,7 @@ void texture_ahead_run() {
     ahead_running = true;
     while (spent() < ahead_allow_ns) {
         nvn_tex t;
-        bool known = false;
+        bool known = false, registered = false, cold = false;
         {
             std::lock_guard lk(ahead_mu);
             ahead_load();
@@ -3367,17 +3384,38 @@ void texture_ahead_run() {
                 ahead_n.no_room++;
                 break;
             }
-            if (!ahead_queue.take(now, &t)) break;
-            known = ahead_drawn.count(ahead_signature(t.d, t.L, t.gpu)) != 0;
-            if (!known) ahead_n.not_drawn_before++;
+            // Leave remaining candidates for the next light frame, rather than dropping them just because
+            // this frame already spent at least half its cold budget (one candidate is at most the other half).
+            if (ahead_cold_frame_bytes >= texture_ahead::kColdFrameBytes / 2) break;
+            if (!ahead_queue.take(now, &t, &registered)) break;
+            const uint64_t sig = ahead_signature(t.d, t.L, t.gpu);
+            known = sig && ahead_drawn.count(sig) != 0;
+            if (!known) {
+                const uint64_t bytes = sig && registered ? ahead_cold_bytes(t.d, t.L.size) : 0;
+                cold = bytes && bytes <= texture_ahead::kColdFrameBytes - ahead_cold_frame_bytes &&
+                       texture_ahead::room(total_bytes + bytes, ahead_budget_bytes);
+                if (cold) ahead_cold_frame_bytes += bytes;
+                else ahead_n.not_drawn_before++;
+            }
         }
-        if (!known) continue;
+        if (!known && !cold) continue;
         // (as a draw's first use of it would: made, and uploaded from the game's memory, into this recording's uploads)
         const uint64_t bytes0 = total_bytes;
-        if (texture_get(&t, true)) {
-            std::lock_guard lk(ahead_mu);
-            ahead_n.prepared++, ahead_n.bytes += (int64_t)(total_bytes - std::min(total_bytes, bytes0));
+        ahead_first_upload_attempted = false;
+        Texture* tex = texture_get(&t, true);
+        if (!tex || !ahead_first_upload_attempted) continue;
+        // Recheck writes on the actual draw, even in the same recording. A failed speculative
+        // upload must not put that draw into the normal upload retry cooldown.
+        tex->checked_epoch = epoch - 1;
+        if (!tex->uploaded) {
+            tex->retry_frame = 0;
+            continue;
         }
+        tex->ahead_learn_on_draw = cold;
+        std::lock_guard lk(ahead_mu);
+        ahead_n.prepared++;
+        if (cold) ahead_n.cold_prepared++;
+        ahead_n.bytes += (int64_t)(total_bytes - std::min(total_bytes, bytes0));
     }
     ahead_running = false;
     const int64_t ns = spent() - ahead_spent_ns;
@@ -3391,6 +3429,10 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
     if (!for_sampling) return tex;
     if (upload_defer(*tex)) return nullptr;
+    if (!ahead_running && tex->ahead_learn_on_draw) {
+        tex->ahead_learn_on_draw = false;
+        ahead_learn(*tex);
+    }
     // (Wonder: the player changed a Yoshi colour in the menu: this texture again, whole)
     if (tex->uploaded && ((tex->yoshi >= 0 && tex->yoshi_serial != yoshi_colour::g_serial.load()) ||
                          (tex->wonder_bandage >= 0 && tex->wonder_bandage_shown != show_bandage(*tex))))
