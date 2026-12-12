@@ -1,0 +1,41 @@
+name: Bug report
+description: Report a bug in Wondershot or its Builder.
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Wondershot version
+      description: Enter the game version if the game launches, or the Builder version if it doesn't. Say which one. If you can't check, write Unknown.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: textarea
+    id: location
+    attributes:
+      label: Course and mode
+      description: For gameplay bugs, give the exact course and mode, such as story, training trial, or the named Bellabel Park attraction. If this is a setup bug, leave blank.
+  - type: input
+    id: cap
+    attributes:
+      label: FPS cap
+      description: For timing or motion bugs, give the selected in-game cap or Uncapped and say whether it also happens at 60 FPS if you've tried it.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Give the steps, what happened, and what you expected. For Builder issues, include the exact error.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Log or screenshot
+      description: Attach the Builder log if build/setup failed, or the in-game Bug report or logs/wondershot.log from just after a gameplay bug. A screenshot or short clip is helpful too. Never upload game files or keys. Leave blank if you don't have a log.

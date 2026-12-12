@@ -1,0 +1,25 @@
+name: Wondershot issue triage preview
+
+# No issue event, schedule, or write permissions. Only manually dispatched.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  preview:
+    if: github.repository == 'Kendoismebutmaybenot/wondershot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check preview rules
+        run: python3 -B -m unittest discover -s scripts -p 'test_wondershot_issue_preview.py'
+      - name: Preview recent reports (no GitHub writes)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/wondershot_issue_preview.py --limit 25 --output "$GITHUB_STEP_SUMMARY"
