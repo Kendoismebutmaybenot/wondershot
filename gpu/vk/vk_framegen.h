@@ -40,6 +40,8 @@ VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index = nullptr);
 /// the HUD for it (what the game drew over the picture since). Anything else (null, another format or shape) is left alone
 struct Texture;
 void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level);
+/// Filter Wonder's resolved linear scene for the tone mapper. The RGBA16F view is for the next draw in this recording.
+VkImageView smaa_scene_colour(VkCommandBuffer cmd, VkImageView scene, uint32_t width, uint32_t height);
 /// After that recording's submit (value): the display thread shows its frames
 void framegen_queue(uint64_t value);
 /// The window's present of an image (GENERAL, w x h; crop as above or null), vk_replay.cpp: the display thread's

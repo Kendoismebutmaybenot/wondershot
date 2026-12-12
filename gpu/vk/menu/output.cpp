@@ -9,6 +9,7 @@
 #include "menu/output.h"
 
 #ifndef MENU_LAYOUT_ONLY
+#include <atomic>
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
 #include "vk_internal.h"   // (host: its screen)
 #ifdef _WIN32
@@ -25,6 +26,13 @@
 namespace mkwvk {
 
 #ifndef MENU_LAYOUT_ONLY
+namespace {
+std::atomic<bool> smaa_enabled{false};
+}
+
+void menu_smaa_changed(int mode) { smaa_enabled.store(mode == 1, std::memory_order_relaxed); }
+bool menu_smaa_enabled() { return smaa_enabled.load(std::memory_order_relaxed); }
+
 #ifdef _WIN32
 HWND app_window();   // (vk_main.cpp: the game's window)
 #endif
@@ -255,22 +263,34 @@ int aspect_of_choice(int v, int) {
 /// another shape): its own shape; a 16:9 size, 16:9 itself, not the monitor's shape the row may be at
 int aspect_for_choice(int v) { return aspect_of_choice(v, 0); }
 Out picture_for(int v, bool* native);
-// Walk the selected aspect's sizes in framebuffer order, including a matching custom size.
+// Walk distinct framebuffer sizes for this aspect. The startup cap can map several requests to
+// the same picture. Keep a saved request usable and prefer the uncapped choice when stepping to it.
 int step_output_choice(int id, int dir) {
+    id = output_choice(id);
     const std::string shape = aspect_shape(opts.ultrawide);
     std::vector<std::pair<Out, int>> order;
     for (int i = 0; i <= last_choice(); i++) {
         if (output_choice(i) == i && dm::ratio_name(size_of(output_at(i))) == shape)
             order.push_back({picture_for(i, nullptr), i});
     }
-    if (order.empty()) return output_choice(id);
-    std::stable_sort(order.begin(), order.end(), [](const std::pair<Out, int>& a, const std::pair<Out, int>& b) {
-        return a.first.w != b.first.w ? a.first.w < b.first.w : a.first.h < b.first.h;
+    if (order.empty()) return id;
+    const auto same_size = [](Out a, Out b) { return a.w == b.w && a.h == b.h; };
+    std::stable_sort(order.begin(), order.end(), [&](const auto& a, const auto& b) {
+        if (!same_size(a.first, b.first))
+            return a.first.w != b.first.w ? a.first.w < b.first.w : a.first.h < b.first.h;
+        return same_size(a.first, output_at(a.second)) && !same_size(b.first, output_at(b.second));
     });
-    int at = 0;
-    while (at < (int)order.size() && order[at].second != output_choice(id)) at++;
-    if (at == (int)order.size()) return (dir < 0 ? order.back() : order.front()).second;
-    return order[std::clamp(at + dir, 0, (int)order.size() - 1)].second;
+    order.erase(std::unique(order.begin(), order.end(), [&](const auto& a, const auto& b) {
+        return same_size(a.first, b.first);
+    }), order.end());
+    if (dm::ratio_name(size_of(output_at(id))) != shape)
+        return (dir < 0 ? order.back() : order.front()).second;
+    const Out current = picture_for(id, nullptr);
+    const auto at = std::find_if(order.begin(), order.end(), [&](const auto& choice) {
+        return same_size(choice.first, current);
+    });
+    const int next = (int)(at - order.begin()) + dir;
+    return next >= 0 && next < (int)order.size() ? order[next].second : id;
 }
 /// The Output resolution the Aspect ratio row's value v takes: the one the game started with at its shape; the one chosen when
 /// it has that shape; else the screen's own size when it has it; else the one whose height is nearest the screen's
@@ -404,7 +424,13 @@ MENU_MODULE(output) {
               .lo = 0, .hi = 1,
               .restart = true,
               .text = [](int v) { return std::string(tx_profile(v)); },
-              .hint = hn_handheld}, menu::after("@Custom output size"));
+              .hint = hn_handheld}, menu::after("@Custom output size"))
+        .row({.key = "anti_aliasing",
+              .label = "Anti-aliasing",
+              .value = &opts.anti_aliasing,
+              .lo = 0, .hi = 1,
+              .choices = {"Off", "SMAA"},
+              .preset_exempt = true, .on_change = MENU_HOOK(menu_smaa_changed)}, menu::after("handheld_profile"));
 }
 
 } // namespace mkwvk

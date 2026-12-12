@@ -39,7 +39,8 @@ If minigames repeatedly show connection warnings above 60 FPS, try a 60 FPS cap.
 
 ## Credits
 
-- **[SuperWonders](https://github.com/vfjoo888/SuperWonders)** by vfjoo888: the Switch 1 high-FPS camera, keep-jump, and [Dolphin Kick counter fixes](https://github.com/vfjoo888/SuperWonders/commit/da6861d1b181f95135df37be2641d2e9539d37c1), adapted for Switch 2 Edition. Wondershot's HDR work also builds on the Switch 1 implementation.
+- **[SuperWonders](https://github.com/vfjoo888/SuperWonders)** by vfjoo888: the Switch 1 high-FPS camera, keep-jump, and [Dolphin Kick counter fixes](https://github.com/vfjoo888/SuperWonders/commit/da6861d1b181f95135df37be2641d2e9539d37c1), adapted for Switch 2 Edition. Wondershot's HDR and [SMAA 1x](https://github.com/vfjoo888/SuperWonders/commit/9f13bc9dbd3631a3cee6dbcda0daab5ece9658ae) build on the Switch 1 implementation.
+- **[SMAA 1x Ultra](https://github.com/iryoku/smaa)** by Jorge Jimenez et al. supplies the reference blend-weight algorithm and lookup tables.
 - **[Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot)** by MagicBeanDev: the foundation for Wondershot's recompiler, runtime, and renderer. See the [original Longshot README](docs/LONGSHOT_README.md) and [third-party directory](third_party/) for the projects Longshot builds on.
 - **[RenoDX](https://github.com/clshortfuse/renodx):** inspiration for the HDR approach.
 - **[RenHDrum](https://github.com/trzz1214/RenHDrum)** by trzz1214: wired DualSense HD haptics.

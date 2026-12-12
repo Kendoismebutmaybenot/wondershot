@@ -1278,7 +1278,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         if (up != upscaler()) opts.dlss = up;   // (Native in or out: DLAA / DLSS, FSR 4's native AA / FSR 4, XeSS's / XeSS)
         v = ur::full_scale(up) ? *r.value : res;   // (Native changes the mode, not the saved numeric scale)
     }
-    if (r.value == &opts.output_res) {   // (smallest to largest: step_output_choice)
+    if (r.value == &opts.output_res && dir) {   // (arrows step through distinct framebuffer sizes)
         v = step_output_choice(*r.value, dir);
         if (v == *r.value || (keep && request_native_preview(picture_for(v)))) return;
     }
@@ -4106,6 +4106,7 @@ void menu_init() {
     }
     first_start = !has_options;
     menu_colour_vision_changed(opts.colour_vision);
+    menu_smaa_changed(opts.anti_aliasing);
     menu_sync_hud_placement();
     sync_transition_autosave();
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)
@@ -4596,6 +4597,7 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     Row& r = rows[i];
     if (row_fixed(r.value)) return bridge_fill(i, out), -1;
     const int want = std::min(std::max(value, r.lo), r.value == &opts.pad_layout ? std::min(r.hi, 3) : r.hi);   // (4: Custom, shown only)
+    if (r.value == &opts.output_res && output_choice(want) != want) return bridge_fill(i, out), -2;
     if (r.value == &opts.output_res && output_choice(want) == want &&
         dm::ratio_name(size_of(output_at(want))) != dm::ratio_name(size_of(output_at(opts.output_res)))) {
         // (a size of another shape: the Aspect ratio moves to it first, as a player would, which takes the Output resolution
@@ -4603,7 +4605,10 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
         for (Row& a : rows)
             if (a.value == &opts.ultrawide) set_row(a, aspect_for_choice(want), 1, false);
     }
-    if (r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.output_res) {
+    if (r.value == &opts.output_res) {
+        // Scripted callers can still request an exact size, including a saved capped size.
+        set_row(r, want, 0);
+    } else if (r.value == &opts.dlss || r.value == &opts.resolution) {
         // (the Render resolution's Native is a place of its own, DLAA or FSR 4's native AA, whatever the value it kept; the
         // Upscaler that runs, as set_row steps it: a saved DLAA that cannot run here is the game's own, and its values count)
         const auto native = [&] { return r.value == &opts.resolution && ur::full_scale(upscaler()); };

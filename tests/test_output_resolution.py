@@ -91,13 +91,12 @@ int main(int argc, char **argv) {
     assert(custom_index() == 6);
     assert(output_choice(-1) == 0 && output_choice(5) == 5 && output_choice(7) == 0);
     assert(output_choice(6) == (custom_output.w ? 6 : 0));
-    // (each shape's sizes from smallest to largest, by width then height; 16:9: 1920x1080, 2048x1152, 2560x1440, 3840x2160,
-    // 5120x2880; 32:9: 5120x1440 alone; the player's own in its place among its shape's. Each step goes to the next of its
-    // shape, and stops at the ends)
+    // Each aspect walks its framebuffer sizes in order. In docked mode, 5120x2880 caps at 3840x2160.
     const auto in_order = [](const std::string& shape) {
         std::vector<int> order;
         for (int id : {1, 0, 2, 3, 4, 5, 6})
-            if (output_choice(id) == id && display_modes::ratio_name(size_of(output_at(id))) == shape) order.push_back(id);
+            if ((id != 5 || opts.handheld) && output_choice(id) == id &&
+                display_modes::ratio_name(size_of(output_at(id))) == shape) order.push_back(id);
         std::sort(order.begin(), order.end(), [](int a, int b) {
             const Out x = output_at(a), y = output_at(b);
             return x.w != y.w ? x.w < y.w : x.h < y.h;
@@ -116,7 +115,8 @@ int main(int argc, char **argv) {
     }
     if (!custom_output.w) {
         opts.ultrawide = aspect_index("16:9");
-        assert(step_output_choice(2, 1) == 3 && step_output_choice(3, 1) == 5 && step_output_choice(5, 1) == 5);   // (4K, 5K)
+        assert(step_output_choice(2, 1) == 3 && step_output_choice(3, 1) == (opts.handheld ? 5 : 3));
+        assert(step_output_choice(5, 1) == 5 && step_output_choice(5, -1) == (opts.handheld ? 3 : 2));
         opts.ultrawide = aspect_index("32:9");
         assert(step_output_choice(4, 1) == 4 && step_output_choice(4, -1) == 4);   // (5120x1440: 32:9, a shape of its own)
         // (the Aspect ratio row: 16:9 and 32:9; choosing a shape takes the size chosen when it has it, else the screen's own

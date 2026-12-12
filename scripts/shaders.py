@@ -14,8 +14,10 @@ include the headers and need neither glslang nor this script.
     python -I -B scripts/shaders.py host [--check] [--glslang <exe>]
         gpu/vk/host_shaders/*_comp_spv.h: the renderer's texture shaders (Eglantine's, nx2), keeping each header's opening
         comment with the shader's authors and licenses
+    python -I -B scripts/shaders.py smaa [--check] [--glslang <exe>]
+        gpu/vk/shaders/smaa_*_comp_spv.h: Wondershot's SMAA 1x passes, with source hashes and notices
     python -I -B scripts/shaders.py all  [--check] [--glslang <exe>] [--spirv-val <exe>]
-        crt, fsr3 and host, in that order
+        crt, smaa, fsr3 and host, in that order
     python -I scripts/shaders.py spirv-operands <spirv.core.grammar.json> [<out>, default gpu/vk/spirv_operands.h]
         SPIR-V's core grammar (SPIRV-Headers) as a table of each opcode's operands, for code that renames ids in SPIR-V it
         did not write (gpu/vk/fsr4_tune.h)
@@ -92,24 +94,30 @@ def spirv_words(text):
 
 CRT_DIR = ROOT / "gpu/vk/shaders"
 CRT_SHADERS = ("crt_lottes", "crt_hyllian", "crt_zfast", "crt_downsample")
+SMAA_SHADERS = ("smaa_edge", "smaa_weight", "smaa_blend")
 CRT_TARGET_ENV = "vulkan1.2"
 
 
-def crt_source_line(comp, name):
+def crt_source_line(comp, name, kind="crt"):
     """The header's first line: the .comp's SHA-256 (CRLF read as LF, as tests/test_fg_scale_sharpen.py's) and the command,
     under the name scripts/crt_shaders.py, which the checked-in headers carry: --check matches them byte for byte"""
     digest = hashlib.sha256(comp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-    return (f"// {comp.name} sha256 {digest} (scripts/crt_shaders.py: "
+    if name == "smaa_weight":
+        reference = comp.parent / "smaa_reference" / "SMAA.hlsl"
+        dependency = hashlib.sha256(reference.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        digest += f"; {reference.name} sha256 {dependency}"
+    generator = "scripts/crt_shaders.py" if kind == "crt" else f"scripts/shaders.py {kind}"
+    return (f"// {comp.name} sha256 {digest} ({generator}: "
             f"glslangValidator -V --target-env {CRT_TARGET_ENV} --vn {name.upper()}_COMP_SPV)\n")
 
 
-def crt_prefix(comp, name):
+def crt_prefix(comp, name, kind="crt"):
     """The source line, then every opening attribution/licence comment of the .comp, kept in the generated header too"""
     text = comp.read_text(encoding="utf-8")
     version, _, rest = text.partition("\n")
     if version != "#version 450" or "layout(local_size_x" not in rest:
         raise SystemExit(f"{comp.name}: expected #version 450 and the compute layout after the opening notice")
-    return crt_source_line(comp, name) + rest[:rest.index("layout(local_size_x")]
+    return crt_source_line(comp, name, kind) + rest[:rest.index("layout(local_size_x")]
 
 
 def crt_words(text, name):
@@ -123,15 +131,15 @@ def crt_words(text, name):
     return [int(word, 16) for word in result]
 
 
-def crt_checked_header(comp, name):
+def crt_checked_header(comp, name, kind="crt"):
     """The checked-in header's glslang output, once its source line and notice are the .comp's"""
     header = comp.with_name(name + "_comp_spv.h")
     if not header.is_file():
-        raise SystemExit(f"{header.name}: missing; run python -I -B scripts/shaders.py crt")
+        raise SystemExit(f"{header.name}: missing; run python -I -B scripts/shaders.py {kind}")
     text = header.read_text(encoding="utf-8")
-    opening = crt_prefix(comp, name)
+    opening = crt_prefix(comp, name, kind)
     if not text.startswith(opening):
-        raise SystemExit(f"{header.name}: source hash, command or notice is stale; run python -I -B scripts/shaders.py crt")
+        raise SystemExit(f"{header.name}: source hash, command or notice is stale; run python -I -B scripts/shaders.py {kind}")
     body = text[len(opening):]
     crt_words(body, name)
     return body
@@ -143,18 +151,18 @@ def crt_compile(glslang, comp, name, out):
     return out.read_text(encoding="utf-8")
 
 
-def crt(glslang_path=None, check=False):
+def local_compute_shaders(kind, shaders, glslang_path=None, check=False):
     glslang = find_glslang(glslang_path)
     if not glslang and (glslang_path or not check):
         need_glslang(glslang_path)
-    old = {name: crt_checked_header(CRT_DIR / (name + ".comp"), name) for name in CRT_SHADERS} if check else {}
+    old = {name: crt_checked_header(CRT_DIR / (name + ".comp"), name, kind) for name in shaders} if check else {}
     if not glslang:
-        print(f"CRT shaders: {len(CRT_SHADERS)} source hashes/notices match; no glslang, compilation not checked")
+        print(f"{kind.upper()} shaders: {len(shaders)} source hashes/notices match; no glslang, compilation not checked")
         return
 
     bad, different_version, made = [], [], {}
-    with tempfile.TemporaryDirectory(prefix="crt-shaders-") as tmp:
-        for name in CRT_SHADERS:
+    with tempfile.TemporaryDirectory(prefix=f"{kind}-shaders-") as tmp:
+        for name in shaders:
             comp = CRT_DIR / (name + ".comp")
             body = crt_compile(glslang, comp, name, Path(tmp) / (name + "_comp_spv.h"))
             new_words = crt_words(body, name)
@@ -162,18 +170,18 @@ def crt(glslang_path=None, check=False):
                 if new_words != crt_words(old[name], name):
                     (different_version if other_version(name, old[name], body) else bad).append(name)
             else:
-                made[name] = crt_prefix(comp, name) + body
+                made[name] = crt_prefix(comp, name, kind) + body
     if bad:
-        raise SystemExit("CRT headers differ from their sources compiled by the same glslang: " + ", ".join(bad) +
-                         "; run python -I -B scripts/shaders.py crt")
+        raise SystemExit(f"{kind.upper()} headers differ from their sources compiled by the same glslang: "
+                         + ", ".join(bad) + f"; run python -I -B scripts/shaders.py {kind}")
     if check:
-        print(f"CRT shaders: {len(CRT_SHADERS)} source hashes/notices match and compile; "
-              f"{len(CRT_SHADERS) - len(different_version)} SPIR-V arrays match, "
+        print(f"{kind.upper()} shaders: {len(shaders)} source hashes/notices match and compile; "
+              f"{len(shaders) - len(different_version)} SPIR-V arrays match, "
               f"{len(different_version)} differ with another compiler version")
     else:
-        for name in CRT_SHADERS:
+        for name in shaders:
             (CRT_DIR / (name + "_comp_spv.h")).write_text(made[name], encoding="utf-8", newline="\n")
-        print(f"CRT shaders: {len(CRT_SHADERS)} headers written")
+        print(f"{kind.upper()} shaders: {len(shaders)} headers written")
 
 
 # ---- host: gpu/vk/host_shaders/*_comp_spv.h ----
@@ -613,7 +621,8 @@ def main(argv=None):
         return s
 
     shader_set("crt", "gpu/vk/shaders/crt_*_comp_spv.h")
-    for name, about in (("fsr3", "gpu/vk/shaders/fsr3_*_comp_spv.h"), ("all", "crt, fsr3 and host")):
+    shader_set("smaa", "gpu/vk/shaders/smaa_*_comp_spv.h")
+    for name, about in (("fsr3", "gpu/vk/shaders/fsr3_*_comp_spv.h"), ("all", "crt, smaa, fsr3 and host")):
         shader_set(name, about).add_argument("--spirv-val", help="spirv-val, to validate each FSR 3.1 module")
     shader_set("host", "gpu/vk/host_shaders/*_comp_spv.h")
     s = sub.add_parser("spirv-operands", help="gpu/vk/spirv_operands.h from SPIR-V's core grammar")
@@ -625,7 +634,9 @@ def main(argv=None):
         spirv_operands(a.grammar, a.out)
         return 0
     if a.cmd in ("crt", "all"):
-        crt(a.glslang, a.check)
+        local_compute_shaders("crt", CRT_SHADERS, a.glslang, a.check)
+    if a.cmd in ("smaa", "all"):
+        local_compute_shaders("smaa", SMAA_SHADERS, a.glslang, a.check)
     if a.cmd in ("fsr3", "all"):
         fsr3(a.glslang, a.check, a.spirv_val)
     if a.cmd in ("host", "all"):

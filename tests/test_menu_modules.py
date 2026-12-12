@@ -70,6 +70,12 @@ int main() {
           value_of("graphics", "hdr_peak_brightness") == "1000 nits" && value_of("graphics", "hdr_contrast") == "100%");
     CHECK(!strcmp(tx_hdr(0), "Off") && !strcmp(tx_hdr(2), "On"));
     CHECK(menu::find("hdr") && menu::find("hdr")->preset_exempt && menu::find("hdr")->restart);
+    const auto* aa = menu::find("anti_aliasing");
+    CHECK(g.find("handheld_profile anti_aliasing") < g.find("#screen"));
+    CHECK(aa && aa->value == &opts.anti_aliasing && aa->lo == 0 && aa->hi == 1 && aa->preset_exempt && !aa->restart);
+    CHECK(value_of("graphics", "anti_aliasing") == "Off");
+    opts.anti_aliasing = 1;
+    CHECK(value_of("graphics", "anti_aliasing") == "SMAA");
     for (const char* key : {"hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_saturation"})
         CHECK(menu::find(key) && menu::find(key)->preset_exempt && !menu::find(key)->restart);
     CHECK(order("cheats", false).find("yoshi_nabbit_damage") != std::string::npos);

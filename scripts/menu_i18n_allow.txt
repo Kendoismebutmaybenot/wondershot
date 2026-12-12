@@ -1,6 +1,7 @@
 [term]
 # the same in every language: product, technology and key or button names, units, variable names
 "Catmull-Rom"
+"SMAA"
 "Lanczos"
 "DLSS FG"
 "FSR 3.1 FG"

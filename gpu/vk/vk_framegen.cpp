@@ -52,6 +52,11 @@
 #include "shaders/crt_lottes_comp_spv.h"
 #include "shaders/crt_hyllian_comp_spv.h"
 #include "shaders/crt_zfast_comp_spv.h"
+#include "shaders/smaa_edge_comp_spv.h"
+#include "shaders/smaa_weight_comp_spv.h"
+#include "shaders/smaa_blend_comp_spv.h"
+#include "shaders/smaa_reference/AreaTex.h"
+#include "shaders/smaa_reference/SearchTex.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -497,7 +502,8 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
 
 /// One pass: pipe over w x h in 8x8 groups, the bindings in order (a sampler when one is given: a sampled image)
 void pass(VkCommandBuffer cmd, const Pipe& p, std::initializer_list<std::pair<VkImageView, VkSampler>> bindings,
-          uint32_t w, uint32_t h, const void* push = nullptr, uint32_t push_bytes = 0) {
+          uint32_t w, uint32_t h, const void* push = nullptr, uint32_t push_bytes = 0,
+          const VkDescriptorBufferInfo* buffer = nullptr) {
     VkDescriptorImageInfo ii[8];
     VkWriteDescriptorSet ws[8];
     uint32_t n = 0;
@@ -510,11 +516,109 @@ void pass(VkCommandBuffer cmd, const Pipe& p, std::initializer_list<std::pair<Vk
         ws[n].pImageInfo = &ii[n];
         n++;
     }
+    if (buffer) {
+        ws[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        ws[n].dstBinding = n;
+        ws[n].descriptorCount = 1;
+        ws[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        ws[n].pBufferInfo = buffer;
+        n++;
+    }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
     vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, ws);
     if (push_bytes) vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
     vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
     full_barrier(cmd);
+}
+
+struct SmaaImages {
+    uint32_t width = 0, height = 0;
+    Img edges, weights, colour;
+};
+
+struct SmaaState {
+    std::mutex mutex;   // replay workers can record scenes concurrently
+    bool failed = false;
+    Pipe edge, weight, blend;
+    VkSampler sampler = VK_NULL_HANDLE;
+    VkDescriptorBufferInfo tables{};
+    SmaaImages images;
+    struct Retired {
+        uint64_t frame, value;
+        SmaaImages images;
+    };
+    std::vector<Retired> retired;
+} smaa;
+
+bool init_smaa() {
+    if (smaa.failed) return false;
+    if (smaa.sampler) return true;
+    constexpr VkDescriptorType sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    constexpr VkDescriptorType storage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    constexpr VkFormatFeatureFlags rw = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+    VkFormatProperties colour{}, weights{};
+    vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_R16G16B16A16_SFLOAT, &colour);
+    vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_R8G8B8A8_UNORM, &weights);
+    static_assert(AREATEX_WIDTH == 160 && AREATEX_HEIGHT == 560 && sizeof areaTexBytes == AREATEX_SIZE);
+    static_assert(SEARCHTEX_WIDTH == 64 && SEARCHTEX_HEIGHT == 16 && sizeof searchTexBytes == SEARCHTEX_SIZE);
+    constexpr VkDeviceSize tables_size = AREATEX_SIZE + SEARCHTEX_SIZE;
+    VmaAllocation tables_alloc{};
+    void* mapped = nullptr;
+    if (dev.push_descriptor && vkCmdPushDescriptorSetKHR && dev.max_push_descriptors >= 3 &&
+        (colour.optimalTilingFeatures & rw) == rw && (weights.optimalTilingFeatures & rw) == rw &&
+        (weights.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) &&
+        make_pipe(smaa.edge, BUILTIN_SPV_ARGS(SMAA_EDGE_COMP_SPV), {sampled, storage}, 0) &&
+        make_pipe(smaa.weight, BUILTIN_SPV_ARGS(SMAA_WEIGHT_COMP_SPV),
+                  {sampled, storage, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, 0) &&
+        make_pipe(smaa.blend, BUILTIN_SPV_ARGS(SMAA_BLEND_COMP_SPV), {sampled, sampled, storage}, 0) &&
+        create_buffer(tables_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, smaa.tables.buffer, tables_alloc, &mapped) &&
+        mapped && vkCreateSampler(dev.device, &si, nullptr, &smaa.sampler) == VK_SUCCESS) {
+        // Immutable after publication. No layout transition or recorded upload depends on replay order.
+        memcpy(mapped, areaTexBytes, AREATEX_SIZE);
+        memcpy(static_cast<unsigned char*>(mapped) + AREATEX_SIZE, searchTexBytes, SEARCHTEX_SIZE);
+        flush_mapped(tables_alloc, tables_size);
+        smaa.tables.range = tables_size;
+        return true;
+    }
+    if (smaa.tables.buffer) destroy_buffer(smaa.tables.buffer, tables_alloc);
+    for (Pipe* pipe : {&smaa.edge, &smaa.weight, &smaa.blend}) drop_pipe(*pipe);
+    smaa.failed = true;
+    logf("vk: SMAA unavailable: could not set up the scene compute passes");
+    return false;
+}
+
+void drop_smaa_images(SmaaImages& images) {
+    drop_img(images.edges);
+    drop_img(images.weights);
+    drop_img(images.colour);
+}
+
+bool size_smaa(uint32_t w, uint32_t h) {
+    const uint64_t frame = texture_frame_no(), completed = vk_timeline_completed();
+    std::erase_if(smaa.retired, [&](SmaaState::Retired& old) {
+        if (frame - old.frame <= 4 || !old.value || completed < old.value) return false;
+        drop_smaa_images(old.images);
+        return true;
+    });
+    if (smaa.images.width == w && smaa.images.height == h) return true;
+    SmaaImages next{w, h};
+    constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    if (!make_img(next.edges, w, h, VK_FORMAT_R8G8B8A8_UNORM, usage) ||
+        !make_img(next.weights, w, h, VK_FORMAT_R8G8B8A8_UNORM, usage) ||
+        !make_img(next.colour, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, usage)) {
+        drop_smaa_images(next);
+        static bool warned = false;
+        if (!warned) logf("vk: SMAA skipped: could not allocate scene images at %ux%u", w, h);
+        warned = true;
+        return false;
+    }
+    if (smaa.images.colour.image) smaa.retired.push_back({frame, vk_retirement_value(), smaa.images});
+    smaa.images = next;
+    logf("vk: SMAA 1x Ultra: %ux%u scene colour in RGBA16F before tone mapping and HUD", w, h);
+    return true;
 }
 
 // The fixed CRT profiles need no history or LUTs. Only the selected pipeline is made, and no CRT
@@ -1030,6 +1134,26 @@ void note_maker(FgMaker m) {
 bool fsr_given = false;
 
 } // namespace
+
+VkImageView smaa_scene_colour(VkCommandBuffer cmd, VkImageView scene, uint32_t width, uint32_t height) {
+    std::lock_guard lock(smaa.mutex);
+    if (!init_smaa() || !size_smaa(width, height)) return VK_NULL_HANDLE;
+
+    end_pass(cmd);
+    full_barrier(cmd, "barrier (SMAA scene)");
+    // These images are scratch on the replay graphics queue. Discard their contents each time so
+    // their first transition does not depend on the order in which the CPU records command buffers.
+    // The barrier above orders this reuse after earlier reads and writes on that queue.
+    const SmaaImages& images = smaa.images;
+    for (const Img* image : {&images.edges, &images.weights, &images.colour}) to_general(cmd, image->image);
+    pass(cmd, smaa.edge, {{scene, smaa.sampler}, {images.edges.view, VK_NULL_HANDLE}}, width, height);
+    pass(cmd, smaa.weight, {{images.edges.view, smaa.sampler}, {images.weights.view, VK_NULL_HANDLE}},
+         width, height, nullptr, 0, &smaa.tables);
+    pass(cmd, smaa.blend, {{scene, smaa.sampler}, {images.weights.view, smaa.sampler}, {images.colour.view, VK_NULL_HANDLE}},
+         width, height);
+    descriptors_disturbed();
+    return images.colour.view;
+}
 
 int framegen_capped(int framegen, int dlss_most) {
     return framegen >= 2 && dlss_most > 0 ? std::min(framegen, dlss_most + 1) : framegen;

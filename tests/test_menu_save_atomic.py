@@ -18,6 +18,7 @@ save still happens:
   the folder the game runs in and logs nothing
 - output_device: a named output is saved once by ID and name, never its list index; switching to the system default
   removes both saved fields and old numeric selections while preserving unrelated settings
+- anti_aliasing: an older file leaves the default Off; both choices round-trip through the menu's numeric settings
 
 The real save() is cut out of the source and compiled with stand-ins for the menu's rows and the host's bindings. A full
 disk is RLIMIT_FSIZE (the write past it fails with EFBIG, SIGXFSZ ignored), checked to hold before the save is tried. Each
@@ -36,7 +37,7 @@ RUN_ALL_SKIP = {"windows": "RLIMIT_FSIZE, symlinks and POSIX modes stand in for 
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ["full_disk", "success", "symlink", "folder_read_only", "mode", "file_read_only", "user_folder", "no_file",
-         "output_device", "sprint_auto"]
+         "output_device", "sprint_auto", "anti_aliasing"]
 
 
 def block(text, marker):
@@ -50,7 +51,8 @@ def block(text, marker):
     raise SystemExit("unterminated: " + marker)
 
 
-FIXTURE = r'''#include <cerrno>
+FIXTURE = r'''#include <algorithm>
+#include <cerrno>
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
@@ -68,14 +70,14 @@ enum { HOS_SW_N = 16, HOS_KEY_OC_NOTE_L = 24, HOS_KEY_OC_NOTE_X = 28, HOS_KEY_TO
 enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO, HOS_BIND_PAD_P2 = 8 };
 struct Out { unsigned w, h; };
 struct Options { int preset = 1, fps_cap = 0, output_res = 0, ultrawide = 1, game_lang = 0,
-                 hold_toggle = 0, sprint_toggle = 0, gpu_device = 0, ctl_player = 0; } opts;
-struct Row { const char* name; int* value; };
+                 hold_toggle = 0, sprint_toggle = 0, gpu_device = 0, ctl_player = 0, anti_aliasing = 0; } opts;
+struct Row { const char* name; int* value; const char* key = nullptr; int lo = 0, hi = 100; };
 int output_pick = 0;
 std::string output_want, output_saved_name;
 int monitor_pick = 0;
 std::string monitor_want, monitor_saved_name; // Real save() also persists this identity; this fixture tests atomicity.
 Row rows[] = {{"Quality preset", &opts.preset}, {"Game frame rate cap", &opts.fps_cap}, {"Output resolution", &opts.output_res}, {"Aspect ratio", &opts.ultrawide}, {"Game language", &opts.game_lang},
-              {"Output device", &output_pick}};
+              {"Output device", &output_pick}, {"Anti-aliasing", &opts.anti_aliasing, "anti_aliasing", 0, 1}};
 std::string dir;
 std::mutex options_save_mu;
 std::vector<std::string> logged;
@@ -91,6 +93,7 @@ void logf(const char* fmt, ...) {
 bool no_file = false;   // (options_path() empty: no settings file this run)
 std::string ini_path() { return no_file ? std::string() : dir + "/longshot_options.ini"; }
 const char* ini_key(const Row& r) {
+    if (r.key) return r.key;
     static char k[32];
     size_t n = 0;
     for (const char* p = r.name; *p && n + 1 < sizeof k; p++) k[n++] = *p == ' ' ? '_' : (char)(*p | 0x20);
@@ -102,6 +105,7 @@ int custom_index() { return 1; }
 bool env_holds(const int*) { return false; }
 Out player_custom_output{0, 0};
 Out output_at(int) { return {1280, 800}; }
+int parse_output(const char*) { return 0; }
 int aspect_started = 0, ultrawide_read = 1;
 // Only ordinary numeric aspect values and non-Yoshi rows are in these cases.
 int aspect_window_value() { return -1; }
@@ -130,6 +134,19 @@ bool can_bind() { return true; }
 
 @TOGGLE_ON@
 @SAVE@
+
+void load_rows() {
+    FILE* f = std::fopen(ini_path().c_str(), "r");
+    CHECK(f);
+    char line[4096];
+    while (fgets(line, sizeof line, f)) {
+        char* eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        @LOAD_ROWS@
+    }
+    fclose(f);
+}
 
 std::string slurp(const std::string& p) {
     std::string s;
@@ -359,6 +376,25 @@ int main(int argc, char** argv) {
         sprint_auto = 0;
         save();
         CHECK(!has(slurp(ini_path()), "sprint_auto_bind="));
+    } else if (c == "anti_aliasing") {
+        FILE* older = std::fopen(ini_path().c_str(), "w");
+        CHECK(older);
+        std::fputs("options_version=6\n", older);
+        std::fclose(older);
+        load_rows();
+        CHECK(opts.anti_aliasing == 0);
+        opts.anti_aliasing = 1;
+        save();
+        CHECK(has(slurp(ini_path()), "anti_aliasing=1\n"));
+        opts.anti_aliasing = 0;
+        load_rows();
+        CHECK(opts.anti_aliasing == 1);
+        opts.anti_aliasing = 0;
+        save();
+        CHECK(!has(slurp(ini_path()), "anti_aliasing=1\n") && has(slurp(ini_path()), "anti_aliasing=0\n"));
+        opts.anti_aliasing = 1;
+        load_rows();
+        CHECK(opts.anti_aliasing == 0);
     } else if (c == "no_file") {
         CHECK(chdir(dir.c_str()) == 0);
         no_file = true;
@@ -390,6 +426,8 @@ def main():
     src = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     fixture = FIXTURE.replace("@TOGGLE_ON@", block(src, "bool toggle_on(int button) {"))
     fixture = fixture.replace("@SAVE@", block(src, "void save() {"))
+    init = src[src.index("void menu_init() {"):]
+    fixture = fixture.replace("@LOAD_ROWS@", block(init, "for (Row& r : rows) {"))
     failed = []
     with tempfile.TemporaryDirectory(prefix="menu-save-") as tmp:
         cpp = Path(tmp) / "menu_save.cpp"

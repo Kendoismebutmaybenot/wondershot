@@ -4215,7 +4215,12 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
     }
 }
 
-void build_descriptors(const NvnState& s, const Program& p) {
+struct SmaaSource {
+    const Texture* texture = nullptr;
+    VkDescriptorImageInfo* descriptor = nullptr;
+};
+
+void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = nullptr) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
 #endif
@@ -4625,6 +4630,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1), view,
                                     VK_IMAGE_LAYOUT_GENERAL});
+                // Wonder's tone mapper samples scene colour from fragment cbuf 2, offset 0x20.
+                // Its bloom and exposure inputs keep their existing bindings.
+                if (smaa && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && d.cbuf_index == 2 && d.cbuf_offset == 0x20 &&
+                    d.count == 1 && vt == VK_IMAGE_VIEW_TYPE_2D && tex && view != dummies.view[(int)vt])
+                    *smaa = {tex, &out.imgs.back()};
             }
             w.pImageInfo = &out.imgs[first];
             out.writes.push_back(w);
@@ -9390,7 +9400,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                             p.key == 0x4700efac4017f0a2ULL) &&
                            wonder_native_ui_target(at);
     const bool need_writer = p.fallback || native_ui;
-    const bool same_desc = !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p &&
+    // This is the resolved 3D scene input to Wonder's tone mapper. The tone-mapped picture,
+    // game's HUD/layout passes, final copy and window scaling continue through the existing path.
+    const bool want_smaa = p.key == 0x9c39b1dd1e1bad88ULL && menu_smaa_enabled() && !wonder_menu_sdr_now();
+    SmaaSource smaa;
+    const bool same_desc = !want_smaa && !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p &&
                            cb.desc.bind == s.bind_gen &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
@@ -9404,7 +9418,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
-        build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
+        build_descriptors(s, p, want_smaa ? &smaa : nullptr);   // (uploads go on the recording's upload command buffer)
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
         if (dump_on()) {
@@ -9432,6 +9446,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // (dynamic_state) and draw the 3D upside down
     const bool pre_recorded = temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);
     if (pre_recorded) cb.reset();
+    VkImageView filtered_scene = VK_NULL_HANDLE;
+    // Wonder can tone-map in place. Read the scene after ending its pass, then give the tone
+    // mapper the separate SMAA result so its render-target writes cannot race those reads.
+    if (const Texture* scene = smaa.texture; scene && scene->gpu_written && scene->samples == VK_SAMPLE_COUNT_1_BIT &&
+        scene->levels == 1 && scene->layers == 1 && !scene->sparse &&
+        (scene->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || scene->format == VK_FORMAT_R16G16B16A16_SFLOAT)) {
+        filtered_scene = smaa_scene_colour(cmd, smaa.descriptor->imageView, scene->width, scene->height);
+        if (filtered_scene) smaa.descriptor->imageView = filtered_scene;
+    }
     static const bool barrier_every = env_on("RX_VK_BARRIER_EVERY_DRAW");   // (an experiment: a pass each)
     if (barrier_every) end_pass(cmd);
     reactive_scene_draw(cmd, p, s, at);
@@ -9568,7 +9591,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (!same_desc || pre_recorded || lobby_background) {   // An intervening pass can disturb graphics bindings.
         FINE_SCOPE(FT_BINDDESC);
         if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
-        cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
+        // The scratch view is local to this draw. A later unfiltered draw must rebuild the original binding.
+        cb.desc.valid = !filtered_scene, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen;
         cb.desc.fp_on = desc_fp_on;
         if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
