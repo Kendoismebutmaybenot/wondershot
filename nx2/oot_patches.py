@@ -531,11 +531,33 @@ EVENT_CALL = "    hos_wonder_event_tick();   /* (a scripted event performs: nx2/
 EVENT_DECL = "void hos_wonder_event_tick(void);\n"
 
 
+DOOR_REQUEST_HEAD = "void f_8125a5b0(Ctx *__restrict A64_NOESC c) {\n"
+DOOR_REQUEST_SIG = "c->x[30] = 0x8125ab98ULL; f_80d7b310(c);"
+DOOR_REQUEST_CALL = "    hos_wonder_note_gateway(c->x[1]);\n"
+DOOR_REQUEST_DECL = "extern void hos_wonder_note_gateway(uint64_t);\n"
+
+
+def patch_door_request(s):
+    """Observe the native gateway request before NextGoTo starts; leave other revisions alone."""
+    head = s.find(DOOR_REQUEST_HEAD)
+    if head < 0:
+        return s
+    end = s.find("\nvoid f_", head + len(DOOR_REQUEST_HEAD))
+    body = s[head:end if end >= 0 else len(s)]
+    if DOOR_REQUEST_CALL in body or DOOR_REQUEST_SIG not in body:
+        return s
+    at = head + len(DOOR_REQUEST_HEAD)
+    s = s[:at] + DOOR_REQUEST_CALL + s[at:]
+    return s if DOOR_REQUEST_DECL in s else s.replace('#include "a64.h"\n', '#include "a64.h"\n' + DOOR_REQUEST_DECL, 1)
+
+
 def patch_event_tick(s):
     """the event performer's host call; None when the file has no such function, s unchanged when its code differs or has it"""
+    original = s
+    s = patch_door_request(s)
     head = s.find(EVENT_HEAD)
     if head < 0:
-        return None
+        return s if s != original else None
     end = s.find("\nvoid f_", head + len(EVENT_HEAD))
     body = s[head:end if end >= 0 else len(s)]
     if EVENT_CALL in body or EVENT_SIG not in body:

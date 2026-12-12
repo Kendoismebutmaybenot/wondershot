@@ -321,8 +321,23 @@ static int wonder_load_native_hold(void) {
     return fps_now > 240 && (wonder_map_spawn_hold() || wonder_course_load_hold());
 }
 static volatile int wonder_house_hold;
+static int door_gateway_in_course;
 void hos_wonder_scene_open(const char *p) {
     if (!p) return;
+    const char *scene = strstr(p, "/Stage/StageLoadInfo/");
+    if (scene) {
+        scene += sizeof("/Stage/StageLoadInfo/") - 1;
+        if (wonder_course_has_suffix(scene, "_Course.game__stage__StageLoadInfo.bgyml") && !strncmp(scene, "Course", 6))
+            __atomic_store_n(&door_gateway_in_course, 1, __ATOMIC_RELAXED);
+        else if (!strncmp(scene, "World", 5) || !strncmp(scene, "Title.", 6) ||
+                 !strcmp(scene, "DefaultWorldMap.game__stage__StageLoadInfo.bgyml"))
+            __atomic_store_n(&door_gateway_in_course, 0, __ATOMIC_RELAXED);
+    } else {
+        const char *bank = strstr(p, "/BancMapUnit/Course");
+        if (bank && wonder_course_has_suffix(bank, "_Course.bcett.byml.zs"))
+            __atomic_store_n(&door_gateway_in_course, 1, __ATOMIC_RELAXED);
+    }
+
     wonder_map_spawn_open(p);
     wonder_course_load_open(p);
     if (strstr(p, "/Sound/Resource/Stream/BGM_World_")) {
@@ -351,6 +366,21 @@ void hos_wonder_scene_open(const char *p) {
    palace event, the way to Bellabel Park, stopped above 60 fps after its camera pan). The chosen cap comes back a quarter
    second after the event's last update. */
 static volatile int64_t wonder_event_at;
+/* NextGoTo request classification from entry/exit gateway arguments, not the script name alone. */
+static uint64_t wonder_door_request;
+
+void hos_wonder_note_gateway(uint64_t info) {
+    if (info < 0x80000000ULL || !hos_mem_region(info, 0x30)) {
+        __atomic_store_n(&wonder_door_request, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    const uint32_t enter = recomp_load32(NULL, info + 0x28);
+    const uint32_t leave = recomp_load32(NULL, info + 0x2c);
+    const int allow = enter == 6 && leave == 6 &&
+        __atomic_load_n(&door_gateway_in_course, __ATOMIC_RELAXED);
+    __atomic_store_n(&wonder_door_request, allow ? (uint64_t)hos_now_ns() : 0, __ATOMIC_RELAXED);
+}
+
 void hos_wonder_event_tick(void) {
     /* Switch 2 Wonder's named-event lookup (f_80130a60): the event manager's active flow and its name.
        The player model-change flow handles the short transformation pause on power-up gain or loss. */
@@ -358,6 +388,18 @@ void hos_wonder_event_tick(void) {
     const uint64_t flow = manager ? recomp_load64(NULL, manager + 0x60) : 0;
     const uint64_t name = flow ? recomp_load64(NULL, flow + 8) : 0;
     if (name && !strcmp(GP(name), "PlayerChangeModelGamePause")) return;
+    if (name && fps_now > 60 &&
+        __atomic_load_n(&door_gateway_in_course, __ATOMIC_RELAXED) && !strcmp(GP(name), "NextGoTo")) {
+        const uint64_t now = (uint64_t)hos_now_ns();
+        const uint64_t begin = __atomic_load_n(&wonder_door_request, __ATOMIC_RELAXED);
+        if (begin && now >= begin && now - begin < 4000000000ULL) {
+            static uint64_t last;
+            if (__atomic_exchange_n(&last, begin, __ATOMIC_RELAXED) != begin)
+                hos_log("vi: NextGoTo door pair: keeping selected FPS");
+            return;
+        }
+    }
+
 
     __atomic_store_n(&wonder_event_at, hos_now_ns(), __ATOMIC_RELAXED);
 }
@@ -984,7 +1026,7 @@ static int wonder_transition_render_ready(int64_t now) {
     scene_frames = count <= 4 && draws - last_draws >= count * 150 ? scene_frames + (int)count : 0;
     last_frame = frame;
     last_draws = draws;
-    if (scene_frames < 12) return 0;
+    if (scene_frames < (map ? 12 : 3)) return 0;
     if (map) {
         if (!__atomic_compare_exchange_n(&wonder_map_spawn_at, &map_at, 0, 0,
                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return 0;
