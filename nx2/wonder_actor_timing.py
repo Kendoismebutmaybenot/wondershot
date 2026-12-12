@@ -1,12 +1,14 @@
-"""Apply the confirmed Shadow Mario clock fix only to the Switch 2 Wonder build."""
+"""Apply the confirmed Shadow Mario and lock-on clock fixes only to the Switch 2 Wonder build."""
 from pathlib import Path
 import whole_write
 import wonder_shadow_ticks
+import wonder_lockon_ticks
 
 BUILD_ID = "ec47e6f8846d2a7b6892e2682845c7255f7117ae"
-ADDRESSES = set(wonder_shadow_ticks.ADDRESSES)
+ADDRESSES = set(wonder_shadow_ticks.ADDRESSES) | {0x815dd6d0, 0x815dd710, 0x815dd790, 0x815dd8c0}
 
 PATCHES = (
+    ("815dd710", wonder_lockon_ticks.patch, "wondershot: lock-on sample clock"),
     ("815ddea0", wonder_shadow_ticks.patch, "WONDER_SHADOW_TICK_CARRY"),
 )
 
@@ -23,6 +25,6 @@ def apply(gen):
                 counts[n] += out.count(marker)
         if out != text:
             whole_write.write_whole(str(path), out, newline="")
-    if counts != [1]:
+    if counts != [1] * len(PATCHES):
         raise RuntimeError(f"Wonder fractional actor timer patches incomplete: {counts}")
-    print("Wonder fractional actor timing: Shadow Mario", flush=True)
+    print("Wonder fractional actor timing: Shadow Mario, lock-on recording/ring", flush=True)
