@@ -557,10 +557,12 @@ class Builder(QWidget):
 
     def build_pages(self):
         self.progress_page, progress = self.page()
-        self.stage = label(progress, "Starting…", "title", True)
-        self.build_note = label(progress, "", "soft", True)
         self.bar = BuildTrack()
         progress.addWidget(self.bar)
+        # Share the space above the track with the castle at the right.
+        heading = box(self.bar, margin=(0, 0, 158, 67), gap=9)
+        self.stage = label(heading, "Starting…", "title", True)
+        self.build_note = label(heading, "", "soft", True)
         self.percent = label(progress, "")
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)

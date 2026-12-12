@@ -281,13 +281,13 @@
 
             <Grid x:Name="BuildPage" Visibility="Collapsed" MaxWidth="1140" Margin="0,7,0,4">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                <StackPanel>
-                    <TextBlock x:Name="BuildTitle" Text="Starting…" Style="{StaticResource PageTitle}"/>
-                    <TextBlock x:Name="BuildSub" Margin="0,4,0,0" FontSize="14" Foreground="{StaticResource SoftBrush}"/>
-                    <TextBlock x:Name="DoneWarnText" Visibility="Collapsed" Margin="0,4,0,0" FontSize="13" Foreground="#FFCC90"/>
+                <StackPanel Margin="0,0,158,0" MinHeight="60">
+                    <TextBlock x:Name="BuildTitle" TextWrapping="Wrap" Text="Starting…" Style="{StaticResource PageTitle}"/>
+                    <TextBlock x:Name="BuildSub" TextWrapping="Wrap" Margin="0,4,0,0" FontSize="14" Foreground="{StaticResource SoftBrush}"/>
+                    <TextBlock x:Name="DoneWarnText" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,4,0,0" FontSize="13" Foreground="#FFCC90"/>
                 </StackPanel>
                 <StackPanel Grid.Row="1" Margin="0,7,0,10">
-                    <local:BuildTrack x:Name="Bar" Height="58" AutomationProperties.Name="Build progress illustration"/>
+                    <local:BuildTrack x:Name="Bar" Height="125" Margin="0,-67,0,0" IsHitTestVisible="False" AutomationProperties.Name="Build progress illustration"/>
                     <DockPanel Margin="0,4,0,0">
                         <TextBlock x:Name="BarEta" DockPanel.Dock="Right" FontSize="13" Foreground="{StaticResource DimBrush}"/>
                         <TextBlock x:Name="BarPercent" FontSize="14" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>

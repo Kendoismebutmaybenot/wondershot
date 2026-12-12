@@ -6,7 +6,6 @@ using System.Windows.Threading;
 
 namespace WondershotBuilder;
 
-/// Estimates movement between backend reports while the separate percentage label shows the reported value.
 public sealed class BuildTrack : FrameworkElement
 {
     static readonly Brush Brick = Solid(0x3B, 0x5A, 0x83);
@@ -16,13 +15,17 @@ public sealed class BuildTrack : FrameworkElement
     static readonly BitmapSource Castle = LoadArt("castle.png");
     static readonly BitmapSource Flag = LoadArt("victory-flag.png");
 
-    static readonly BitmapSource[] Poses = LoadPoses();
+    const int Cell = 18, Runners = 4, Frames = 6;
+    const int Spacing = 40, CastleScale = 5, DoorCenter = 18 + 14 * CastleScale, DoorWidth = 6 * CastleScale;
+    const double EntryStart = .60, EntrySpeed = 96;
+    const double VictoryDuration = EntryStart + ((Runners - 1) * Spacing + DoorCenter + DoorWidth / 2 + Cell) / EntrySpeed;
+    static readonly BitmapSource[,] Poses = LoadPoses();
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly DispatcherTimer timer;
-    const double Lead = .06;
-    const double BeforeFinish = .99;
-    double reported, shown, reportAt, pace, tickAt, wonAt;
-    bool active, won, hasReport;
+    const double StrideSeconds = .30;
+    double reported, shown, start, startedAt, wonAt;
+    bool active, won;
+    const double MaxLead = .12, EaseSeconds = 40, BeforeFinish = .999;
     bool ReducedMotion => !SystemParameters.ClientAreaAnimation;
 
     public BuildTrack()
@@ -30,7 +33,7 @@ public sealed class BuildTrack : FrameworkElement
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
         timer = new DispatcherTimer(DispatcherPriority.Render, Dispatcher)
             { Interval = TimeSpan.FromMilliseconds(33) };
-        timer.Tick += (_, _) => Tick();
+        timer.Tick += (_, _) => RefreshTimer();
         IsVisibleChanged += (_, _) => RefreshTimer();
     }
 
@@ -41,15 +44,18 @@ public sealed class BuildTrack : FrameworkElement
         return brush;
     }
 
-    static BitmapSource[] LoadPoses()
+    static BitmapSource[,] LoadPoses()
     {
         var sheet = LoadArt("runner.png");
-        return Enumerable.Range(0, 6).Select(index =>
+        var poses = new BitmapSource[Runners, Frames];
+        for (int row = 0; row < Runners; row++)
+        for (int frame = 0; frame < Frames; frame++)
         {
-            var pose = new CroppedBitmap(sheet, new Int32Rect(index * 12, 0, 12, 12));
+            var pose = new CroppedBitmap(sheet, new Int32Rect(frame * Cell, row * Cell, Cell, Cell));
             pose.Freeze();
-            return (BitmapSource)pose;
-        }).ToArray();
+            poses[row, frame] = pose;
+        }
+        return poses;
     }
 
     static BitmapSource LoadArt(string name)
@@ -61,31 +67,30 @@ public sealed class BuildTrack : FrameworkElement
 
     public void Begin()
     {
-        shown = reported = 0;
-        pace = .004;
-        hasReport = false;
+        start = shown = reported = 0;
+        startedAt = clock.Elapsed.TotalSeconds;
         active = true;
         won = false;
         RefreshTimer();
     }
 
-    public void AwaitReport() => hasReport = false;
+    public void AwaitReport()
+    {
+        RefreshTimer();
+    }
 
     public void Report(double fraction)
     {
         if (!active || !double.IsFinite(fraction)) return;
-        var now = clock.Elapsed.TotalSeconds;
         var next = Math.Clamp(fraction, 0, 1);
-        if (hasReport && next > reported)
-        {
-            var measured = (next - reported) / Math.Max(1, now - reportAt);
-            pace = Math.Clamp(pace * .7 + measured * .3, .004, .018);
-        }
-        if (!hasReport || next != reported) reportAt = now;
-        hasReport = true;
+        if (next == reported) return;
+        // A backward report resets the estimate, even between build stages.
+        var now = clock.Elapsed.TotalSeconds;
+        if (next < reported) shown = Math.Min(next, BeforeFinish);
+        else Advance(now);
+        start = shown;
+        startedAt = now;
         reported = next;
-        var cap = Math.Min(BeforeFinish, reported + Lead);
-        shown = ReducedMotion ? Math.Min(BeforeFinish, reported) : Math.Min(shown, cap);
         RefreshTimer();
     }
 
@@ -104,39 +109,42 @@ public sealed class BuildTrack : FrameworkElement
         RefreshTimer();
     }
 
+    void Advance(double now)
+    {
+        if (!active) return;
+        var confirmed = Math.Min(reported, BeforeFinish);
+        if (ReducedMotion)
+        {
+            shown = confirmed;
+            return;
+        }
+
+        // Catch up to large jumps, then ease toward a limited lead during quiet periods.
+        // Start from the last displayed position if a new report trails the estimate.
+        var elapsed = Math.Max(0, now - startedAt);
+        var anchor = Math.Max(start, confirmed);
+        var limit = Math.Min(confirmed + MaxLead, BeforeFinish);
+        var catchUp = Math.Min(1, elapsed / StrideSeconds);
+        shown = start + (anchor - start) * catchUp + (limit - anchor) * (elapsed / (EaseSeconds + elapsed));
+    }
+
     void RefreshTimer()
     {
         var now = clock.Elapsed.TotalSeconds;
-        var animate = IsVisible && !ReducedMotion && (active || won && now - wonAt < .57);
-        var interval = TimeSpan.FromMilliseconds(active && shown >= reported ? 67 : 33);
-        if (timer.Interval != interval) timer.Interval = interval;
-        if (animate && !timer.IsEnabled) tickAt = now;
-        timer.IsEnabled = animate;
+        Advance(now);
+        timer.IsEnabled = IsVisible && !ReducedMotion && (active || won && now - wonAt < VictoryDuration);
         InvalidateVisual();
-    }
-
-    void Tick()
-    {
-        var now = clock.Elapsed.TotalSeconds;
-        if (active && hasReport)
-        {
-            var drift = Lead * (1 - Math.Exp(-(now - reportAt) * pace / Lead));
-            var target = Math.Min(BeforeFinish, reported + drift);
-            var delta = Math.Max(0, target - shown);
-            shown += Math.Min(delta, Math.Max(.09, delta * 5) * (now - tickAt));
-        }
-        tickAt = now;
-        RefreshTimer();
     }
 
     protected override void OnRender(DrawingContext drawing)
     {
         base.OnRender(drawing);
-        if (ActualWidth < 100 || ActualHeight < 48) return;
+        if (ActualWidth < 180 || ActualHeight < 125) return;
         var now = clock.Elapsed.TotalSeconds;
         var motion = !ReducedMotion;
-        const double left = 14, top = 44;
-        var finish = Math.Floor(ActualWidth) - 64;
+        const double left = 14;
+        var top = ActualHeight - 14;
+        var finish = Math.Floor(ActualWidth) - DoorCenter - 14 * CastleScale;
         var track = finish - left;
         var end = left + track * shown;
         var blocks = Math.Max(1, (int)(track / 15));
@@ -155,14 +163,41 @@ public sealed class BuildTrack : FrameworkElement
         if (won && (!motion || victory >= .30))
         {
             var rise = motion ? Math.Clamp((victory - .30) / .24, 0, 1) : 1;
-            drawing.PushClip(new RectangleGeometry(new Rect(finish + 32, 0, 32, 23)));
-            drawing.DrawImage(Flag, new Rect(finish + 34, 1 + Math.Round(18 * (1 - rise)), 28, 24));
+            var roof = top + 8 - 21 * CastleScale;
+            var flagX = finish + DoorCenter + CastleScale / 2 - Flag.PixelWidth / 2;
+            drawing.PushClip(new RectangleGeometry(new Rect(flagX, 0, Flag.PixelWidth, roof)));
+            drawing.DrawImage(Flag, new Rect(flagX, roof - Math.Round(Flag.PixelHeight * rise),
+                                             Flag.PixelWidth, Flag.PixelHeight));
             drawing.Pop();
         }
-        drawing.DrawImage(Castle, new Rect(finish + 8, top - 34, 56, 46));
+        var castle = new Rect(finish + 18, top + 8 - Castle.PixelHeight * CastleScale,
+                              Castle.PixelWidth * CastleScale, Castle.PixelHeight * CastleScale);
+        drawing.DrawImage(Castle, castle);
         var hopping = won && motion && victory < .34;
-        var pose = hopping ? 5 : motion && active ? 1 + (int)(now * 13 % 4) : 0;
-        var offset = hopping ? Math.Sin(victory / .34 * Math.PI) * 13 : 0;
-        drawing.DrawImage(Poses[pose], new Rect(Math.Floor(end) - 12, top - 24 - Math.Round(offset), 24, 24));
+        var offset = hopping ? Math.Sin(victory / .34 * Math.PI) * 7 : 0;
+        if (won && (!motion || victory >= VictoryDuration)) return;
+        var entering = won && victory >= EntryStart;
+        var travel = entering ? Math.Floor((victory - EntryStart) * EntrySpeed) : 0;
+        // The right jamb hides each runner as they cross the threshold.
+        if (entering)
+            drawing.PushClip(new RectangleGeometry(new Rect(0, 0, finish + DoorCenter + DoorWidth / 2, ActualHeight)));
+        for (int row = 0; row < Runners; row++)
+        {
+            var center = Math.Floor(end) - row * Spacing + travel;
+            if (center < left) break;
+            var pose = hopping ? 5 : motion && (active || entering) ? 1 + ((int)(now * 13) + row) % 4 : 0;
+            // Descend to the sill without rescaling the pixel grid.
+            var approach = Math.Clamp((center - finish) / DoorCenter, 0, 1);
+            var feet = top - Math.Round(offset) + Math.Round(8 * approach);
+            drawing.DrawImage(Poses[row, pose], new Rect(center - Cell, feet - 2 * Cell, 2 * Cell, 2 * Cell));
+        }
+        if (entering)
+        {
+            drawing.Pop();
+            // Draw the far half of the arch in front of the runners.
+            drawing.PushClip(new RectangleGeometry(new Rect(finish + DoorCenter, 0, DoorWidth / 2, ActualHeight)));
+            drawing.DrawImage(Castle, castle);
+            drawing.Pop();
+        }
     }
 }

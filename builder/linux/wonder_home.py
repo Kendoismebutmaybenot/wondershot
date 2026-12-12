@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QWidget
+from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QWidget, QSizePolicy
 
 ART = Path(__file__).resolve().parent.parent / "art"
 CYAN = QColor("#69e5ff")
@@ -124,50 +124,58 @@ def reduced_motion():
 
 
 class BuildTrack(QWidget):
-    LEAD = .06
-    BEFORE_FINISH = .99
+    CELL = 18
+    RUNNERS = 4
+    CASTLE_SCALE = 5
+    SPACING, DOOR_CENTER, DOOR_WIDTH = 40, 18 + 14 * CASTLE_SCALE, 6 * CASTLE_SCALE
+    ENTRY_START, ENTRY_SPEED = .60, 96
+    VICTORY_DURATION = ENTRY_START + ((RUNNERS - 1) * SPACING + DOOR_CENTER + DOOR_WIDTH // 2 + CELL) / ENTRY_SPEED
+    STRIDE_SECONDS = .30
+    MAX_LEAD = .12
+    EASE_SECONDS = 40
+    BEFORE_FINISH = .999
     COLORS = tuple(QColor(value) for value in ("#3b5a83", "#4e6c95", "#43a6e6", "#83d3f9"))
 
     def __init__(self):
         super().__init__()
         self.setAccessibleName("Build progress illustration")
-        self.setFixedHeight(58)
+        self.setMinimumHeight(125)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.atlas = QPixmap(str(ART / "runner.png"))
         self.castle = QPixmap(str(ART / "castle.png"))
         self.flag = QPixmap(str(ART / "victory-flag.png"))
         self.reduced = reduced_motion()
         self.clock = time.monotonic
         self.timer = QTimer(self, interval=33)
-        self.timer.timeout.connect(self.tick)
+        self.timer.timeout.connect(self.refresh)
         self.shown = self.reported = 0.0
-        self.active = self.won = self.has_report = False
-        self.rate = self.report_at = 0.0
-        self.won_at = self.ticked = 0.0
+        self.active = self.won = False
+        self.start = self.started_at = self.won_at = 0.0
 
     def begin(self):
-        self.shown = self.reported = 0.0
-        self.rate = .004
-        self.has_report = False
+        self.start = self.shown = self.reported = 0.0
+        self.started_at = self.clock()
         self.active, self.won = True, False
         self.refresh()
 
     def await_report(self):
-        self.has_report = False
+        self.refresh()
 
     def report(self, value):
         if not self.active or not math.isfinite(value):
             return
-        now = self.clock()
         value = min(1.0, max(0.0, value))
-        if self.has_report and value > self.reported:
-            measured = (value - self.reported) / max(1, now - self.report_at)
-            self.rate = min(.018, max(.004, self.rate * .7 + measured * .3))
-        if not self.has_report or value != self.reported:
-            self.report_at = now
-        self.has_report = True
+        if value == self.reported:
+            return
+        # A backward report resets the estimate, even between build stages.
+        now = self.clock()
+        if value < self.reported:
+            self.shown = min(value, self.BEFORE_FINISH)
+        else:
+            self.advance(now)
+        self.start = self.shown
+        self.started_at = now
         self.reported = value
-        cap = min(self.BEFORE_FINISH, self.reported + self.LEAD)
-        self.shown = min(self.BEFORE_FINISH, self.reported) if self.reduced else min(self.shown, cap)
         self.refresh()
 
     def complete(self):
@@ -181,28 +189,32 @@ class BuildTrack(QWidget):
         self.active = self.won = False
         self.refresh()
 
+    def advance(self, now):
+        if not self.active:
+            return
+        confirmed = min(self.reported, self.BEFORE_FINISH)
+        if self.reduced:
+            self.shown = confirmed
+            return
+
+        # Catch up to large jumps, then ease toward a limited lead during quiet periods.
+        # Start from the last displayed position if a new report trails the estimate.
+        elapsed = max(0.0, now - self.started_at)
+        anchor = max(self.start, confirmed)
+        limit = min(confirmed + self.MAX_LEAD, self.BEFORE_FINISH)
+        catch_up = min(1.0, elapsed / self.STRIDE_SECONDS)
+        self.shown = (self.start + (anchor - self.start) * catch_up
+                      + (limit - anchor) * (elapsed / (self.EASE_SECONDS + elapsed)))
+
     def refresh(self):
         now = self.clock()
-        animate = self.isVisible() and not self.reduced and (self.active or self.won and now - self.won_at < .57)
-        interval = 67 if self.active and self.shown >= self.reported else 33
-        if self.timer.interval() != interval:
-            self.timer.setInterval(interval)
+        self.advance(now)
+        animate = self.isVisible() and not self.reduced and (self.active or self.won and now - self.won_at < self.VICTORY_DURATION)
         if animate and not self.timer.isActive():
-            self.ticked = now
             self.timer.start()
         elif not animate:
             self.timer.stop()
         self.update()
-
-    def tick(self):
-        now = self.clock()
-        if self.active and self.has_report:
-            drift = self.LEAD * (1 - math.exp(-(now - self.report_at) * self.rate / self.LEAD))
-            target = min(self.BEFORE_FINISH, self.reported + drift)
-            delta = max(0, target - self.shown)
-            self.shown += min(delta, max(.09, delta * 5) * (now - self.ticked))
-        self.ticked = now
-        self.refresh()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -213,11 +225,12 @@ class BuildTrack(QWidget):
         super().hideEvent(event)
 
     def paintEvent(self, event):
-        if self.width() < 100:
+        if self.width() < 180:
             return
         painter = QPainter(self)
         brick, edge, filled, filled_edge = self.COLORS
-        left, top, finish = 14, 44, self.width() - 64
+        left, top = 14, self.height() - 14
+        finish = self.width() - self.DOOR_CENTER - 14 * self.CASTLE_SCALE
         track = finish - left
         end = left + track * self.shown
         blocks = max(1, track // 15)
@@ -234,17 +247,38 @@ class BuildTrack(QWidget):
         elapsed = now - self.won_at
         if self.won and (self.reduced or elapsed >= .30):
             rise = 1 if self.reduced else min(1, (elapsed - .30) / .24)
+            roof = top + 8 - 21 * self.CASTLE_SCALE
+            flag_x = finish + self.DOOR_CENTER + self.CASTLE_SCALE // 2 - self.flag.width() // 2
             painter.save()
-            painter.setClipRect(QRectF(finish + 32, 0, 32, 23))
-            painter.drawPixmap(QRectF(finish + 34, 1 + round(18 * (1 - rise)), 28, 24),
-                               self.flag, QRectF(self.flag.rect()))
+            painter.setClipRect(QRectF(flag_x, 0, self.flag.width(), roof))
+            painter.drawPixmap(flag_x, roof - round(self.flag.height() * rise), self.flag)
             painter.restore()
-        painter.drawPixmap(QRectF(finish + 8, top - 34, 56, 46), self.castle, QRectF(self.castle.rect()))
-        pose, hop = 0, 0
-        if not self.reduced:
-            if self.won and elapsed < .34:
-                pose, hop = 5, math.sin(elapsed / .34 * math.pi) * 13
-            elif self.active:
-                pose = 1 + int(now * 13) % 4
-        painter.drawPixmap(QRectF(math.floor(end) - 12, top - 24 - round(hop), 24, 24),
-                           self.atlas, QRectF(pose * 12, 0, 12, 12))
+        castle = QRectF(finish + 18, top + 8 - self.castle.height() * self.CASTLE_SCALE,
+                        self.castle.width() * self.CASTLE_SCALE, self.castle.height() * self.CASTLE_SCALE)
+        painter.drawPixmap(castle, self.castle, QRectF(self.castle.rect()))
+        hopping = self.won and not self.reduced and elapsed < .34
+        hop = round(math.sin(elapsed / .34 * math.pi) * 7) if hopping else 0
+        if self.won and (self.reduced or elapsed >= self.VICTORY_DURATION):
+            return
+        entering = self.won and elapsed >= self.ENTRY_START
+        travel = math.floor((elapsed - self.ENTRY_START) * self.ENTRY_SPEED) if entering else 0
+        # The right jamb hides each runner as they cross the threshold.
+        if entering:
+            painter.setClipRect(QRectF(0, 0, finish + self.DOOR_CENTER + self.DOOR_WIDTH / 2, self.height()))
+        cell = self.CELL
+        for row in range(self.RUNNERS):
+            center = math.floor(end) - row * self.SPACING + travel
+            if center < left:
+                break
+            pose = 5 if hopping else 0
+            if (self.active or entering) and not self.reduced:
+                pose = 1 + (int(now * 13) + row) % 4
+            # Descend to the sill without rescaling the pixel grid.
+            approach = min(1, max(0, (center - finish) / self.DOOR_CENTER))
+            feet = top - hop + round(8 * approach)
+            painter.drawPixmap(QRectF(center - cell, feet - 2 * cell, 2 * cell, 2 * cell),
+                               self.atlas, QRectF(pose * cell, row * cell, cell, cell))
+        if entering:
+            # Draw the far half of the arch in front of the runners.
+            painter.setClipRect(QRectF(finish + self.DOOR_CENTER, 0, self.DOOR_WIDTH / 2, self.height()))
+            painter.drawPixmap(castle, self.castle, QRectF(self.castle.rect()))
