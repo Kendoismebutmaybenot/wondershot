@@ -30,7 +30,12 @@ Built on [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot), with contr
 
 ### Optional NVIDIA DLSS
 
-In the updated Builder, open **Build Tools** and review the [NVIDIA RTX SDKs licence](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt). Check **NVIDIA DLSS and DLAA (RTX)** to accept it, then build or rebuild Wondershot. The first enabled build downloads the required files from NVIDIA on GitHub and caches them for offline reuse. The standard build works offline without the SDK. Frame Generation is disabled. Do not share the built game folder.
+Review the [NVIDIA RTX SDKs licence](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt) before checking the box to accept it.
+
+- **RecompLauncher** — Update RecompLauncher and Wondershot, then open **Easy Setup**. On Windows and Linux with a detected RTX GPU, check **NVIDIA DLSS Super Resolution and DLAA** before selecting **Set Up**. If you already built the game without DLSS, rerun setup with the box checked.
+- **Standalone Builder** — Open **Build Tools**, check **NVIDIA DLSS and DLAA (RTX)** and build or rebuild Wondershot.
+
+The first enabled build downloads the required files from NVIDIA on GitHub and caches them for offline reuse. The standard build works offline without the SDK. Frame Generation is disabled. Do not share the built game folder.
 
 Linux DLSS gameplay has not been verified.
 

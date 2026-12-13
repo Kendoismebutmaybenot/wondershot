@@ -1611,7 +1611,7 @@ def relink(out, game=None, check_only=False):
     say("@@relink ok the game now reads its files from %s" % game)
 
 
-def prepare(game, out, work, tools, jobs):
+def prepare(game, out, work, tools, jobs, dlss=False):
     """Keep a dump in the build cache so launcher updates can rebuild without the original."""
     from pathlib import Path
 
@@ -1621,8 +1621,15 @@ def prepare(game, out, work, tools, jobs):
     old = read_version(source_file)
     saved = Path(work, old) if re.fullmatch(r"(?:dump-[0-9a-f]{24}|dump|launcher-source)", old) else None
     if not game and marker.is_file() and playable(out) and read_version(marker) == version:
-        say("progress 1 Already built")
-        return
+        # The launcher supplies the selected options even when rebuilding from its cached dump.
+        # A same-version build can still need a different renderer.
+        try:
+            stamp = Path(out, "wondershot_version.txt").read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            stamp = []
+        if ("dlss=1" in stamp) == dlss:
+            say("progress 1 Already built")
+            return
     marker.unlink(missing_ok=True)
     if game:
         src = os.path.normcase(os.path.realpath(game))
@@ -1650,7 +1657,7 @@ def prepare(game, out, work, tools, jobs):
             saved = Path(nup_dump(game, work))
     elif saved is None or not saved.is_dir():
         fail("The cached game files are missing. Pick your original dump again.")
-    build(str(saved), out, work, tools, jobs, files="copy")
+    build(str(saved), out, work, tools, jobs, files="copy", dlss=dlss)
     for path, value in ((source_file, saved.name), (marker, version)):
         pending = path.with_suffix(".part")
         pending.write_text(value + "\n", encoding="utf-8")
@@ -1725,7 +1732,7 @@ def main():
         if not a.out:
             fail("--prepare requires --out.")
         prepare(a.game, os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools),
-                a.jobs or min(4, os.cpu_count() or 1))
+                a.jobs or min(4, os.cpu_count() or 1), dlss=a.accept_nvidia_license)
         return 0
     if os.environ.get("RECOMPLAUNCHER") == "1" and (a.check_update or a.update_builder or a.update_to):
         fail("RecompLauncher manages updates for this installation.")

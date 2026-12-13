@@ -7,7 +7,7 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your copy of Super Mario Bros. Wonder â€“ Nintendo Switch 2 Edition, as a .nup or an extracted folder containing exefs and romfs (build ec47e6f8).",
+      "label": "Your copy of Super Mario Bros. Wonder: Nintendo Switch 2 Edition, as a .nup or an extracted folder containing exefs and romfs (build ec47e6f8).",
       "formats": [
         {
           "type": "file",
@@ -63,6 +63,21 @@
       "{data}/Wondershot/launcher-build-complete"
     ],
     "label": "Building Wondershot from your game files",
+    "options": [
+      {
+        "id": "dlss",
+        "label": "NVIDIA DLSS Super Resolution and DLAA",
+        "note": "Downloads the required NVIDIA SDK files on the first enabled build. Leave unchecked to build offline.",
+        "gpu": "nvidia",
+        "os": ["windows", "linux"],
+        "default": false,
+        "args": ["--accept-nvidia-license"],
+        "license": {
+          "name": "NVIDIA RTX SDKs license",
+          "url": "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt"
+        }
+      }
+    ],
     "keeps_copy": true
   },
   "config": [
