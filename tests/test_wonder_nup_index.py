@@ -258,6 +258,90 @@ class DirectBuildTests(Folder):
             wonder.DirectSource(str(path), str(self.tmp / "game"))
 
 
+class ExtractBuildTests(Folder):
+    """--game-files link or copy from a .nup: the program and the add-on are extracted into the workspace"""
+
+    def test_switch_1_layout_extracts_the_add_on_for_layering(self):
+        # (a .nup that keeps the titles apart: the Switch 2 Edition's own files are only in the add-on)
+        path = self.tmp / "g.nup"
+        base = {"Pack/Shared.pack.zs": (b"switch 1", False), "Stage/Only1.byml.zs": (b"base only", False)}
+        addon = {HEAP: (b"heap", False), "System/AocUpgradeVersion.txt": (b"3", False), "Pack/Shared.pack.zs": (b"switch 2", False)}
+        write_nup(path, [(0x040015100B514001, 5 << 16, {"main": module()}, base), (0x010015100B515001, 2 << 16, None, addon)])
+        dump = Path(wonder.nup_dump(str(path), str(self.tmp / "work")))
+        exefs, romfs, dlc = wonder.dump_folders(str(dump))
+        self.assertTrue(exefs and romfs and dlc)
+        self.assertFalse((dump / "dlc" / "exefs").exists())
+        self.assertEqual((dump / "dlc" / "romfs" / "Pack" / "Shared.pack.zs").read_bytes(), b"switch 2")
+        self.assertTrue(wonder.needs_layering(romfs, dlc))
+        self.assertIsNone(wonder.romfs_boot_error(romfs, dlc))
+        wonder.layer_romfs(str(self.tmp / "game" / "romfs"), romfs, dlc, link=False)
+        self.assertEqual((self.tmp / "game" / "romfs" / "Pack" / "Shared.pack.zs").read_bytes(), b"switch 2")
+        self.assertEqual((self.tmp / "game" / "romfs" / "Stage" / "Only1.byml.zs").read_bytes(), b"base only")
+
+    def test_a_merged_romfs_keeps_the_add_on_beside_it(self):
+        path = self.tmp / "g.nup"
+        write_nup(path, [(0x040015100B514001, 0, {"main": module()}, {HEAP: (b"heap", False), "Pack/Shared.pack.zs": (b"the game's", False)}),
+                         (0x010015100B515001, 0, None, {"Pack/Shared.pack.zs": (b"the add-on's", False)})])
+        dump = Path(wonder.nup_dump(str(path), str(self.tmp / "work")))
+        exefs, romfs, dlc = wonder.dump_folders(str(dump))
+        self.assertTrue((Path(romfs) / HEAP).is_file())
+        self.assertEqual((Path(dlc) / "Pack" / "Shared.pack.zs").read_bytes(), b"the add-on's")
+        self.assertFalse(wonder.needs_layering(romfs, dlc))
+
+    def test_existing_program_only_cache_is_kept_and_not_reused_for_an_add_on(self):
+        path = self.tmp / "g.nup"
+        addon_file = "Stage/AddonOnly.byml.zs"
+        write_nup(path, [(0x040015100B514001, 0, {"main": module()}, {HEAP: (b"base heap", False)}),
+                         (0x010015100B515001, 0, None, {addon_file: (b"add-on", False)})])
+        for layout in ("keyed", "legacy"):
+            with self.subTest(layout=layout):
+                # Seed a successful program-only extraction using the old Builder command.
+                work = self.tmp / layout
+                work.mkdir()
+                info = path.stat()
+                key = repr((os.path.normcase(os.path.realpath(path)), info.st_size, info.st_mtime_ns))
+                name = "dump-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+                old = work / (name if layout == "keyed" else "dump")
+                subprocess.run(wonder.PY + [str(ROOT / "nx2" / "nup.py"), str(path),
+                                           "--extract", str(old), "--title", "wonder"],
+                               check=True, capture_output=True)
+                _, romfs, dlc = wonder.dump_folders(str(old))
+                self.assertFalse(dlc)
+                self.assertIsNone(wonder.romfs_boot_error(romfs, dlc))
+
+                new = Path(wonder.nup_dump(str(path), str(work)))
+                self.assertNotEqual(old, new)
+                self.assertEqual((old / "romfs" / HEAP).read_bytes(), b"base heap")
+                self.assertFalse((old / "dlc").exists())
+                _, _, new_dlc = wonder.dump_folders(str(new))
+                self.assertEqual((Path(new_dlc) / addon_file).read_bytes(), b"add-on")
+                with patch.object(wonder, "extract_nup", side_effect=AssertionError("already cached")):
+                    self.assertEqual(Path(wonder.nup_dump(str(path), str(work))), new)
+
+    def test_without_an_add_on_only_the_program_is_extracted(self):
+        path = self.tmp / "g.nup"
+        write_nup(path, [(0x040015100B514001, 0, {"main": module()}, {HEAP: (b"heap", False)})])
+        self.assertIsNone(wonder.nup_addon_title(str(path)))
+        dump = Path(wonder.nup_dump(str(path), str(self.tmp / "work")))
+        self.assertFalse((dump / "dlc").exists())
+
+    def test_the_newest_add_on_is_picked_when_the_package_has_two(self):
+        path = self.tmp / "g.nup"
+        old = {"System/AocUpgradeVersion.txt": (b"2", False)}
+        new = {HEAP: (b"heap", False), "System/AocUpgradeVersion.txt": (b"3", False)}
+        write_nup(path, [(0x040015100B514001, 0, {"main": module()}, {"a": (b"1", False)}),
+                         (0x010015100B515001, 1 << 16, None, old), (0x010015100B515001, 2 << 16, None, new)])
+        dump = Path(wonder.nup_dump(str(path), str(self.tmp / "work")))
+        self.assertEqual((dump / "dlc" / "romfs" / "System" / "AocUpgradeVersion.txt").read_bytes(), b"3")
+
+    def test_without_the_heap_definition_anywhere_the_build_stops(self):
+        path = self.tmp / "g.nup"
+        write_nup(path, [(0x040015100B514001, 0, {"main": module()}, {"a": (b"1", False)}),
+                         (0x010015100B515001, 0, None, {"b": (b"2", False)})])
+        with self.assertRaises(SystemExit):
+            wonder.nup_dump(str(path), str(self.tmp / "work"))
+
+
 class RuntimeReaderTests(Folder):
     """host/romfs.c, as the game uses it"""
     @classmethod

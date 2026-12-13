@@ -87,7 +87,8 @@ class NupCacheTests(unittest.TestCase):
                 write(dest, "romfs/" + HEAP, b"heap")
 
             interrupted = True
-            with patch.object(wonder, "extract_nup", side_effect=extract) as extractor:
+            with (patch.object(wonder, "nup_addon_title", return_value=None),
+                  patch.object(wonder, "extract_nup", side_effect=extract) as extractor):
                 with self.assertRaises(SystemExit):
                     wonder.nup_dump(str(nup), str(work))
                 self.assertEqual(list(work.iterdir()), [work / "dump"])

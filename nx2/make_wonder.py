@@ -713,8 +713,26 @@ def tool_env(tools, work, exefs, romfs):
     return env
 
 
+def nup_addon_title(game):
+    """The --title that picks the add-on 010015100B515001 the builder uses (the newest), or None when the .nup has none"""
+    n = nup_tools()
+    package = n.Nup(game)
+    try:
+        found = n.wonder_titles(package)
+        addon = found[1] if found else None
+        if addon is None:
+            return None
+        same_id = [t for t in package.titles if t["id"] == addon["id"]]
+        return "%016x" % addon["id"] if len(same_id) == 1 else str(addon["index"])
+    finally:
+        package.f.close()
+
+
 def extract_nup(game, dump):
-    """The newest title of a .nup into dump (exefs, romfs), as nx2/nup.py --extract does it"""
+    """The Switch 2 Edition's program of a .nup into dump (exefs, romfs), as nx2/nup.py --extract does it, and the add-on's
+    romfs into dump/dlc when the package has the add-on: a .nup that keeps the titles apart has the Switch 2 Edition's own
+    files (its heap definition, the Nin_Ounce_NVN2 assets) only in the add-on, which the build then puts over the romfs
+    (needs_layering), as for a dump unpacked title by title. A direct-read build takes the add-on the same way."""
     phase = "keep" if prepare_title is not None else "dump"
     stage(phase, "Reading your game's files")
 
@@ -723,7 +741,12 @@ def extract_nup(game, dump):
         if m:
             progress(phase, float(m.group(1)) / 100)
 
-    run(PY + [os.path.join(HERE, "nup.py"), game, "--extract", dump, "--title", "wonder"], on_line=on_line)
+    nup_py = os.path.join(HERE, "nup.py")
+    run(PY + [nup_py, game, "--extract", dump, "--title", "wonder"], on_line=on_line)
+    addon = nup_addon_title(game)
+    if addon is not None:
+        say("Reading the add-on's files (Meetup in Bellabel Park, with the Switch 2 Edition's own files)")
+        run(PY + [nup_py, game, "--extract", os.path.join(dump, "dlc"), "--title", addon, "--only", "romfs"], on_line=on_line)
 
 
 GAME_PATH = [""]   # (the --game the build was started with: written into the folder's wondershot_version.txt)
@@ -732,17 +755,22 @@ GAME_PATH = [""]   # (the --game the build was started with: written into the fo
 def nup_dump(game, work):
     """Publish a new extraction only after it succeeds. Keep legacy dumps for games linked to them."""
     info = os.stat(game)
+    addon = nup_addon_title(game)
     key = repr((os.path.normcase(os.path.realpath(game)), info.st_size, info.st_mtime_ns))
+    if addon is not None:
+        # Older link/copy builds extracted only the program. Use a separate cache
+        # for complete packages without moving dumps that installed games may link to.
+        key += ":program-and-addon-v1"
     dump = os.path.join(work, "dump-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24])
     if os.path.isdir(dump):
         say("Using completed NUP extraction:", dump)
         return dump
     legacy = os.path.join(work, "dump")
     exefs, romfs, dlc = dump_folders(legacy)
-    if exefs and romfs and os.path.isfile(os.path.join(exefs, "main")) and not romfs_boot_error(romfs, dlc):
+    if addon is None and exefs and romfs and os.path.isfile(os.path.join(exefs, "main")) and not romfs_boot_error(romfs, dlc):
         return legacy
     if os.path.isdir(legacy):
-        say("Incomplete NUP extraction kept at %s; extracting again." % legacy)
+        say("Legacy NUP extraction kept at %s; extracting again." % legacy)
     os.makedirs(work, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nup-", dir=work) as staging:
         extracted = os.path.join(staging, "dump")
