@@ -288,6 +288,36 @@ class ExtractBuildTests(Folder):
         self.assertEqual((Path(dlc) / "Pack" / "Shared.pack.zs").read_bytes(), b"the add-on's")
         self.assertFalse(wonder.needs_layering(romfs, dlc))
 
+    def test_existing_program_only_cache_is_kept_and_not_reused_for_an_add_on(self):
+        path = self.tmp / "g.nup"
+        addon_file = "Stage/AddonOnly.byml.zs"
+        write_nup(path, [(0x040015100B514001, 0, {"main": module()}, {HEAP: (b"base heap", False)}),
+                         (0x010015100B515001, 0, None, {addon_file: (b"add-on", False)})])
+        for layout in ("keyed", "legacy"):
+            with self.subTest(layout=layout):
+                # Seed a successful program-only extraction using the old Builder command.
+                work = self.tmp / layout
+                work.mkdir()
+                info = path.stat()
+                key = repr((os.path.normcase(os.path.realpath(path)), info.st_size, info.st_mtime_ns))
+                name = "dump-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+                old = work / (name if layout == "keyed" else "dump")
+                subprocess.run(wonder.PY + [str(ROOT / "nx2" / "nup.py"), str(path),
+                                           "--extract", str(old), "--title", "wonder"],
+                               check=True, capture_output=True)
+                _, romfs, dlc = wonder.dump_folders(str(old))
+                self.assertFalse(dlc)
+                self.assertIsNone(wonder.romfs_boot_error(romfs, dlc))
+
+                new = Path(wonder.nup_dump(str(path), str(work)))
+                self.assertNotEqual(old, new)
+                self.assertEqual((old / "romfs" / HEAP).read_bytes(), b"base heap")
+                self.assertFalse((old / "dlc").exists())
+                _, _, new_dlc = wonder.dump_folders(str(new))
+                self.assertEqual((Path(new_dlc) / addon_file).read_bytes(), b"add-on")
+                with patch.object(wonder, "extract_nup", side_effect=AssertionError("already cached")):
+                    self.assertEqual(Path(wonder.nup_dump(str(path), str(work))), new)
+
     def test_without_an_add_on_only_the_program_is_extracted(self):
         path = self.tmp / "g.nup"
         write_nup(path, [(0x040015100B514001, 0, {"main": module()}, {HEAP: (b"heap", False)})])

@@ -755,17 +755,22 @@ GAME_PATH = [""]   # (the --game the build was started with: written into the fo
 def nup_dump(game, work):
     """Publish a new extraction only after it succeeds. Keep legacy dumps for games linked to them."""
     info = os.stat(game)
+    addon = nup_addon_title(game)
     key = repr((os.path.normcase(os.path.realpath(game)), info.st_size, info.st_mtime_ns))
+    if addon is not None:
+        # Older link/copy builds extracted only the program. Use a separate cache
+        # for complete packages without moving dumps that installed games may link to.
+        key += ":program-and-addon-v1"
     dump = os.path.join(work, "dump-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24])
     if os.path.isdir(dump):
         say("Using completed NUP extraction:", dump)
         return dump
     legacy = os.path.join(work, "dump")
     exefs, romfs, dlc = dump_folders(legacy)
-    if exefs and romfs and os.path.isfile(os.path.join(exefs, "main")) and not romfs_boot_error(romfs, dlc):
+    if addon is None and exefs and romfs and os.path.isfile(os.path.join(exefs, "main")) and not romfs_boot_error(romfs, dlc):
         return legacy
     if os.path.isdir(legacy):
-        say("Incomplete NUP extraction kept at %s; extracting again." % legacy)
+        say("Legacy NUP extraction kept at %s; extracting again." % legacy)
     os.makedirs(work, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nup-", dir=work) as staging:
         extracted = os.path.join(staging, "dump")
