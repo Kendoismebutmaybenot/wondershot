@@ -926,17 +926,77 @@ uint32_t hos_frame_whole_times(uint64_t at, uint32_t amount_bits, uint32_t times
    60 fps the step (0.25 at 240) is cut to 0 and the counter never moves (Roy's Showdown, #37). StepRate tells which float it
    wrote and for which expression (begin: its address and context, end: its bits), per thread; the cast of that same float
    hands out its whole frames with the fractions kept per counter (the context and the address), in a table of its own so the
-   graphs and the game's other counters do not evict each other. -1: any other cast, or a step that is cut as the game cuts it. */
+   graphs and the game's other counters do not evict each other. For casts after arithmetic see exb_counter below.
+   Return -1 to use the game's conversion. */
 static FrameWhole exb_whole_state;
-static __thread struct { uint64_t out, ctx; uint32_t bits; int ready; } exb_step;
-void hos_exb_step_begin(uint64_t out, uint64_t ctx) {
+static __thread struct { uint64_t out, ctx, pc; uint32_t bits; int ready; } exb_step;
+void hos_exb_step_begin(uint64_t out, uint64_t ctx, uint64_t pc) {
+    exb_step.pc = pc;
     exb_step.out = out, exb_step.ctx = ctx, exb_step.ready = 0;
 }
 void hos_exb_step_end(uint32_t bits) {
     exb_step.bits = bits, exb_step.ready = 1;
 }
-int64_t hos_exb_step_int(uint64_t at, uint32_t bits) {
-    if (!exb_step.ready || at != exb_step.out || bits != exb_step.bits) return -1;
+/* EXB's CFN dispatcher (8004bef0) keeps the current eight-byte instruction in x23.
+   Match CastToInt(counter +/- StepRate()) only for the integer feedback expressions.
+   Unlike a direct cast, truncation freezes additions and charges a whole tick for
+   every fractional subtraction. Keep separate phases even for expressions sharing
+   a graph's GMem scratch (e.g. Baby Bob-omb's hug, attachment and bomb counters). */
+static int64_t exb_counter(uint64_t at, uint32_t bits, uint64_t pc) {
+    const uint64_t start = exb_step.pc;
+    const int scaled = pc == start + 24;
+    if (!start || (!scaled && pc != start + 16) || at + (scaled ? 8 : 4) != exb_step.out) return -1;
+    float step, result;
+    memcpy(&step, &exb_step.bits, 4);
+    memcpy(&result, &bits, 4);
+    if (!(step > 0 && step < 1 && result > -1 && result < 16777216)) return -1;
+    const uint8_t *op = GP(pc - 8);
+    const uint8_t *call = GP(start);
+    const unsigned dest = op[4] | op[5] << 8;
+    const unsigned src = op[6] | op[7] << 8;
+    /* ADD/SUB float GMem[dest], GMem[dest+4], followed by CastToInt in place. */
+    if ((op[0] != 5 && op[0] != 6) || op[1] != 5 || op[2] != 2 || op[3] != 2 ||
+        src != dest + 4 || (unsigned)(op[10] | op[11] << 8) != dest) return -1;
+    if (scaled) {
+        /* Flap Jet acceleration multiplies the step by a literal one first. */
+        if (op[0] != 6 || dest != 8 || memcmp(call + 8, "\x07\x05\x02\x02\x0c\0\x10\0", 8) ||
+            memcmp(call - 16, "\x02\x03\x02\0\x0c\0\x01\0", 8)) return -1;
+    } else if (memcmp(call - 16, "\x1b\x03", 2) && memcmp(call - 8, "\x02\x05\x02\x02", 4)) {
+        /* Blackboard getter or local float copy. Excludes Wiggler's absolute course timestamp. */
+        return -1;
+    }
+    const int down = op[0] == 6;
+    const float delta = down ? -step : step;
+    if (result < delta) return -1;   /* only nonnegative counters */
+    const uint32_t input = (uint32_t)(result - delta + 0.5f);
+    if ((float)input + delta != result || !carry_fractions()) return -1;
+    exb_step.ready = 0;
+    static FrameWhole counters;
+    static uint32_t expected[FRAME_WHOLE_SLOTS];
+    /* Context +0x18 holds the graph's blackboard, unlike the temporary context itself. */
+    uint64_t board;
+    memcpy(&board, GP(exb_step.ctx + 0x18), sizeof board);
+    const uint64_t key = (board ? board : at) * 0x9e3779b97f4a7c15ULL ^ pc;
+    AcquireSRWLockExclusive(&frame_whole_lock);
+    /* A fresh timer load (another ring, for example) discards the previous fraction. */
+    for (int i = 0; i < FRAME_WHOLE_SLOTS; i++) {
+        if (counters.at[i] != key) continue;
+        if (expected[i] != input) counters.rem[i] = 0;
+        break;
+    }
+    const uint32_t ticks = frame_whole(&counters, key, exb_step.bits, 1);
+    const uint32_t next = down ? input - ticks : input + ticks;
+    for (int i = 0; i < FRAME_WHOLE_SLOTS; i++) {
+        if (counters.at[i] != key) continue;
+        expected[i] = next;
+        break;
+    }
+    ReleaseSRWLockExclusive(&frame_whole_lock);
+    return next;
+}
+int64_t hos_exb_step_int(uint64_t at, uint32_t bits, uint64_t pc) {
+    if (!exb_step.ready) return -1;
+    if (at != exb_step.out || bits != exb_step.bits) return exb_counter(at, bits, pc);
     exb_step.ready = 0;
     float step;
     memcpy(&step, &bits, 4);

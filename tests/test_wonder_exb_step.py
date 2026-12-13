@@ -54,6 +54,8 @@ static SRWLOCK frame_whole_lock;
 static int carry_on;
 static int carry_fractions(void) { return carry_on; }
 static void whole_seen(uint32_t a, uint32_t t, uint32_t w, int c) { (void)a; (void)t; (void)w; (void)c; }
+static unsigned char memory[8192];
+#define GP(x) (memory + (x))
 HOST
 /* Element_Expression of BossRoyDVShip.root (expr 1): the updates until IsEnd, or -1 after 4 s. Two ships at once (a, b). */
 static int fade_updates(int fps, int fixed) {
@@ -64,16 +66,63 @@ static int fade_updates(int fps, int fixed) {
     uint64_t scratch = 0x1000, ctx[2] = {0x2000, 0x3000};
     for (int u = 1; u <= fps * 4; u++) {
         for (int s = 0; s < 2; s++) {
-            hos_exb_step_begin(scratch, ctx[s]);            /* StepRate( Float ) */
+            hos_exb_step_begin(scratch, ctx[s], 0);            /* StepRate( Float ) */
             hos_exb_step_end(bits);
-            int64_t w = fixed ? hos_exb_step_int(scratch, bits) : -1;   /* CastToInt( Int, Float ) */
+            int64_t w = fixed ? hos_exb_step_int(scratch, bits, 0) : -1;   /* CastToInt( Int, Float ) */
             counter[s] += w >= 0 ? (int)w : (int)step;
         }
         if (counter[0] >= 26 && counter[1] >= 26) return u;
     }
     return -1;
 }
+/* Build just the EXB instructions around the cast. Four counters share one scratch address. */
+static int tick(int pc, int n, int fps, int down, int scaled, int timestamp) {
+    unsigned char *call = GP(pc), *op = call + (scaled ? 16 : 8);
+    memcpy(call - 16, timestamp ? "\x02\x03\x02\x06" : "\x1b\x03\0\0", 4);
+    if (scaled) {
+        memcpy(call - 16, "\x02\x03\x02\0\x0c\0\x01\0", 8);
+        memcpy(call + 8, "\x07\x05\x02\x02\x0c\0\x10\0", 8);
+    }
+    op[0] = down ? 6 : 5;
+    op[1] = 5;
+    op[2] = op[3] = 2;
+    op[4] = op[10] = scaled ? 8 : 0;
+    op[6] = op[4] + 4;
+    float step = 60.f / fps, result = n + (down ? -step : step);
+    uint32_t bits;
+    memcpy(&bits, &step, 4);
+    hos_exb_step_begin(100 + (scaled ? 8 : 4), 32, pc);
+    hos_exb_step_end(bits);
+    memcpy(&bits, &result, 4);
+    int64_t fixed = hos_exb_step_int(100, bits, pc + (scaled ? 24 : 16));
+    if (timestamp || fps == 60 || !carry_on) assert(fixed == -1);
+    return fixed < 0 ? (int)result : (int)fixed;
+}
+static void test_counters(void) {
+    int rates[] = {60, 137, 240};
+    for (int i = 0; i < 3; i++) {
+        int fps = rates[i], a = 0, b = 0, boost = 10, lock = 30;
+        carry_on = fps != 60;
+        for (int j = 1; j <= fps; j++) {
+            a = tick(128, a, fps, 0, 0, 0);
+            b = tick(192, b, fps, 0, 0, 0);
+            if (boost) boost = tick(256, boost, fps, 1, 1, 0);
+            if (lock) lock = tick(320, lock, fps, 1, 0, 0);
+            assert(a == b && a == j * 60 / fps);
+            assert(boost == (a < 10 ? 10 - a : 0));
+            assert(lock == (a < 30 ? 30 - a : 0));
+            assert(tick(384, 100, fps, 1, 0, 1) == 99);
+        }
+    }
+    assert(tick(448, 5, 240, 1, 0, 0) == 5);
+    for (int i = 0; i < 3; ++i) assert(tick(448, 10, 240, 1, 0, 0) == 10);
+    assert(tick(448, 10, 240, 1, 0, 0) == 9);
+    carry_on = 0;
+    assert(tick(448, 9, 240, 1, 0, 0) == 8);
+}
+
 int main(void) {
+    test_counters();
     assert(fade_updates(60, 0) == 26);
     assert(fade_updates(240, 0) == -1);                  /* the bug: the fade never ends */
     int rates[] = {60, 75, 90, 120, 144, 165, 240};
@@ -84,8 +133,8 @@ int main(void) {
         assert(u > 0 && ms > 420 && ms < 450);           /* 26 frames of 60 Hz: 433 ms */
     }
     /* any other cast is the game's own */
-    hos_exb_step_begin(0x1000, 0x2000); float half = 0.5f; uint32_t hb; memcpy(&hb, &half, 4); hos_exb_step_end(hb);
-    assert(hos_exb_step_int(0x1004, hb) == -1);
+    hos_exb_step_begin(0x1000, 0x2000, 0); float half = 0.5f; uint32_t hb; memcpy(&hb, &half, 4); hos_exb_step_end(hb);
+    assert(hos_exb_step_int(0x1004, hb, 0) == -1);
     puts("PASS: fade stuck at 240 without the fix; 26 frames of 60 Hz at 60-240 FPS with it");
 }
 '''
@@ -103,7 +152,7 @@ class ExbStepTests(unittest.TestCase):
     def test_patch_applies_once(self):
         out, n = P.patch_exb_step_cast(LIFTED)
         self.assertEqual(n, 2)
-        self.assertIn('hos_exb_step_begin(c->x[0], c->x[1]);', out)
+        self.assertIn('hos_exb_step_begin(c->x[0], c->x[1], c->x[30] == 0x8004bef4ULL', out)
         self.assertIn('hos_exb_step_end((uint32_t)_v);', out)
         self.assertIn('hos_exb_step_int(c->x[0]', out)
         self.assertEqual(out.count('extern int64_t hos_exb_step_int'), 1)

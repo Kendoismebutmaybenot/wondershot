@@ -1101,21 +1101,24 @@ def patch_loop_pose(s):
 #   Its head hands both to hos_exb_step_begin, and the store of the step hands its bits to hos_exb_step_end.
 # - f_82445000 is the native CastToInt( Int, Float ), cut in place at x0. When it cuts the float StepRate just wrote (the same
 #   address, the same bits, on the same thread), hos_exb_step_int gives the whole frames with the fractions carried per
-#   counter (host/frame_whole.h, keyed by the context and the address) while the frames' own time is the step. Any other
-#   cast, and every cast at a cap of 60 (hos_exb_step_int gives -1), is cut as the game cuts it.
+#   counter (host/frame_whole.h, keyed by the context and the address) while the frames' own time is the step.
+# - The EXB interpreter's CFN call at 8004bef0 also supplies the instruction address in x23. Pass it for both natives
+#   so exb_counter can recognize the counters that cast after adding or subtracting StepRate (#61). Other casts and
+#   whole steps keep the original conversion.
 EXB_STEP_HEAD = "void f_82449730(Ctx *__restrict A64_NOESC c) {\n"
-EXB_STEP_BEGIN = "    hos_exb_step_begin(c->x[0], c->x[1]);   /* (nx2/oot_patches.py: StepRate's float and context) */\n"
+EXB_STEP_BEGIN = "    hos_exb_step_begin(c->x[0], c->x[1], c->x[30] == 0x8004bef4ULL ? c->x[23] : 0);   /* (nx2/oot_patches.py: StepRate's float and context) */\n"
 EXB_STEP_STORE = "    { { uint64_t _v=0; memcpy(&_v,&c->vreg[0][0],4); recomp_store32(c,(c->x[19]+0ULL),_v); } }\n"
 EXB_STEP_STORE_NEW = ("    { { uint64_t _v=0; memcpy(&_v,&c->vreg[0][0],4); recomp_store32(c,(c->x[19]+0ULL),_v); "
                       "hos_exb_step_end((uint32_t)_v); } }\n")
 EXB_CAST_HEAD = "void f_82445000(Ctx *__restrict A64_NOESC c) {\n"
 EXB_CAST_OLD = "    c->x[8]=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);\n"
-EXB_CAST_NEW = ("    { const int64_t _w = hos_exb_step_int(c->x[0], (uint32_t)(c->vreg[0][0]&UINT64_C(0xffffffff)));   "
+EXB_CAST_NEW = ("    { const int64_t _w = hos_exb_step_int(c->x[0], (uint32_t)(c->vreg[0][0]&UINT64_C(0xffffffff)), "
+                "c->x[30] == 0x8004bef4ULL ? c->x[23] : 0);   "
                 "/* (nx2/oot_patches.py: StepRate's whole frames) */\n"
                 "      c->x[8] = _w >= 0 ? (uint64_t)(uint32_t)_w : recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,"
                 "c->fpcr,&c->fpsr); }\n")
-EXB_STEP_DECL = ("extern void hos_exb_step_begin(uint64_t out, uint64_t ctx);\nextern void hos_exb_step_end(uint32_t bits);\n"
-                 "extern int64_t hos_exb_step_int(uint64_t at, uint32_t bits);\n")
+EXB_STEP_DECL = ("extern void hos_exb_step_begin(uint64_t out, uint64_t ctx, uint64_t pc);\nextern void hos_exb_step_end(uint32_t bits);\n"
+                 "extern int64_t hos_exb_step_int(uint64_t at, uint32_t bits, uint64_t pc);\n")
 
 
 def _fn_span(s, head):
