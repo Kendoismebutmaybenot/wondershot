@@ -11,6 +11,7 @@
 - **Experimental online multiplayer** for main campaign levels and Bellabel Park activities, with optional room codes and private relay by default.
 - **Local multiplayer** for up to four players.
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
+- **[NVIDIA DLSS Super Resolution and DLAA](#optional-nvidia-dlss)** on supported GeForce RTX GPUs. Upscale from a lower resolution or use DLAA at native resolution. Requires the optional NVIDIA SDK at build time.
 - **F1 / Insert or start and select** opens recomp settings in game.
 - **You can give each Yoshi a unique colour**, under Cheats in the Insert / F1 menu.
 - **Yoshi & Nabbit damage**, also available under cheats.
@@ -26,6 +27,16 @@
 If you chose to link your game files instead of copying them, leave them where they are. With a `.nup`, the standalone Builder preselects **Read from the .nup**: nothing is unpacked, so keep the `.nup` (inside the install folder if you want to move both together: the game finds it from its own folder wherever you move it). If the `.nup` moved and the game cannot find it, choose it in the Builder: when it is the one the game was built from, the big button reads **Relink .nup** and nothing is built again. See the [Linux setup guide](builder/linux/Wondershot.md) for AppImage requirements. For bug reports, include your Wondershot version and `logs/wondershot.log`.
 
 Built on [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot), with contributions and techniques from [SuperWonders](https://github.com/vfjoo888/SuperWonders) and [RenoDX](https://github.com/clshortfuse/renodx). DualSense haptics use [RenHDrum](https://github.com/trzz1214/RenHDrum). AI assisted development. [GPL-3.0](LICENSE). Not affiliated with Nintendo.
+
+### Optional NVIDIA DLSS
+
+In the updated Builder, open **Build Tools** and review the [NVIDIA RTX SDKs licence](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt). Check **NVIDIA DLSS and DLAA (RTX)** to accept it, then build or rebuild Wondershot. The first enabled build downloads the required files from NVIDIA on GitHub and caches them for offline reuse. The standard build works offline without the SDK. Frame Generation is disabled. Do not share the built game folder.
+
+Linux DLSS gameplay has not been verified.
+
+Open **F1 / Insert → Graphics → Upscaling** on supported hardware. **Off** keeps the original renderer. **NVIDIA DLSS** lists the supported modes under **DLSS Quality**, including **DLAA** at native output size. **DLSS Model** applies to all of them. Both modes lock SMAA off. Turning upscaling off restores your saved SMAA choice.
+
+DLSS starts with Preset M. When NVIDIA reports an override, the model row shows the applied preset with the requested one in parentheses. A question mark means NGX did not confirm the hint. Motion vectors run automatically with DLSS and DLAA. **Debug → Show motion vectors** replaces the scene with a diagnostic view for the current session. Neutral grey represents little motion. Switch it off to resume normal rendering. The `Wonder DLSS` and `Wonder DLAA` lines in `logs/wondershot.log` record resolution, model, evaluation and fallback.
 
 ## Online play
 

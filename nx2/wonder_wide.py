@@ -32,6 +32,11 @@ def install(lifter, image, build_id):
         return
     for pc, _, code in SITES:
         lifter.after[pc] = "{ " + code + " }"
+    # Dynamic scene size only. Keep the output surface and UI canvas at display resolution.
+    if image.word(0x801A67BC) == 0xBD402940 and image.word(0x801A6830) == 0x1E240842:
+        for pc, stage in ((0x801A67BC, 0), (0x801A6830, 1)):
+            lifter.after[pc] = ("{ extern void hos_wonder_scene_size(Ctx *, int); "
+                                f"hos_wonder_scene_size(c, {stage}); }}")
     # Private tier spike, instruction sites scoped to the checked main build ID.
     for pc in (0x801DB790, 0x801DB860, 0x801DB894, 0x801DB950,
                0x803877F0, 0x8033AE20, 0x8033AF54, 0x8033B064,

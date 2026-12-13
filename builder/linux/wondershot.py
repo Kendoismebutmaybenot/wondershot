@@ -219,6 +219,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="Check the dump without building")
     ap.add_argument("--update", action="store_true", help="Install a newer Builder release first, if there is one")
     ap.add_argument("--no-update", action="store_true", help="Skip the update check and automatic rebuild this time")
+    ap.add_argument("--accept-nvidia-license", action="store_true", help="Accept the NVIDIA RTX SDK licence and enable DLSS")
     ap.add_argument("--game-files", choices=["copy", "link", "direct"], default="link",
                     help="link (default): read the dump where it is; copy: copy romfs and dlc into the game folder; "
                          "direct (.nup only): unpack nothing, the game reads its files from the .nup")
@@ -275,6 +276,8 @@ def main():
                 ap.error("Choose an empty folder or an existing Wondershot build")
     cmd = [sys.executable, "-I", "-B", "-u", str(ROOT / "nx2/make_wonder.py"), "--game", str(game),
            "--out", str(folder), "--jobs", str(a.jobs), "--game-files", a.game_files]
+    if a.accept_nvidia_license:
+        cmd.append("--accept-nvidia-license")
     if a.work:
         cmd.extend(["--work", str(a.work.resolve())])
     if a.check:

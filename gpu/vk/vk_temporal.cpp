@@ -91,6 +91,7 @@
 #include "shaders/dlss_out_comp_spv.h"
 #include "shaders/dlss_out_rgba_comp_spv.h"
 #include "shaders/dlss_prep_comp_spv.h"
+#include "shaders/wonder_flow_comp_spv.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -426,7 +427,8 @@ bool make_pipeline(const uint32_t* code, size_t size, const VkDescriptorType* ty
         set = VK_NULL_HANDLE, layout = VK_NULL_HANDLE, pipe = VK_NULL_HANDLE;
         return false;
     };
-    VkDescriptorSetLayoutBinding b[8]{};
+    VkDescriptorSetLayoutBinding b[9]{};
+    if (n > 9) return false;
     for (uint32_t i = 0; i < n; i++) b[i] = {i, types[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
@@ -1058,6 +1060,265 @@ void temporal_reset_failure() {
     dlss_retry();   // (and a DLSS feature that was not made, which is held off there, not by `failed`)
 }
 
+// The image seen by 9c39b1dd1e1bad88 is linear and precedes both the HUD and
+// the HDR override. At reduced resolution its depth is no longer bound here.
+namespace {
+struct WonderChain {
+    WonderMode modes[6]{};
+    uint32_t ow = 0, oh = 0;
+    unsigned settings = 0, generation = 0;
+    int quality = -1, model = 0;
+    bool valid = false, debug = false;
+    unsigned missing = 0;
+    uint64_t last = 0;
+    float jitter[2]{};
+    Image previous, history, bias, tiles[2], pyramid[2][3];
+    VkDescriptorSetLayout set{};
+    VkPipelineLayout layout{};
+    VkPipeline pipeline{};
+} wc;
+std::atomic<unsigned> requested{}, supported{}, renderSize{}, cuts{}, phases{8};
+std::atomic<int> modelOverride{-1};
+constexpr unsigned presets[] = {13, 11, 12, 10};
+constexpr const char* qualities[] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance", "DLAA"};
+
+void wonder_drop() {
+    for (auto& levels : wc.pyramid)
+        for (auto& im : levels)
+            drop_image(im);
+    for (auto* image : {&wc.previous, &wc.history, &wc.bias, &wc.tiles[0], &wc.tiles[1]})
+        drop_image(*image);
+    wc.valid = false;
+}
+void wonder_fail(const char* why) {
+    wc.valid = false;
+    if (renderSize.exchange(0)) logf("vk: Wonder %s fallback to game renderer: %s", wc.quality == 5 ? "DLAA" : "DLSS", why);
+}
+} // namespace
+
+void wonder_settings() {
+    menu_smaa_changed(opts.anti_aliasing);
+    requested = opts.wonder_renderer | (opts.wonder_quality << 4) | (opts.wonder_model << 8) | (opts.wonder_motion << 12);
+}
+void wonder_camera_cut() { ++cuts; }
+int wonder_render_size() { return (int)renderSize.load(); }
+bool wonder_active() { return renderSize.load() != 0; }
+bool wonder_smaa_locked() { return (requested.load() & 3u) && wonder_available(-1); }
+bool wonder_available(int q) { return (supported.load() & (q == -1 ? 63u : 1u << q)) != 0; }
+int wonder_effective_model() { return modelOverride.load(); }
+
+void wonder_present(uint32_t w, uint32_t h) {
+    const unsigned next = requested.load();
+    if (!w || !h || (w == wc.ow && h == wc.oh && next == wc.settings)) return;
+    auto& s = st();
+    std::lock_guard lock(s.mu);
+    if (w != wc.ow || h != wc.oh) {
+        unsigned mask = 0;
+        for (int i = 0; i < 6; i++) {
+            auto& m = wc.modes[i];
+            m = {};
+            if (wonder_optimal(w, h, i, m)) {
+                mask |= 1u << i;
+                logf("vk: Wonder NGX %s %ux%u -> %ux%u", qualities[i], m.width, m.height, w, h);
+            }
+        }
+        supported = mask;
+        logf("vk: Wonder DLSS/DLAA controls %s, SMAA %s", mask ? "available" : "hidden",
+             wonder_smaa_locked()  ? "locked off"
+             : menu_smaa_enabled() ? "on"
+                                   : "off");
+    }
+    wc.missing = 0;
+    wc.settings = next;
+    wc.ow = w;
+    wc.oh = h;
+    wc.valid = false;
+    modelOverride = -1;
+    const unsigned renderer = next & 3;
+    wc.quality = (next >> 4) & 7;
+    wc.model = (next >> 8) & 3;
+    wc.debug = next & 4096;
+    if (!renderer || wc.quality > 5 || !wonder_available(wc.quality)) {
+        renderSize = 0;
+        if (renderer)
+            logf("vk: Wonder %s fallback to game renderer: NGX or requested quality unavailable at %ux%u",
+                 wc.quality == 5 ? "DLAA" : "DLSS", w, h);
+        return;
+    }
+    auto& m = wc.modes[wc.quality];
+    phases = dlss_jitter_phases(m.width, m.height, w, h);
+    renderSize = m.width | (m.height << 16);
+    logf("vk: Wonder %s requested, %s, %ux%u -> %ux%u, preset %c", wc.quality == 5 ? "DLAA" : "DLSS", wc.quality == 5 ? "Native" : qualities[wc.quality],
+         m.width, m.height, w, h, 'A' + presets[wc.model] - 1);
+}
+
+void wonder_jitter(VkViewport& vp, uint32_t w, uint32_t h) {
+    if (renderSize.load() != (w | (h << 16)) || vp.width != w || std::abs(vp.height) != h) return;
+    float j[2];
+    dlss_jitter_pixels((unsigned)texture_frame_no(), phases.load(), j);
+    vp.x += j[0];
+    vp.y += j[1];
+}
+
+VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* depth, uint32_t w, uint32_t h) {
+    auto& s = st();
+    std::lock_guard lock(s.mu);
+    const auto now = texture_frame_no();
+    if (!wonder_active()) return {};
+    if (!depth || !color || depth->width != w || depth->height != h || depth->samples != VK_SAMPLE_COUNT_1_BIT ||
+        depth->format != VK_FORMAT_D24_UNORM_S8_UINT || (w | (h << 16)) != renderSize.load()) {
+        if (wc.valid || !wc.last || now - wc.last > 120)
+            logf("vk: Wonder %s fallback: scene %ux%u, depth %s, requested %ux%u", wc.quality == 5 ? "DLAA" : "DLSS", w, h,
+                 depth ? "present" : "missing", renderSize.load() & 65535, renderSize.load() >> 16);
+        wc.last = now;
+        wc.valid = false;
+        if (++wc.missing >= 8) wonder_fail("scene inputs unavailable for eight resolves");
+        return {};
+    }
+    wc.missing = 0;
+    end_pass(cmd);
+    descriptors_disturbed();
+    free_dead(false);
+    s.holding = true;
+    s.asked = now;
+    const auto* engine = dlss_engine();
+    const auto dv = depth_view(depth);
+    if (!engine || !dv || !make_pipelines()) {
+        wonder_fail("missing temporal resources");
+        return {};
+    }
+    constexpr auto S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    const VkDescriptorType types[] = {S, S, S, S, I, I, I, I, I};
+    struct Push {
+        uint32_t w, h, stride, reset;
+        float dx, dy;
+        uint32_t debug;
+    };
+    if (!wc.pipeline &&
+        !make_pipeline(BUILTIN_SPV_ARGS(WONDER_FLOW_COMP_SPV), types, 9, sizeof(Push), wc.set, wc.layout, wc.pipeline)) {
+        wonder_fail("motion pipeline");
+        return {};
+    }
+    auto m = wc.modes[wc.quality];
+    m.preset = presets[wc.model];
+    uint32_t iw = 0, ih = 0;
+    const char* why = nullptr;
+    auto prepare = [&] {
+        wonder_feature(&m);
+        int result = engine->prepare(cmd, w, h, wc.ow, wc.oh, wc.quality == 5, &iw, &ih, &why);
+        wonder_feature(nullptr);
+        return result;
+    };
+    int ready = prepare();
+    if (ready <= 0 && wc.model != 1) {
+        logf("vk: Wonder DLSS preset %c refused, trying K", 'A' + m.preset - 1);
+        wc.model = 1;
+        m.preset = presets[1];
+        ready = prepare();
+        if (ready > 0) modelOverride = 11;
+    }
+    if (ready <= 0) {
+        wonder_fail(why ? why : "feature creation");
+        return {};
+    }
+    const int actual = wonder_reported_preset();
+    if (actual)
+        modelOverride = actual;
+    else if (modelOverride < 0)
+        modelOverride = 0;
+    if (ready == 2)
+        logf("vk: Wonder NGX requested preset %c, %s %c", 'A' + m.preset - 1,
+             actual ? "runtime reported preset" : "no runtime report, hint", 'A' + (actual ? actual : int(m.preset)) - 1);
+    s.drawing = engine;
+    constexpr auto rgba = VK_FORMAT_R16G16B16A16_SFLOAT, rg = VK_FORMAT_R16G16_SFLOAT;
+    if (!make_image(cmd, s.color, rgba, w, h) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, w, h) ||
+        !make_image(cmd, s.motion, rg, w, h) || !make_image(cmd, s.output, rgba, wc.ow, wc.oh) ||
+        !make_image(cmd, wc.bias, VK_FORMAT_R8_UNORM, w, h) || !make_image(cmd, wc.previous, rgba, w, h) ||
+        !make_image(cmd, wc.history, rgba, w, h) || !make_image(cmd, wc.tiles[0], rg, (w + 1) / 2, (h + 1) / 2) ||
+        !make_image(cmd, wc.tiles[1], rg, (w + 1) / 2, (h + 1) / 2)) {
+        wonder_fail("image allocation");
+        return {};
+    }
+    for (auto& levels : wc.pyramid) {
+        unsigned scale = 2;
+        for (auto& im : levels) {
+            if (!make_image(cmd, im, rgba, (w + scale - 1) / scale, (h + scale - 1) / scale)) {
+                wonder_fail("flow pyramid allocation");
+                return {};
+            }
+            scale *= 2;
+        }
+    }
+    TemporalFrame f{};
+    f.bias = wc.bias.shown();
+    f.color = s.color.shown();
+    f.depth = s.depth.shown();
+    f.motion = s.motion.shown();
+    f.output = s.output.shown();
+    f.render_w = w;
+    f.render_h = h;
+    unsigned generation = cuts.load();
+    f.reset = !wc.valid || ready == 2 || wc.last + 1 != now || generation != wc.generation;
+    f.jitter_phases = dlss_jitter_phases(w, h, wc.ow, wc.oh);
+    dlss_jitter_pixels((unsigned)now, f.jitter_phases, f.jitter);
+    full_barrier(cmd);
+    int read = 0;
+    auto dispatch = [&](unsigned stride, unsigned scale, VkImageView input, VkImageView before, VkImageView target,
+                        unsigned reset) {
+        const Push pc{w, h, stride, reset, wc.jitter[0] - f.jitter[0], wc.jitter[1] - f.jitter[1], wc.debug};
+        const VkImageView views[] = {input,
+                                     dv,
+                                     before,
+                                     wc.tiles[read].view,
+                                     s.color.view,
+                                     s.depth.view,
+                                     stride == 1 ? s.motion.view : wc.tiles[1 - read].view,
+                                     target,
+                                     wc.bias.view};
+        VkDescriptorImageInfo info[9]{};
+        VkWriteDescriptorSet writes[9]{};
+        for (unsigned i = 0; i < 9; i++) {
+            info[i] = {i < 4 ? (i == 1 || i == 3 ? s.point : s.linear) : VK_NULL_HANDLE, views[i], VK_IMAGE_LAYOUT_GENERAL};
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[i].dstBinding = i;
+            writes[i].descriptorType = types[i];
+            writes[i].descriptorCount = 1;
+            writes[i].pImageInfo = &info[i];
+        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wc.pipeline);
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wc.layout, 0, 9, writes);
+        vkCmdPushConstants(cmd, wc.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, (w + 8 * scale - 1) / (8 * scale), (h + 8 * scale - 1) / (8 * scale), 1);
+        full_barrier(cmd);
+    };
+    for (int i = 0; i < 3; ++i)
+        dispatch(0, 2u << i, i ? wc.pyramid[0][i - 1].view : color, wc.previous.view, wc.pyramid[0][i].view, i == 0);
+    for (int i = 2; i >= -2; --i) {
+        const unsigned stride = 1u << (i + 2);
+        dispatch(stride, stride, i < 0 ? color : wc.pyramid[0][i].view, i < 0 ? wc.previous.view : wc.pyramid[1][i].view,
+                 wc.history.view, f.reset);
+        read = 1 - read;
+    }
+    std::swap(wc.pyramid[0], wc.pyramid[1]);
+    if (!wc.debug && !engine->evaluate(cmd, f)) {
+        full_barrier(cmd);
+        wonder_fail("NGX evaluation");
+        return {};
+    }
+    full_barrier(cmd);
+    if (f.reset || now % 300 == 0)
+        logf("vk: Wonder %s %s %ux%u -> %ux%u, preset %c (%s), jitter %.3f %.3f, reset %d, SMAA %s, %s",
+             wc.quality == 5 ? "DLAA" : "DLSS", wc.quality == 5 ? "Native" : qualities[wc.quality], w, h, wc.ow, wc.oh,
+             'A' + (actual ? actual : int(m.preset)) - 1, actual ? "NGX reported" : "hint only", f.jitter[0], f.jitter[1],
+             f.reset, menu_smaa_enabled() ? "enabled" : "off", wc.debug ? "motion visualization" : "evaluated");
+    std::swap(wc.previous, wc.history);
+    wc.valid = true;
+    wc.generation = generation;
+    wc.last = now;
+    std::memcpy(wc.jitter, f.jitter, sizeof(wc.jitter));
+    return wc.debug ? s.color.view : s.output.view;
+}
+
 void temporal_idle() {
     State& s = st();
     if (!s.holding.load(std::memory_order_relaxed)) return;
@@ -1074,6 +1335,7 @@ void temporal_idle() {
         s.drawing->release();
         s.drawing = nullptr;
     }
+    wonder_drop();
     drop_all();
     s.last_frame = 0;   // (a new history when it comes back)
     free_dead(false);
@@ -1092,6 +1354,7 @@ bool temporal_prewarm_on() {   // (on unless RX_VK_DLSS_PREWARM is 0, off, false
 }
 void temporal_note_frame(int64_t draws) { prewarm_draws.store(draws, std::memory_order_relaxed); }
 void temporal_note_present(uint32_t width, uint32_t height) {
+    wonder_present(width, height);
     prewarm_present.store((uint64_t)width << 32 | height, std::memory_order_relaxed);
 }
 

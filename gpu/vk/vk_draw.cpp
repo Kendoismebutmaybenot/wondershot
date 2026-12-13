@@ -51,6 +51,7 @@
 #include "dlss_actor.h"
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
 #include "vk_temporal.h"
+#include "vk_dlss.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark)
 #include "vk_fsr3fi.h"     // (frames_wanted)
@@ -6288,6 +6289,9 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         static std::string last;
         if (last != line) last = line, logf("vk: dump-st %03d %s", dump_seq(), line);
     }
+    if (at.depth && d.dt && at.n && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+        at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && wonder_active())
+        wonder_jitter(d.vp, at.width, at.height);
     if (DYN_CHANGED(vp)) vkCmdSetViewportWithCount(cmd, 1, &d.vp);
     if (DYN_CHANGED(sc)) vkCmdSetScissorWithCount(cmd, 1, &d.sc);
     if (DYN_CHANGED(blend)) vkCmdSetBlendConstants(cmd, d.blend);
@@ -9402,9 +9406,21 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool need_writer = p.fallback || native_ui;
     // This is the resolved 3D scene input to Wonder's tone mapper. The tone-mapped picture,
     // game's HUD/layout passes, final copy and window scaling continue through the existing path.
-    const bool want_smaa = p.key == 0x9c39b1dd1e1bad88ULL && menu_smaa_enabled() && !wonder_menu_sdr_now();
+    struct ScenePair {
+        Texture* color;
+        Texture* depth;
+        uint64_t frame, generation;
+    };
+    static thread_local ScenePair pair{};
+    if (wonder_active() && at.n && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+        at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt &&
+        (at.width | (at.height << 16)) == (uint32_t)wonder_render_size())
+        pair = {at.color[0],at.depth,texture_frame_no(),texture_destroy_generation()};
+    const bool tone = p.key == 0x9c39b1dd1e1bad88ULL && !wonder_menu_sdr_now();
+    const bool temporal = tone && wonder_active();
+    const bool want_smaa = tone && !temporal && menu_smaa_enabled();
     SmaaSource smaa;
-    const bool same_desc = !want_smaa && !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p &&
+    const bool same_desc = !temporal && !want_smaa && !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p &&
                            cb.desc.bind == s.bind_gen &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
@@ -9418,7 +9434,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
-        build_descriptors(s, p, want_smaa ? &smaa : nullptr);   // (uploads go on the recording's upload command buffer)
+        build_descriptors(s, p, (want_smaa || temporal) ? &smaa : nullptr);   // (uploads go on the recording's upload command buffer)
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
         if (dump_on()) {
@@ -9452,8 +9468,18 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (const Texture* scene = smaa.texture; scene && scene->gpu_written && scene->samples == VK_SAMPLE_COUNT_1_BIT &&
         scene->levels == 1 && scene->layers == 1 && !scene->sparse &&
         (scene->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || scene->format == VK_FORMAT_R16G16B16A16_SFLOAT)) {
-        filtered_scene = smaa_scene_colour(cmd, smaa.descriptor->imageView, scene->width, scene->height);
+        if (temporal) {
+            const bool match = pair.color == scene && pair.frame == texture_frame_no() &&
+                               pair.generation == texture_destroy_generation();
+            filtered_scene = wonder_resolve(cmd, smaa.descriptor->imageView, match ? pair.depth : nullptr,
+                                             scene->width, scene->height);
+            cb.reset();
+        } else {
+            filtered_scene = smaa_scene_colour(cmd, smaa.descriptor->imageView, scene->width, scene->height);
+        }
         if (filtered_scene) smaa.descriptor->imageView = filtered_scene;
+    } else if (temporal) {
+        wonder_resolve(cmd, VK_NULL_HANDLE, nullptr, at.width, at.height);
     }
     static const bool barrier_every = env_on("RX_VK_BARRIER_EVERY_DRAW");   // (an experiment: a pass each)
     if (barrier_every) end_pass(cmd);

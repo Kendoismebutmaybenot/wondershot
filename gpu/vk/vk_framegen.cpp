@@ -1137,7 +1137,12 @@ bool fsr_given = false;
 
 VkImageView smaa_scene_colour(VkCommandBuffer cmd, VkImageView scene, uint32_t width, uint32_t height) {
     std::lock_guard lock(smaa.mutex);
-    if (!init_smaa() || !size_smaa(width, height)) return VK_NULL_HANDLE;
+    if (!menu_smaa_enabled() || !init_smaa() || !size_smaa(width, height)) return VK_NULL_HANDLE;
+    static bool logged = false;
+    if (!logged) {
+        logf("vk: Wonder SMAA executing on %ux%u scene", width, height);
+        logged = true;
+    }
 
     end_pass(cmd);
     full_barrier(cmd, "barrier (SMAA scene)");

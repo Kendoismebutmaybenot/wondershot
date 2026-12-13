@@ -2851,6 +2851,15 @@ void hos_wonder_cam_view(Ctx *c) {   /* after 0x8043cd50: s0 top, s1 bottom, s2 
     memcpy(&top, c->vreg[0], 4), memcpy(&bottom, c->vreg[1], 4), memcpy(&left, c->vreg[2], 4), memcpy(&right, c->vreg[3], 4);
     const float hh_169 = 0.5f * wonder_span_169, hw_169 = hh_169 * (16.0f / 9.0f);
     const float hh = 0.5f * (top - bottom), hw = 0.5f * (right - left);
+    if (rx_option(951, 0)) {
+        static _Thread_local uint64_t previous;
+        static _Thread_local float x, y, span;
+        const uint64_t eye = c->x[21];
+        const float nx = wonder_load_f(c, eye + 0x28), ny = wonder_load_f(c, eye + 0x2c);
+        if (previous != eye || fabsf(nx - x) > hw * 0.35f || fabsf(ny - y) > hh * 0.35f ||
+            fabsf(span - hh) > hh * 0.2f) rx_option(952, 0);
+        previous = eye, x = nx, y = ny, span = hh;
+    }
     if (!(hh_169 > 0.0f) || (hh <= hh_169 * 1.0001f && hw <= hw_169 * 1.0001f)) {   /* (16:9: identity) */
         wonder_view_rect_set(0.0f, 0.0f, 1.0f, 1.0f);
         return;
@@ -2946,6 +2955,28 @@ uint64_t hos_wonder_arena_split(uint64_t *game) {
     return wonder_arena_bytes;
 }
 void hos_wonder_arena_refused(void) { wonder_arena_bytes = wonder_arena_game; }
+
+/* The dynamic resolution controller multiplies each axis, then rounds down to the
+   target alignment. NGX gives us two integer dimensions, including odd sizes. */
+void hos_wonder_scene_size(Ctx *c, int rounded) {
+    const uint32_t requested = (uint32_t)rx_option(951, 0);
+    if (!requested || !hos_wonder_wide_size) return;
+    const float w = (float)(requested & 65535), h = (float)(requested >> 16);
+    const float ow = (float)(uint32_t)hos_wonder_wide_size, oh = (float)(hos_wonder_wide_size >> 32);
+    if (!w || !h || w > ow || h > oh) return;
+    if (!rounded) {
+        const float ratio = w / ow;
+        memcpy(c->vreg[0], &ratio, 4);
+    } else {
+        float base_w, base_h;
+        memcpy(&base_w, c->vreg[0], 4);
+        memcpy(&base_h, c->vreg[1], 4);
+        if (base_w == ow && base_h == oh) {
+            memcpy(c->vreg[3], &w, 4);
+            memcpy(c->vreg[2], &h, 4);
+        }
+    }
+}
 
 void hos_wonder_live_force(Ctx *c) {   /* after 0x801ac368: w13 is the routine's "re-evaluate" bit */
     const uint64_t want = hos_wonder_live_pixels();

@@ -1080,7 +1080,7 @@ void save() {
                     v >= 0 && v == aspect_window_value() ? HOS_WONDER_WINDOW_ASPECT : aspect_follows_host(v) ? 1 : 0;
                 fprintf(f, "%s=%d\n", ini_key(r), setting);
             } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick &&
-                       r.value != &opts.ctl_player && !yoshi_transient(r.value)) { // Device choices are saved by ID below. (The Controls page's player: not saved)
+                       r.value != &opts.ctl_player && r.value != &opts.wonder_motion && !yoshi_transient(r.value)) { // Device choices are saved by ID below. (The Controls page's player: not saved)
                 fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
             }
         }
@@ -4000,7 +4000,7 @@ void menu_init() {
     if (done) return;
     done = true;
     for (auto& count : item_counts) count.store(-1, std::memory_order_relaxed);
-    bool has_options = false;
+    bool has_options = false, legacy_dlaa = false;
     bool has_output = false;   // (an output_res= line: the Output resolution chosen; none: hos_output_default, as the host)
     bool has_low_end_mode = false;
     bool old_weak_laptop_mip_trim = false;
@@ -4034,6 +4034,8 @@ void menu_init() {
             for (Row& r : rows) {
                 if (!r.value || r.value == &opts.game_lang || yoshi_transient(r.value) || strcmp(line, ini_key(r))) continue;
                 const int v = atoi(eq + 1);
+                if (r.value == &opts.wonder_renderer) legacy_dlaa = v == 2;
+                if (r.value == &opts.wonder_motion) continue;   // Debug visualization is session-only.
                 if (r.value == &opts.output_res) *r.value = parse_output(eq + 1);
                 else if (r.value == &opts.ultrawide && aspect_window_value() >= 0 && v == HOS_WONDER_WINDOW_ASPECT)
                     *r.value = HOS_WONDER_WINDOW_ASPECT;
@@ -4104,9 +4106,10 @@ void menu_init() {
             if (started > 1.0f && started < 16.0f / 9.0f * 0.99f) opts.ultrawide = 1;
         }
     }
+    if (legacy_dlaa) opts.wonder_quality = 5;   // Earlier test builds had DLAA on the renderer row.
     first_start = !has_options;
     menu_colour_vision_changed(opts.colour_vision);
-    menu_smaa_changed(opts.anti_aliasing);
+    wonder_settings();
     menu_sync_hud_placement();
     sync_transition_autosave();
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)

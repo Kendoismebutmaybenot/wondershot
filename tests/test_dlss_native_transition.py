@@ -14,7 +14,10 @@ FIXTURE = r'''
 #include "gpu/vk/upscaler_rows.h"
 namespace ur = mkwvk::upscaler_rows;
 
+struct WonderMode { int quality; };
+constexpr const WonderMode* wonder = nullptr;
 struct TestEngine {
+    int wonder_quality = -1;
     const char* name = "fixture";
     bool feature = false, feature_aa = false;
     bool feature_hdr = false, requested_hdr = false;

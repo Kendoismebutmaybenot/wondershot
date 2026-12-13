@@ -864,13 +864,35 @@ class CompileProgress:
             progress("compile", self.done / self.total)
 
 
-def build(game, out, work, tools, jobs, update=None, files="link"):
+def provision_dlss(tools):
+    """Called only after the Builder has recorded consent for this licence revision."""
+    sys.path.insert(0, os.path.join(tools, "scripts"))
+    import fetch
+    sdk = fetch.DLSS
+    if fetch.DLSS_COMMIT != "9981c6350dc58c0ce21f024fd65e31e851c31689":
+        fail("The NVIDIA licence revision changed. Update the Builder before enabling DLSS.")
+    platform = "linux" if LINUX else "windows"
+    base = (os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")) if LINUX else os.environ["LOCALAPPDATA"]
+    folder = os.path.abspath(os.path.join(base, "WondershotBuilder", "ngx", fetch.DLSS_COMMIT, platform))
+    # Include Super Resolution only. The shared fetcher's default also downloads Frame Generation.
+    runtime, digest = sdk.platforms[platform]["runtime"]
+    files = sdk.files(platform, runtime=False) + [(runtime, digest, sdk.destination(runtime))]
+    stage("tools", "Checking NVIDIA DLSS files")
+    try:
+        sdk.download(files, folder, say=say)
+    except (OSError, ValueError) as exc:
+        fail("Could not prepare NVIDIA DLSS. Retry online or uncheck DLSS for an offline build. %s" % exc)
+    return folder
+
+
+def build(game, out, work, tools, jobs, update=None, files="link", dlss=False):
     t0 = time.time()
     GAME_PATH[0] = game
     if update:
         apply_update(tools, *update)
     stage("tools", "Getting the build tools")
     ensure_tools(tools)
+    sdk = provision_dlss(tools) if dlss else None
     progress("tools", 1.0)
 
     direct = None
@@ -905,6 +927,8 @@ def build(game, out, work, tools, jobs, update=None, files="link"):
                     layer_space(os.path.join(out, "romfs"), romfs, dlc, files) if layered else 0)
 
     env = tool_env(tools, work, exefs, romfs)
+    if sdk:
+        env["LONGSHOT_NGX_SDK"] = sdk
     os.makedirs(work, exist_ok=True)
 
     # the translation of the game's code
@@ -932,7 +956,7 @@ def build(game, out, work, tools, jobs, update=None, files="link"):
     if layered:
         stage("layer", "Putting the Switch 2 Edition's files over your romfs")
         layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy")
-    assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct)
+    assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk)
     make_wide_ui(out)
     make_hdr(out, tools)
     make_shaders(out)
@@ -1170,7 +1194,7 @@ def copy_renhdrum(out, tools, build_dir):
     return False
 
 
-def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, direct=None):
+def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, direct=None, builder_sdk=None):
     os.makedirs(out, exist_ok=True)
     build_dir = os.path.join(work, "sa", "build")
     image = os.path.join(work, "sa", "image", "image.bin")
@@ -1191,6 +1215,18 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
             p = os.path.join(third, sub, n)
             if os.path.isfile(p):
                 shutil.copy2(p, os.path.join(out, n))
+    # Only an explicitly provisioned NGX SDK supplies the Super Resolution runtime.
+    sdk = os.path.join(tools, "ngx")
+    if LINUX or not os.path.isdir(sdk):
+        sdk = os.environ.get("LONGSHOT_NGX_SDK", "")
+    sdk = builder_sdk or sdk
+    name = "libnvidia-ngx-dlss.so.310.9.16" if LINUX else "nvngx_dlss.dll"
+    runtime = os.path.join(sdk, "runtime", name)
+    if sdk and os.path.isfile(runtime) and os.path.isfile(os.path.join(sdk, "LICENSE.txt")):
+        folder = os.path.join(out, "ngx")
+        os.makedirs(folder, exist_ok=True)
+        for path in (runtime, os.path.join(sdk, "LICENSE.txt")):
+            shutil.copy2(path, folder)
     # Prefer the Builder's matching library over a stale copy in the compilation workspace.
     copy_renhdrum(out, tools, build_dir)
     # the game's files: read where they are (a junction), or already copied into the folder (files == "copy")
@@ -1242,6 +1278,8 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
     with open(os.path.join(out, "wondershot_version.txt"), "w", encoding="utf-8") as f:
         f.write("version=%s\nbuilt=%s\ngame=%s\nfiles=%s\n" % (installed_version(tools), time.strftime("%Y-%m-%d %H:%M"),
                                                                  direct.stored_path(out) if direct else GAME_PATH[0], files))
+        if builder_sdk:
+            f.write("dlss=1\n")
         if layered:
             f.write("romfs=layered\n")
 
@@ -1658,6 +1696,7 @@ def main():
                          "direct (.nup only): the game reads its files from the .nup, nothing is unpacked")
     ap.add_argument("--portable", action=argparse.BooleanOptionalAction, help=argparse.SUPPRESS)
     ap.add_argument("--hdr-only", action="store_true", help="only make shader_overrides/hdr for the --out folder (built already)")
+    ap.add_argument("--accept-nvidia-license", action="store_true", help="Accept the NVIDIA RTX SDK licence and enable DLSS")
     ap.add_argument("--update-to")
     ap.add_argument("--update-url")
     a = ap.parse_args()
@@ -1719,7 +1758,7 @@ def main():
         fail("--out is missing.")
     jobs = a.jobs or max(1, (os.cpu_count() or 4) - 1)
     update = (a.update_to, a.update_url) if a.update_to and a.update_url else None
-    build(game, os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools), jobs, update, a.game_files)
+    build(game, os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools), jobs, update, a.game_files, a.accept_nvidia_license)
     keep_alpha62_marker(os.path.abspath(a.out), a.portable)
     return 0
 

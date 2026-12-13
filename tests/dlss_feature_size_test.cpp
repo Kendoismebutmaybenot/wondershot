@@ -36,7 +36,11 @@ struct NVSDK_NGX_DLSS_Create_Params {
     } Feature;
     unsigned InFeatureCreateFlags = 0;
 };
+struct WonderMode { int quality; unsigned preset; };
+const WonderMode* wonder = nullptr;
+int reported = 0, collecting = -1;
 struct State {
+    int wonder_quality = -1;
     dlss_checks::PresetSettle settle;
     NVSDK_NGX_Handle* feature = nullptr;
     unsigned feature_ow = 0, feature_oh = 0, feature_rw = 0, feature_rh = 0, min_rw = 0, min_rh = 0;
@@ -101,6 +105,22 @@ int call(unsigned rw, unsigned rh, unsigned& iw, unsigned& ih, bool native = fal
     return prepare(0, rw, rh, 3440, 1440, native, &iw, &ih, &why);
 }
 int main() {
+    {
+        reset();
+        WonderMode choice{1,13};
+        wonder = &choice;
+        unsigned iw = 0, ih = 0;
+        assert(call(2007,840,iw,ih) == 2);
+        assert(state.feature_hdr && state.feature_preset == 13 && state.wonder_quality == 1);
+        assert(iw == 2007 && ih == 840 && captured.Feature.InWidth == iw);
+        assert(call(2007,840,iw,ih) == 1);
+        choice = {2,11};
+        assert(call(2293,960,iw,ih) == 2 && state.feature_preset == 11);
+        choice = {5,11};
+        assert(call(3440,1440,iw,ih,true) == 2 && state.feature_aa);
+        assert(iw == 3440 && ih == 1440);
+        wonder = nullptr;
+    }
     for (unsigned p : {11u, 12u, 13u}) for (bool hdr : {false, true}) {
         reset(); preset = p; present_native_pq = hdr;
         unsigned iw = 0, ih = 0;

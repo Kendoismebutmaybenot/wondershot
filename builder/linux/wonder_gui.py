@@ -388,6 +388,16 @@ class Builder(QWidget):
         compiler.parentWidget().setObjectName("setupPanel")
         label(compiler, "COMPILER AND LIBRARIES", "section")
         label(compiler, "The Builder checks the compiler and libraries when you start a build.", "soft", True)
+        self.dlss = QCheckBox("NVIDIA DLSS and DLAA (RTX)")
+        self.dlss.setChecked(saved.get("dlss310916") is True)
+        self.dlss.clicked.connect(self.set_dlss)
+        compiler.addWidget(self.dlss)
+        terms = label(compiler, "", "soft", True)
+        terms.setTextFormat(Qt.RichText)
+        terms.setOpenExternalLinks(True)
+        terms.setText('Checking this accepts the <a style="color:#98c8ff" '
+                      'href="https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt">'
+                      'NVIDIA RTX SDKs licence</a> and downloads the required files on the first build.')
         workspace = group(columns, margin=(14, 12, 14, 12), gap=5)
         workspace.parentWidget().setObjectName("setupPanel")
         label(workspace, "BUILD WORKSPACE", "section")
@@ -639,12 +649,16 @@ class Builder(QWidget):
         key = hashlib.sha256(os.fsencode(self.folder)).hexdigest()[:20]
         return Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "wondershot" / key / "build-workspace"
 
+    def set_dlss(self):
+        self.save()
+        self.refresh_buttons()
+
     def save(self):
         short(self.workspace, str(self.work()), self.workspace.width())
         try:
             self.config.mkdir(mode=0o700, parents=True, exist_ok=True)
             data = dict(game=self.game, out=str(self.folder), copy=self.modes.checkedId() == 1,
-                        files=self.picked, portable=self.portable.isChecked())
+                        files=self.picked, portable=self.portable.isChecked(), dlss310916=self.dlss.isChecked())
             temp = self.settings.with_suffix(".tmp")
             temp.write_text(json.dumps(data), encoding="utf-8")
             temp.replace(self.settings)
@@ -718,7 +732,8 @@ class Builder(QWidget):
         tagged = self.launcher.builder.BUILDER_TAG.fullmatch
         # (a build from source has no release to compare: it can always be built again)
         outdated = not (tagged(version) and tagged(self.version)) or self.launcher.builder.newer(self.version, version)
-        changed = bool(files and files != self.files_choice()
+        changed = bool((stamp.get("dlss") == "1") != self.dlss.isChecked()
+                       or files and files != self.files_choice()
                        or self.valid and source and source.resolve() != Path(self.game).resolve())
         self.current = installed and not outdated and not changed
         # (the install lost track of its .nup, and the chosen one is the very one it was built from: link it, build nothing)
@@ -854,7 +869,8 @@ class Builder(QWidget):
         except OSError:
             pass
         self.execute(["--game", self.game, "--out", str(self.folder), "--work", str(self.work()),
-                      "--jobs", str(self.args.jobs), "--game-files", self.files_choice()], False)
+                      "--jobs", str(self.args.jobs), "--game-files", self.files_choice()] +
+                     (["--accept-nvidia-license"] if self.dlss.isChecked() else []), False)
 
     def execute(self, args, checking):
         if self.process:

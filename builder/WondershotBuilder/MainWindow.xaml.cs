@@ -28,7 +28,7 @@ sealed class Step : INotifyPropertyChanged
 
 public partial class MainWindow : Window
 {
-    sealed record Settings(string? Game, string? Out, bool Copy = false, bool PortableWorkspace = true, string? Files = null);
+    sealed record Settings(string? Game, string? Out, bool Copy = false, bool PortableWorkspace = true, string? Files = null, bool Dlss310916 = false);
     string? pickedFiles;   // the game-files card the player clicked; null: the install's own choice, else the .nup in place
 
     const string WorkspaceDirectory = "build-workspace";
@@ -83,6 +83,7 @@ public partial class MainWindow : Window
                 pickedFiles = s.Files ?? (s.Copy ? "copy" : null);
                 if (pickedFiles == "copy") FilesCopy.IsChecked = true;
                 PortableWorkspace.IsChecked = s.PortableWorkspace;
+                Dlss.IsChecked = s.Dlss310916;
                 if (!string.IsNullOrWhiteSpace(s.Game) && (Directory.Exists(s.Game) || File.Exists(s.Game))) game = s.Game;
             }
         }
@@ -468,7 +469,7 @@ public partial class MainWindow : Window
         try
         {
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new Settings(
-                game, outDir, FilesCopy.IsChecked == true, PortableWorkspace.IsChecked == true, pickedFiles)));
+                game, outDir, FilesCopy.IsChecked == true, PortableWorkspace.IsChecked == true, pickedFiles, Dlss.IsChecked == true)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
@@ -512,6 +513,19 @@ public partial class MainWindow : Window
         Page("prepare");
     }
 
+    void OpenNvidiaLicense(object sender, RoutedEventArgs e)
+    {
+        const string url = "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt";
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Win32Exception) { MessageBox.Show(this, url); }
+    }
+
+    void Dlss_Click(object sender, RoutedEventArgs e)
+    {
+        SaveSettings();
+        RefreshBuildButton();
+    }
+
     void Build_Click(object sender, RoutedEventArgs e)
     {
         if (chooseMissingNup) Page("game");
@@ -538,6 +552,7 @@ public partial class MainWindow : Window
         if (tools == null || game == null || !gameOk || updatingBuilder || !DeleteCacheButton.IsEnabled) return;
         var work = BuildWorkspace();
         var args = new List<string> { "--game", game, "--out", outDir, "--work", work, "--game-files", FilesChoice() };
+        if (Dlss.IsChecked == true) args.Add("--accept-nvidia-license");
         args.AddRange(extra);
         SaveSettings();
         log.Clear();
@@ -759,7 +774,8 @@ public partial class MainWindow : Window
         var outdated = stamp != null && (VersionKey(version) == null || VersionKey(have) == null
                                          || Newer(have, version) || (updateTag != null && Newer(updateTag, version)));
         var changed = stamp != null && !outdated
-                      && ((stamp.GetValueOrDefault("files") is { Length: > 0 } files && files != FilesChoice())
+                      && ((stamp.GetValueOrDefault("dlss") == "1") != (Dlss.IsChecked == true)
+                          || (stamp.GetValueOrDefault("files") is { Length: > 0 } files && files != FilesChoice())
                           || (gameOk && game != null && StampGame(outDir, stamp) is { } from && !SamePath(from, game)));
         // (the install lost track of its .nup, and the chosen one is the very one it was built from: link it, build nothing)
         relinkOffered = relinkReady && stamp != null && !outdated && gameOk && game != null;

@@ -57,6 +57,9 @@
 
 namespace mkwvk {
 
+static thread_local const WonderMode* wonder = nullptr;
+void wonder_feature(const WonderMode* mode) { wonder = mode; }
+
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp do_present: the game presents its own HDR10 picture, Native)
 
 namespace {
@@ -91,6 +94,7 @@ struct State {
     NVSDK_NGX_Handle* feature = nullptr;
     uint32_t feature_rw = 0, feature_rh = 0, feature_ow = 0, feature_oh = 0;   // (its largest render size, its output)
     uint32_t min_rw = 0, min_rh = 0;
+    int wonder_quality = -1;
     unsigned feature_preset = ~0u;   // (the preset it was made with: another one from the menu makes it again)
     dlss_checks::PresetSettle settle;   // (... once the row has held it a moment: not one for each preset stepped past)
     // (made for the game's native HDR (the game presenting its own HDR10 picture: present_native_pq): its scene colour goes
@@ -116,7 +120,29 @@ NVSDK_NGX_Resource_VK resource(const TemporalImage& im, bool write) {
                                                   im.width, im.height, write);
 }
 
+// The public NGX parameter is a hint. An NVIDIA App override can replace it.
+// Only trust an applied SuperSampling report or the matching DLTSS quality line.
+std::atomic<int> reported{0}, collecting{-1};
+bool verbose_ngx() {
+    static const bool enabled = env_switch("RX_VK_DLSS_LOG") > 0;
+    return enabled;
+}
+
 void NVSDK_CONV ngx_log(const char* message, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {
+    int mode = collecting.load();
+    if (message && mode >= 0 && mode < 6) {
+        static constexpr const char* tags[] = {"(Perf)", "(Balanced)", "(Quality)", "(UltraPerf)", "(UltraQuality)", "(DLAA)"};
+        const char* report = strstr(message, "Feature [SuperSampling] Override Reported: ModelPreset, Value: ");
+        if (report && strstr(report, "Applied: Yes")) {
+            const int value = atoi(strstr(report, "Value: ") + 7);
+            if (value > 0 && value <= 26) reported = value;
+        } else if (strstr(message, "NgxDltss::") && strstr(message, tags[mode])) {
+            const char* p = strstr(message, "Preset ");
+            if (p && p[7] >= 'A' && p[7] <= 'Z' && (p[8] == 0 || p[8] <= ' '))
+                reported = p[7] - 'A' + 1;
+        }
+    }
+    if (!verbose_ngx()) return;
     std::string m(message ? message : "");
     while (!m.empty() && (m.back() == '\n' || m.back() == '\r')) m.pop_back();
     logf("ngx: %s", m.c_str());
@@ -238,11 +264,9 @@ bool ngx_init() {
     NVSDK_NGX_FeatureCommonInfo info{};
     info.PathListInfo.Path = paths.data();
     info.PathListInfo.Length = (unsigned)paths.size();
-    static const bool verbose = env_switch("RX_VK_DLSS_LOG") > 0;
-    info.LoggingInfo.LoggingCallback = verbose ? ngx_log : nullptr;
-    info.LoggingInfo.MinimumLoggingLevel = verbose ? NVSDK_NGX_LOGGING_LEVEL_ON : NVSDK_NGX_LOGGING_LEVEL_OFF;
-    // (NGX also writes its own log files into the data folder; with RX_VK_DLSS_LOG=1 its lines go to ours instead)
-    info.LoggingInfo.DisableOtherLoggingSinks = verbose;
+    info.LoggingInfo.LoggingCallback = ngx_log;
+    info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_ON;
+    info.LoggingInfo.DisableOtherLoggingSinks = true;
     NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM,
                                                               "1.0", wdata.c_str(), dev.instance, dev.physical, dev.device,
                                                               instance_proc(), vkGetDeviceProcAddr, &info);
@@ -318,20 +342,20 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     // feature alone, not M's too, whose video memory NGX would keep for seconds (issue 17). The feature drawing meanwhile
     // keeps its own preset; the first feature, or one made again after being let go, takes the row's at once)
     static constexpr uint64_t kPresetSettle = 30;
-    const unsigned preset = s.settle.pick(wanted_preset(), s.feature_preset, s.feature != nullptr, texture_frame_no(),
+    const unsigned preset = wonder ? wonder->preset : s.settle.pick(wanted_preset(), s.feature_preset, s.feature != nullptr, texture_frame_no(),
                                           kPresetSettle);
     // (the game's native HDR: State::feature_hdr. What the game presents, not the option and the swapchain: with Native
     // picked and the game's picture not PQ, the scene is LDR, and an HDR feature would get LDR colour)
     // (longshot) and DLAA before the game's bloom and tone map (vk_temporal.cpp temporal_pre_bloom): the scene's linear light,
     // past 1 at every highlight, before the exposure. The same feature takes the tone-mapped picture, made linear, in a frame
     // that runs it at the network instead
-    const bool hdr = present_native_pq.load(std::memory_order_relaxed) || temporal_hdr_input();
+    const bool hdr = wonder || present_native_pq.load(std::memory_order_relaxed) || temporal_hdr_input();
     // (for the log: which of the two it is. Not the game's native HDR: DLAA before the bloom asks for it)
-    const char* const hdr_by = present_native_pq.load(std::memory_order_relaxed) ? "the game's native HDR"
+    const char* const hdr_by = wonder ? "Wonder before tone mapping" : present_native_pq.load(std::memory_order_relaxed) ? "the game's native HDR"
                                                                                 : "DLAA before the bloom";
     if (s.feature && s.feature_ow == ow && s.feature_oh == oh && rw <= s.feature_rw && rh <= s.feature_rh &&
         rw >= s.min_rw && rh >= s.min_rh && s.feature_preset == preset && s.feature_hdr == hdr &&
-        (!native_aa || s.feature_aa))
+        s.wonder_quality == (wonder ? wonder->quality : -1) && (!native_aa || s.feature_aa))
         return *in_w = s.feature_rw, *in_h = s.feature_rh, 1;
     // (why it is made: in the log with its time, so a stall in play can be matched with one)
     char why[160];
@@ -364,7 +388,11 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     NVSDK_NGX_PerfQuality_Value mode = NVSDK_NGX_PerfQuality_Value_DLAA;
     unsigned max_w = ow, max_h = oh, min_w = ow, min_h = oh;   // (DLAA: the render size is the output's, one size)
     unsigned create_w = ow, create_h = oh;
-    if (!aa) {
+    if (wonder) {
+        mode = static_cast<NVSDK_NGX_PerfQuality_Value>(wonder->quality);
+        create_w = min_w = max_w = rw;
+        create_h = min_h = max_h = rh;
+    } else if (!aa) {
         dlss_checks::ModeRange ranges[5];
         NVSDK_NGX_PerfQuality_Value which[5];
         unsigned optimal[5][2]{};
@@ -429,7 +457,10 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
                               (hdr ? NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure : 0);
     const auto t0 = std::chrono::steady_clock::now();
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself: what this thread recorded through vk_work.h reaches cmd first)
+    reported = 0;
+    collecting = wonder ? (int)mode : -1;
     const NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT(cmd, 1, 1, &s.feature, s.params, &cp);
+    collecting = -1;
     const double made_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     note_other_work();   // (NGX's own commands, which vk_work.h does not see: the next full_barrier is not left out)
     if (NVSDK_NGX_FAILED(r) || !s.feature) {
@@ -441,6 +472,7 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
         return *fail = "its feature was not made", 0;
     }
     s.feature_rw = max_w, s.feature_rh = max_h, s.feature_ow = ow, s.feature_oh = oh, s.min_rw = min_w, s.min_rh = min_h;
+    s.wonder_quality = wonder ? wonder->quality : -1;
     s.feature_preset = preset;
     s.feature_hdr = hdr;
     s.refused = 0;
@@ -474,7 +506,10 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     // DLSS's mask of where to lean on this frame's colour, as large as the chain's inputs. Without one the parameter stays
     // null, as before)
     NVSDK_NGX_Resource_VK bias{};
-    if (reactive::Mask m; reactive::mask(cmd, f.render_w, f.render_h, f.color.width, f.color.height, f.color.view, m)) {
+    if (f.bias.view) {
+        bias = resource(f.bias, false);
+        ep.pInBiasCurrentColorMask = &bias;
+    } else if (reactive::Mask m; reactive::mask(cmd, f.render_w, f.render_h, f.color.width, f.color.height, f.color.view, m)) {
         bias = NVSDK_NGX_Create_ImageView_Resource_VK(m.view, m.image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, m.format,
                                                       m.image_width, m.image_height, false);
         ep.pInBiasCurrentColorMask = &bias;
@@ -526,7 +561,24 @@ const TemporalEngine kEngine{"NVIDIA DLSS", "DLSS", start, prepare, evaluate, re
 }  // namespace
 
 bool dlss_built() { return true; }
+int wonder_reported_preset() { return reported.load(); }
 const TemporalEngine* dlss_engine() { return &kEngine; }
+
+bool wonder_optimal(uint32_t w, uint32_t h, int index, WonderMode& mode) {
+    static constexpr NVSDK_NGX_PerfQuality_Value modes[] = {
+        NVSDK_NGX_PerfQuality_Value_UltraQuality, NVSDK_NGX_PerfQuality_Value_MaxQuality,
+        NVSDK_NGX_PerfQuality_Value_Balanced, NVSDK_NGX_PerfQuality_Value_MaxPerf,
+        NVSDK_NGX_PerfQuality_Value_UltraPerformance, NVSDK_NGX_PerfQuality_Value_DLAA};
+    if (index < 0 || index >= 6 || !w || !h || dev.props.vendorID != 0x10de || dlss_why() != DLSS_OK || !ngx_init()) return false;
+    unsigned x = 0, y = 0, xmax = 0, ymax = 0, xmin = 0, ymin = 0;
+    float sharp = 0;
+    if (NVSDK_NGX_FAILED(NGX_DLSS_GET_OPTIMAL_SETTINGS(st().caps, w, h, modes[index],
+            &x, &y, &xmax, &ymax, &xmin, &ymin, &sharp)) || !x || !y ||
+        x < xmin || y < ymin || (xmax && x > xmax) || (ymax && y > ymax) ||
+        (index == 5 ? x != w || y != h : x >= w || y >= h)) return false;
+    mode = {x, y, (int)modes[index], 0};
+    return true;
+}
 
 void dlss_instance_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all) {
     if (env_switch("RX_VK_DLSS") == 0) return;
@@ -642,8 +694,7 @@ Fg& fgs() {
 
 /// Whether DLSS-G may run in this process at all: not with DLSS off for the run (RX_VK_DLSS=0) or RX_VK_DLSS_FG=0
 bool fg_possible() {
-    static const bool yes = env_switch("RX_VK_DLSS_FG") != 0 && env_switch("RX_VK_DLSS") != 0;
-    return yes;
+    return false;   // Wondershot uses Super Resolution only.
 }
 /// Whether it is asked for now: RX_VK_DLSS_FG=1 for the run, else the Frame generation by row (read each time: it changes
 /// while the game runs)
@@ -1238,6 +1289,8 @@ void dlss_fg_close() {
 #else  // (no NGX SDK in this build: DLSS is not there)
 
 bool dlss_built() { return false; }
+bool wonder_optimal(uint32_t, uint32_t, int, WonderMode&) { return false; }
+int wonder_reported_preset() { return 0; }
 const TemporalEngine* dlss_engine() { return nullptr; }
 void dlss_probe() {}
 void dlss_retry() {}

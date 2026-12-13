@@ -13,6 +13,25 @@ struct TemporalEngine;
 
 /// Whether this build has DLSS in it (LONGSHOT_NGX)
 bool dlss_built();
+
+struct WonderMode {
+    uint32_t width = 0, height = 0;
+    int quality = -1;
+    unsigned preset = 0;
+};
+bool wonder_optimal(uint32_t w, uint32_t h, int index, WonderMode& mode);
+void wonder_feature(const WonderMode* mode);
+void wonder_settings();
+void wonder_camera_cut();
+void wonder_present(uint32_t w, uint32_t h);
+int wonder_render_size();
+bool wonder_available(int quality);
+bool wonder_active();
+bool wonder_smaa_locked();
+int wonder_effective_model();
+int wonder_reported_preset();
+void wonder_jitter(VkViewport& viewport, uint32_t w, uint32_t h);
+VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, struct Texture* depth, uint32_t w, uint32_t h);
 /// Why DLSS cannot be chosen here (the Insert menu's Upscaler row says it), DLSS_OK when it can or is not known yet
 enum DlssWhy { DLSS_OK, DLSS_NOT_BUILT, DLSS_ENV_OFF, DLSS_NEEDS_RTX, DLSS_NEEDS_DRIVER, DLSS_NO_RUNTIME,
                DLSS_RUNTIME_NOT_ASCII, DLSS_WHY_COUNT };

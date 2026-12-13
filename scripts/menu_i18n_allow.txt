@@ -2,6 +2,12 @@
 # the same in every language: product, technology and key or button names, units, variable names
 "Catmull-Rom"
 "SMAA"
+"DLSS / DLAA"
+# NVIDIA model identifiers
+"Preset M"
+"Preset K"
+"Preset J"
+"Preset L"
 "Lanczos"
 "DLSS FG"
 "FSR 3.1 FG"

@@ -11,6 +11,7 @@
 #ifndef MENU_LAYOUT_ONLY
 #include <atomic>
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
+#include "vk_dlss.h"
 #include "vk_internal.h"   // (host: its screen)
 #ifdef _WIN32
 #include <windows.h>
@@ -31,7 +32,7 @@ std::atomic<bool> smaa_enabled{false};
 }
 
 void menu_smaa_changed(int mode) { smaa_enabled.store(mode == 1, std::memory_order_relaxed); }
-bool menu_smaa_enabled() { return smaa_enabled.load(std::memory_order_relaxed); }
+bool menu_smaa_enabled() { return smaa_enabled.load(std::memory_order_relaxed) && !wonder_smaa_locked(); }
 
 #ifdef _WIN32
 HWND app_window();   // (vk_main.cpp: the game's window)
@@ -394,6 +395,14 @@ MODULE_HINTS(hn_handheld, 0, "As on a TV: the game at the Output resolution's si
              "As in the hands: the game at the console's handheld size (1536x864), lighter on the GPU.")
 } // namespace
 
+static bool smaa_locked() {
+#ifdef MENU_LAYOUT_ONLY
+    return false;
+#else
+    return opts.wonder_renderer && wonder_available(-1);
+#endif
+}
+
 MENU_MODULE(output) {
     // (the shape, then its sizes: the screen's display modes, display_modes.h; outputs_sync sets both rows' ends at the start)
     menu::tab("graphics")
@@ -429,8 +438,51 @@ MENU_MODULE(output) {
               .label = "Anti-aliasing",
               .value = &opts.anti_aliasing,
               .lo = 0, .hi = 1,
-              .choices = {"Off", "SMAA"},
-              .preset_exempt = true, .on_change = MENU_HOOK(menu_smaa_changed)}, menu::after("handheld_profile"));
+              .preset_exempt = true,
+              .locked = []() -> const char* { return smaa_locked() ? "DLSS / DLAA" : nullptr; },
+              .text = [](int v) { return std::string(!smaa_locked() && v ? "SMAA" : "Off"); },
+              .on_change = MENU_HOOK(menu_smaa_changed)}, menu::after("handheld_profile"))
+#ifndef MENU_LAYOUT_ONLY
+        .row({.key = "wonder_renderer", .label = "Upscaling",
+              .value = &opts.wonder_renderer, .hi = 1, .choices = {"Off", "NVIDIA DLSS"},
+              .preset_exempt = true, .shown = [] { return wonder_available(-1); },
+              .on_change = [](int) { wonder_settings(); }}, menu::after("handheld_profile"))
+        .row({.key = "wonder_quality", .label = "DLSS Quality",
+              .value = &opts.wonder_quality, .hi = 5, .preset_exempt = true,
+              .shown = [] { return opts.wonder_renderer == 1 && wonder_available(-1); },
+              .text = [](int v) {
+                  static const char* names[] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance", "DLAA"};
+                  return std::string(wonder_available(v) ? names[v] : "Unavailable");
+              },
+              .step_fn = [](int v, int dir) {
+                  for (int i = 0; i < 6; ++i) {
+                      v = (v + dir + 6) % 6;
+                      if (wonder_available(v)) break;
+                  }
+                  return v;
+              }, .on_change = [](int) { wonder_settings(); }}, menu::after("wonder_renderer"))
+        .row({.key = "wonder_model", .label = "DLSS Model",
+              .value = &opts.wonder_model, .hi = 3, .preset_exempt = true,
+              .shown = [] { return opts.wonder_renderer == 1 && wonder_available(opts.wonder_quality); },
+              .text = [](int v) {
+                  static const char* names[] = {"Preset M", "Preset K", "Preset L", "Preset J"};
+                  const int actual = wonder_effective_model();
+                  if (actual == 0) return std::string(names[v]) + " (?)";
+                  if (actual < 0 || 'A'+actual-1 == names[v][7]) return std::string(names[v]);
+                  char label[64];
+                  snprintf(label, sizeof label, "Preset %c (%s selected)", 'A'+actual-1, names[v]);
+                  return std::string(label);
+              }, .on_change = [](int) { wonder_settings(); }}, menu::after("wonder_quality"))
+#endif
+        ;
+#ifndef MENU_LAYOUT_ONLY
+    menu::tab("debug")
+        .section("developer")
+        .row({.key = "wonder_motion", .label = "Show motion vectors",
+              .value = &opts.wonder_motion, .choices = {"Off", "On"}, .preset_exempt = true,
+              .shown = [] { return wonder_active(); }, .on_change = [](int) { wonder_settings(); }},
+             menu::after("show_console"));
+#endif
 }
 
 } // namespace mkwvk

@@ -621,6 +621,7 @@ def main(argv=None):
         return s
 
     shader_set("crt", "gpu/vk/shaders/crt_*_comp_spv.h")
+    shader_set("wonder", "Wonder temporal motion")
     shader_set("smaa", "gpu/vk/shaders/smaa_*_comp_spv.h")
     for name, about in (("fsr3", "gpu/vk/shaders/fsr3_*_comp_spv.h"), ("all", "crt, smaa, fsr3 and host")):
         shader_set(name, about).add_argument("--spirv-val", help="spirv-val, to validate each FSR 3.1 module")
@@ -635,6 +636,8 @@ def main(argv=None):
         return 0
     if a.cmd in ("crt", "all"):
         local_compute_shaders("crt", CRT_SHADERS, a.glslang, a.check)
+    if a.cmd in ("wonder", "all"):
+        local_compute_shaders("wonder", ("wonder_flow",), a.glslang, a.check)
     if a.cmd in ("smaa", "all"):
         local_compute_shaders("smaa", SMAA_SHADERS, a.glslang, a.check)
     if a.cmd in ("fsr3", "all"):
