@@ -30,6 +30,14 @@ def main():
     failure = block(body, "&made[i]); r != VK_SUCCESS) {")
     if "failed.insert({p.key, p.variant});" not in failure:
         raise SystemExit("a failed compute pipeline is not remembered")
+    # (#3826: a compile stopped while it waited for its turn was not refused; it returns first, keeping nothing, and play
+    # builds it again. Any other failure is remembered before its return)
+    cancel = failure.find("if (compute_turn_cancelled) {")
+    if cancel >= 0:
+        cancelled = block(failure, "if (compute_turn_cancelled) {")
+        if "failed.insert" in cancelled or "return false;" not in cancelled:
+            raise SystemExit("a compile stopped while it waited for its turn must return without being remembered as failed")
+        failure = failure.replace(cancelled, "")
     if failure.index("failed.insert") > failure.index("return false;"):
         raise SystemExit("the failure is remembered after the return")
     print("a mesh fallback program whose compute pipeline failed is not compiled again: ok")

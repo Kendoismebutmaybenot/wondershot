@@ -58,9 +58,35 @@ def check_source():
         callers[m.group(1)].append(line)
     if sorted(callers["guarded_compute_held"]) != sorted(["return create_cached(guarded_compute_held, ci, pl);",
                                                           "return guarded_compute_held(cache, ci, out);",
-                                                          "if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {"]):
-        raise SystemExit("guarded_compute_held is reached by something else than the three gated callers: %r"
+                                                          "if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {",
+                                                          "if (!asking.busy && create_cached(guarded_compute_held, &ask, &hit) == VK_SUCCESS) return *pl = hit, VK_SUCCESS;"]):
+        raise SystemExit("guarded_compute_held is reached by something else than the three gated callers and the caches' ask: %r"
                          % callers["guarded_compute_held"])
+    # (Longshot #3826: where the gate is on, the caches are asked first, a compile refused: a cached pipeline takes no turn)
+    ask = cached[cached.index("compute_compiles().on()"):cached.index("const ComputeTurn turn(*ci);")]
+    if "ask.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;" not in ask:
+        raise SystemExit("cached_compute's ask of the caches may compile beside the gate")
+    # (Longshot #3826: AMD's proprietary driver gated by the memory on any PC, its budget worked out again at each batch; the
+    # Windows memory the least of the free and the commit left; Intel, RADV and NVIDIA's rules as they were)
+    gate_fn = function(draw, "compute_gate::Gate& compute_compiles() {")
+    amd = gate_fn[gate_fn.index("} else if (dev.policy.compute_gate_amd) {"):]
+    for needle in ("const uint64_t avail = memory_available_mb();", "const uint64_t budget = compute_gate::budget_for(avail);",
+                   "gate.set(0, true, budget, true);"):
+        if needle not in amd[:amd.index("\n        }")]:
+            raise SystemExit("compute_compiles: the AMD branch lacks " + needle)
+    for needle in ("} else if (dev.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) {",
+                   "} else if (dev.facts.radv() && compute_gate::radv_by_memory(dev.facts.integrated(), dev.facts.ram >> 20)) {"):
+        if needle not in gate_fn:
+            raise SystemExit("compute_compiles lost " + needle)
+    if gate_fn.count("gate.set(0, true, budget, true);") != 3 or gate_fn.count("gate.set(") != 4:
+        raise SystemExit("compute_compiles: a GPU other than Intel Mesa, small-RAM RADV APUs and AMD's driver is gated by default")
+    policy = (ROOT / "gpu/vk/device_policy.h").read_text(encoding="utf-8")
+    if "p.compute_gate_amd = f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;" not in policy:
+        raise SystemExit("device_policy: compute_gate_amd is not AMD's proprietary driver alone")
+    if "compute_gate::windows_available_mb(m.ullAvailPhys >> 20, m.ullAvailPageFile >> 20)" not in function(draw, "uint64_t memory_available_mb() {"):
+        raise SystemExit("memory_available_mb on Windows does not take the commit left")
+    if "return compute_gate::weight_amd(compute_pinned(ci), compute_described.fallback);" not in function(draw, "uint64_t compute_weight(const VkComputePipelineCreateInfo& ci) {"):
+        raise SystemExit("compute_weight does not weigh AMD's compiles by weight_amd")
     # (the two wrappers: guarded_compute_held, which counts the driver running out of memory, and extern_guarded_compute,
     # which asks once more without the optimizer when the driver refuses the optimized build, #1874)
     wrapper_lines = ("return note_out_of_memory(guarded_compute(cache, ci, pl));", "VkResult r = guarded_compute(cache, ci, pl);",
@@ -85,8 +111,8 @@ def check_source():
     turn = draw[draw.index("struct ComputeTurn {"):draw.index("VkResult cached_compute(")]
     for needle, why in (("VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) ? nullptr : &compute_compiles()",
                          "a create call that only asks the caches waits for a turn (a dispatch asks on the replay's thread)"),
-                        ("gate->enter(weight, memory_available_mb, [] { return prepare_stopped(); })",
-                         "a wait at the gate does not end when the preparation is stopped, or does not read the memory"),
+                        ("gate->enter(weight, memory_available_mb, [] {\n                return prepare_stopped() || (compute_turn_cancel && compute_turn_cancel->load(std::memory_order_relaxed));",
+                         "a wait at the gate does not end when the preparation or its pass is stopped, or does not read the memory"),
                         ("gate->leave(weight);", "a turn is not given back, or not its weight"),
                         ("weight(compute_weight(ci))", "a compile is not weighed by compute_weight"),
                         ("if (compute_gate::trims(gated, held_ms)) malloc_trim(0);",
@@ -136,11 +162,11 @@ def check_source():
                         ("} else if (dev.facts.radv() && compute_gate::radv_by_memory(dev.facts.integrated(), dev.facts.ram >> 20)) {",
                          "the gate's default is no longer RADV's on an integrated GPU with little RAM (radv_by_memory), whose "
                          "memory is the system's"),
-                        ("gate.set(0, true, budget);", "the default does not look at the memory"),
+                        ("gate.set(0, true, budget, true);", "the default does not look at the memory, or not again at each batch"),
                         ("compute_gate::budget_for(avail)", "the default budget is not the memory's")):
         if needle not in gate:
             raise SystemExit(why)
-    if gate.count("gate.set(0, true, budget);") != 2 or gate.count("gate.set(") != 3:
+    if gate.count("gate.set(0, true, budget, true);") != 3 or gate.count("gate.set(") != 4:
         raise SystemExit("the gate is set somewhere else: any other GPU must keep no limit unless RX_VK_COMPUTE_AT_ONCE asks")
 
 
