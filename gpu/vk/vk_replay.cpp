@@ -37,6 +37,7 @@
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
 #include "status_line.h"
 #include "vk_reflex.h"
+#include "part_feedback.h"   // (RX_VK_PART_ADAPTIVE=feedback: later parts sized by the outstanding recordings)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
@@ -117,6 +118,9 @@ uint64_t rec_seq = 0;                       // (the recordings submitted so far;
 // (RX_VK_RECORDER_PARTS) the highest number on the recordings' timeline whose submit is made, or held with RX_VK_BATCH: a part's
 // submit is the recorder's, after the render thread has put its recording where the waiters find it (map_recording)
 std::atomic<uint64_t> rec_seq_sent{0};
+// (Longshot #3903) a recording's submit was refused: the timeline has a hole, so the outstanding count it gives no longer means
+// what RX_VK_PART_ADAPTIVE=feedback reads it as. Its conservative middle size for the rest of the run (maybe_split)
+std::atomic<bool> part_feedback_refused{false};
 void note_seq_sent(uint64_t seq) {
     uint64_t was = rec_seq_sent.load(std::memory_order_relaxed);
     while (seq > was && !rec_seq_sent.compare_exchange_weak(was, seq, std::memory_order_release, std::memory_order_relaxed)) {}
@@ -340,6 +344,7 @@ void queue_flush_locked() {   // (dev.present_mu held)
     const VkResult res = vkQueueSubmit2(dev.queue, 1, &si, VK_NULL_HANDLE);
     static int failures;
     if (res != VK_SUCCESS && failures++ < 8) logf("vk: batched submit %llu failed (%d)", (unsigned long long)batch_next, (int)res);
+    if (res != VK_SUCCESS) part_feedback_refused.store(true, std::memory_order_release);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (res == VK_SUCCESS && pend.any_signal) note_timeline_sent(pend.signal);
     batch_flushed = batch_next;
@@ -1069,6 +1074,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     r.submitted = res == VK_SUCCESS;
     static int failures;
     if (res != VK_SUCCESS && failures++ < 8) logf("vk: submit %llu failed (%d)", (unsigned long long)r.value, (int)res);
+    if (res != VK_SUCCESS) part_feedback_refused.store(true, std::memory_order_release);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (res == VK_SUCCESS && signal_value) note_timeline_sent(signal.value);
 }
@@ -1124,6 +1130,7 @@ void part_submit(const PartSubmit& s) {
             r.submitted = res == VK_SUCCESS;
             static std::atomic<int> failures{0};
             if (res != VK_SUCCESS && failures++ < 8) logf("vk: submit %llu failed (%d)", (unsigned long long)r.value, (int)res);
+            if (res != VK_SUCCESS) part_feedback_refused.store(true, std::memory_order_release);
             if (res == VK_ERROR_DEVICE_LOST) device_lost();   // (the recorder's too: the report, then the process ends)
             if (res == VK_SUCCESS && s.signal_value) note_timeline_sent(s.value);
         }
@@ -2272,7 +2279,46 @@ bool draw_pass_open();   // (vk_draw.cpp)
 namespace {
 struct {
     int64_t at_pass_end = 0, ceiling = 0;
+    int64_t levels[4]{}, unread = 0;   // (RX_VK_PART_ADAPTIVE=feedback: the parts sized at each level, the samples that read nothing)
 } part_st;
+/// (Longshot #3903) RX_VK_PART_ADAPTIVE: 0 the fixed thresholds (Wondershot's default), 5 feedback. The switch read once and
+/// logged; HOS_AB=RX_VK_PART_ADAPTIVE=5 (or 0) flips it within one run, read once a recording, so a recording's parts follow
+/// one rule (scripts/perf.py ab)
+int part_feedback_mode() {
+    static const int base = [] {
+        const int m = part_feedback::parse_mode(getenv("RX_VK_PART_ADAPTIVE"));
+        logf("vk: replay parts: RX_VK_PART_ADAPTIVE=%d before A/B overrides (%s)", m,
+             m == 5 ? "feedback: a recording's later parts sized by the recordings outstanding" : "fixed thresholds");
+        return m;
+    }();
+    static uint64_t read_for = ~0ull;
+    static int mode = 0;
+    const uint64_t part = rec_cur ? rec_cur->part : 0;
+    if (part != read_for) {
+        read_for = part;
+        const int v = host && host->version >= 36 && host->ab_value ? host->ab_value("RX_VK_PART_ADAPTIVE", base) : base;
+        mode = v == 5 ? 5 : 0;
+    }
+    return mode;
+}
+/// (replay_mu held) The feedback level of recording part's later parts: the recordings submitted and not done, sampled once a
+/// recording, without a recorder boundary (the timeline's value needs none, and a boundary in deferred mode would drain the
+/// recorder's ring). With the hand-off by part only the parts the recorder has submitted count; a direct submit has been made
+/// by the time the next part starts, so rec_seq counts it. A refused submit or a failed query: the conservative middle
+int feedback_level(uint64_t part, int parts) {
+    static part_feedback::PartFeedback feedback;
+    return feedback.choose(part, parts, [](uint64_t& sent, uint64_t& done) {
+        if (!rec_timeline || part_feedback_refused.load(std::memory_order_acquire)) return part_st.unread++, false;
+        sent = rec::parts_wanted() ? rec_seq_sent.load(std::memory_order_acquire) : rec_seq;
+        const bool read = (::vkx::vkGetSemaphoreCounterValue)(dev.device, rec_timeline, &done) == VK_SUCCESS;
+        if (!read) part_st.unread++;
+        static bool told = false;   // (that feedback ran at all: a run whose recordings never reach a third part never samples)
+        if (!told && read)
+            told = true, logf("vk: replay parts: feedback's first sample: %llu recordings outstanding (%s submission)",
+                              (unsigned long long)(sent > done ? sent - done : 0), rec::parts_wanted() ? "threaded" : "direct");
+        return read;
+    });
+}
 void maybe_split(VkCommandBuffer& cmd) {
     static const int64_t kPartMin = std::max<int64_t>(1, env_int("RX_VK_PART_MIN", 120)),
                          kPartMax = std::max<int64_t>(kPartMin, env_int("RX_VK_PART_MAX", 512));
@@ -2280,14 +2326,27 @@ void maybe_split(VkCommandBuffer& cmd) {
     // idle ~4.9 ms a frame before a frame's first recording with a draw, against 3 ms of work. Ended at the first pass end
     // past RX_VK_PART_FIRST draws, so it costs no pass; 0: as long as any other. An RX 580 was even with it, 19 Nov)
     static const int64_t kPartFirst = std::clamp<int64_t>(env_int("RX_VK_PART_FIRST", 32), 0, kPartMin);
-    const int64_t need = rec_parts == 0 && kPartFirst ? kPartFirst : kPartMin;
-    if (++part_work < need || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
+    const bool can_split = rec_cur && rec_parts + 1 < kMaxParts && !dump_on();
+    int64_t need = rec_parts == 0 && kPartFirst ? kPartFirst : kPartMin;
+    // (RX_VK_PART_ADAPTIVE=feedback, Longshot #3903: from the third part, once it has the work to end, the outstanding
+    // recordings choose kPartMin, twice it or kPartMax. Not on the last part allowed, which ends no part)
+    int level = 0;
+    if (part_feedback_mode() == 5 && can_split && rec_parts >= 2 && part_work + 1 >= kPartMin)
+        level = feedback_level(rec_cur->part, rec_parts), need = part_feedback::threshold(level, kPartMin, kPartMax);
+    if (++part_work < need || !can_split) return;
     const bool ceiling = part_work >= kPartMax;
     if (!ceiling && draw_pass_open()) return;   // (the next place the game ends its pass)
     (ceiling ? part_st.ceiling : part_st.at_pass_end)++;
-    if ((part_st.ceiling + part_st.at_pass_end) % 20000 == 0)
+    if (level) part_st.levels[std::min(level, 3)]++;
+    if (const int64_t ended = part_st.ceiling + part_st.at_pass_end; ended % 20000 == 0 || ended == 2000) {
         logf("vk: a submission's parts ended: %lld where the game had ended its render pass, %lld at %lld draws",
              (long long)part_st.at_pass_end, (long long)part_st.ceiling, (long long)kPartMax);
+        if (part_feedback_mode() == 5)
+            logf("vk: replay parts: feedback sized %lld parts at %lld, %lld at %lld, %lld at %lld draws; %lld samples read "
+                 "nothing (the conservative middle)", (long long)part_st.levels[1], (long long)part_feedback::threshold(1, kPartMin, kPartMax),
+                 (long long)part_st.levels[2], (long long)part_feedback::threshold(2, kPartMin, kPartMax), (long long)part_st.levels[3],
+                 (long long)kPartMax, (long long)part_st.unread);
+    }
     if (part_ends_before_draw()) {   // (at the next plain draw: replay(). The submission's end comes first when none follows)
         part_end_wanted = true;
         return;

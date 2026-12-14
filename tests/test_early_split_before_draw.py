@@ -50,14 +50,32 @@ static const uint32_t the_vendor = (uint32_t)strtoul(getenv("VENDOR") ? getenv("
 static struct {
     struct { uint32_t vendorID; } props;
     struct { bool split_before_draw, split_ub_flush; } policy;
+    int device = 0;
 } dev = {{the_vendor}, {policy_flag("RX_VK_SPLIT_BEFORE_DRAW", the_vendor == 0x8086), policy_flag("RX_VK_SPLIT_UBFLUSH", the_vendor != 0x8086)}};
 [[maybe_unused]] static bool pools_mirrored() { return false; }
 static bool dump_on() { return false; }
 // (maybe_split ends a part where the game has ended its render pass, from RX_VK_PART_MIN draws, and at RX_VK_PART_MAX
 // wherever it is: here a pass is always open, so a part ends at the ceiling, by its count, as it did every RX_VK_CHUNK)
-static bool draw_pass_open() { return true; }
-static struct { int64_t at_pass_end = 0, ceiling = 0; } part_st;
+static bool pass_open = true;   // (feedback's cases: the game's pass ended, so a part ends at its threshold)
+static bool draw_pass_open() { return pass_open; }
+static struct { int64_t at_pass_end = 0, ceiling = 0; int64_t levels[4]{}, unread = 0; } part_st;
 static void logf(const char*, ...) {}
+#include "part_feedback.h"
+namespace part_feedback = mkwvk::part_feedback;
+namespace rec { static bool threaded = false; static bool parts_wanted() { return threaded; } }
+static uint64_t rec_seq = 10;                       // (direct: ten submitted, five of them done)
+static std::atomic<uint64_t> rec_seq_sent{0};       // (handed off by part: those the recorder has submitted)
+static int rec_timeline = 1;
+static std::atomic<bool> part_feedback_refused{false};
+static struct { int version; int (*ab_value)(const char*, int); }* host = nullptr;   // (no HOS_AB here)
+static constexpr int VK_SUCCESS = 0;
+static int samples = 0, drains = 0;
+static bool query_fails = false;
+namespace vkx {
+static int vkGetSemaphoreCounterValue(int, int, uint64_t* done) { ++samples; *done = 5; return query_fails ? -4 : VK_SUCCESS; }
+}
+// (vk_work.h's form: a recorder boundary, which in deferred mode drains the ring. Feedback's sample must not take it)
+#define vkGetSemaphoreCounterValue(...) (++drains, ::vkx::vkGetSemaphoreCounterValue(__VA_ARGS__))
 struct Recording { VkCommandBuffer cmd = 0; uint64_t part = 0; };
 static std::vector<std::vector<uint32_t>> parts;   // (the ops each part recorded)
 static Recording recs[64];
@@ -92,6 +110,7 @@ void split_part(VkCommandBuffer& cmd);
 void early_split(VkCommandBuffer& cmd);
 /* COUNTERS */
 /* BEFORE_DRAW */
+/* FEEDBACK */
 /* MAYBE_SPLIT */
 /* SPLIT_PART */
 /* EARLY_SPLIT */
@@ -132,7 +151,29 @@ static bool begins_plain(size_t i) { return parts[i].empty() || parts[i][0] == N
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     const std::string gap(20, 'd');   // (past RX_VK_READBACK_EARLY_GAP's 16 draws)
-    if (mode == "before-draw") {   // (Intel, or RX_VK_SPLIT_BEFORE_DRAW=1)
+    if (mode == "feedback" || mode == "direct" || mode == "fixed" || mode == "refused" || mode == "query" || mode == "cap") {
+        // (Longshot #3903) five recordings submitted directly are outstanding (ten sent, five done); handed off by part only
+        // five have reached the recorder's submit, and all five are done
+        pass_open = false;
+        rec::threaded = mode != "direct";
+        rec_seq_sent = rec::threaded ? 5 : 0;
+        part_feedback_refused = mode == "refused";
+        query_fails = mode == "query";
+        if (mode == "cap") {
+            replay_stream(std::string(32 + 120 * kMaxParts, 'd'));
+            check(parts.size() == (size_t)kMaxParts && samples == kMaxParts - 3, "no sample on the last allowed part");
+        } else {
+            replay_stream(std::string(32 + 120 + 240 + 1, 'd'));
+            check(drains == 0, "a progress read leaves the recorder's deferred commands queued");
+            // (threaded: nothing outstanding, 120; direct: five outstanding, but the third part is capped at level 2, 240;
+            // refused submit or failed query: the conservative middle, 240; fixed: as before, 120)
+            const size_t third = mode == "feedback" || mode == "fixed" ? 120 : 240;
+            check(parts.size() >= 4 && parts[0].size() == 32 && parts[1].size() == 120 && parts[2].size() == third,
+                  "the third part's length follows the outstanding work on the active path");
+            const int want = mode == "fixed" || mode == "refused" ? 0 : mode == "direct" || mode == "query" ? 1 : 2;
+            check(samples == want, "one timeline read per recording's eligible part (" + std::to_string(samples) + ")");
+        }
+    } else if (mode == "before-draw") {   // (Intel, or RX_VK_SPLIT_BEFORE_DRAW=1)
         int w = replay_stream(gap + "W" + "ccmmd" + "ddd");
         check(parts.size() == 2, "the writer's part ended once");
         check(w == 0 && parts[0].size() == 25, "it ran on over the dispatches and mesh draws after the writer, to the plain draw");
@@ -185,6 +226,7 @@ def main():
         raise SystemExit("FAIL: replay() no longer ends a writer's part through early_split")
     src = (FIXTURE.replace("/* COUNTERS */", between(replay, "std::atomic<int64_t> st_early_splits{0};", "/// The recording's part ends here"))
            .replace("/* BEFORE_DRAW */", block(replay, "bool part_ends_before_draw() {"))
+           .replace("/* FEEDBACK */", block(replay, "int part_feedback_mode() {") + "\n" + block(replay, "int feedback_level(uint64_t part, int parts) {"))
            .replace("/* MAYBE_SPLIT */", block(replay, "void maybe_split(VkCommandBuffer& cmd) {"))
            .replace("/* SPLIT_PART */", block(replay, "void split_part(VkCommandBuffer& cmd) {"))
            .replace("/* EARLY_SPLIT */", block(replay, "void early_split(VkCommandBuffer& cmd) {"))
@@ -197,12 +239,18 @@ def main():
             ("at-once", dict(base, VENDOR="0x1002")),                                    # (the Steam Deck's AMD APU)
             ("at-once", dict(base, VENDOR="0x8086", RX_VK_SPLIT_BEFORE_DRAW="0")),       # (Intel with the rule off)
             ("off", dict(base, VENDOR="0x8086")), ("off", dict(base, VENDOR="0x1002")))
+    # (Longshot #3903, RX_VK_PART_ADAPTIVE=feedback: threaded and direct submission, the fallbacks, the last part allowed;
+    # the default (unset) keeps the fixed thresholds. And every earlier case again with feedback on)
+    fb = dict(base, VENDOR="0x10de", RX_VK_SPLIT_BEFORE_DRAW="0", RX_VK_PART_ADAPTIVE="feedback")
+    runs += tuple((m, fb) for m in ("feedback", "direct", "refused", "query", "cap")) + (
+        ("fixed", dict(base, VENDOR="0x10de", RX_VK_SPLIT_BEFORE_DRAW="0")),)
+    runs += tuple((m, dict(e, RX_VK_PART_ADAPTIVE="feedback")) for m, e in runs[:6])
     with tempfile.TemporaryDirectory(prefix="early-split-") as tmp:
         tmp = Path(tmp)
         c, exe = tmp / "split.cpp", tmp / ("split.exe" if os.name == "nt" else "split")
         c.write_text(src, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-                        "-Wno-unused-parameter", str(c), "-o", str(exe)], check=True)
+                        "-Wno-unused-parameter", "-I" + str(ROOT / "gpu/vk"), str(c), "-o", str(exe)], check=True)
         for mode, env in runs:
             print("--", mode, "vendor", env["VENDOR"], " ".join("%s=%s" % (k, v) for k, v in env.items() if k.startswith("RX_VK_")))
             r = subprocess.run([str(exe), mode], capture_output=True, text=True, timeout=60, env=env)

@@ -94,6 +94,7 @@ uint64_t rec_part_next = 0;
 std::map<uint64_t,uint64_t> part_rec;
 std::condition_variable rec_map_cv;
 std::atomic<bool> pend_held{false};
+std::atomic<bool> part_feedback_refused{false};   // (#3903: a refused submit turns RX_VK_PART_ADAPTIVE's feedback to its middle size)
 std::multimap<uint64_t,uint64_t> value_rec;
 std::set<uint64_t> rec_open_values;
 struct { std::vector<VkCommandBufferSubmitInfo> cbs;uint64_t signal=0,rec=0;bool any_signal=false;uint64_t reflex=0; } pend;
