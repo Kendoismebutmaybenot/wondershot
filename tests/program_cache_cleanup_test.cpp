@@ -142,7 +142,7 @@ void module_id_learned(uint64_t, uint64_t, VkShaderModule) {}   // (shader modul
 void descriptor_arrays_note(const Program&) {}   // (the census of indexed descriptor arrays, vk_programs.cpp: none here)
 #include "cache_functions.inc"
 
-void save(uint64_t key, bool empty_second = false, int bad_answer = 0) {
+void save(uint64_t key, bool empty_second = false, int bad_answer = 0, uint8_t answer = 1) {
     Program program;
     program.key = key;
     program.stages.emplace_back();
@@ -154,7 +154,7 @@ void save(uint64_t key, bool empty_second = false, int bad_answer = 0) {
     program.stages[1].vk_stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     program.stages[1].info.handle_programs = {{1, 2}};
     program.stages[1].info.texture_descriptors = {0};
-    program.answers.push_back({1, 0, 1, false});   // (a fitting answer: stage 1's one texture)
+    program.answers.push_back({1, 0, answer, false});   // (a fitting answer: stage 1's one texture)
     // (the file is passed around: an answer naming a stage or slot the program does not have is refused)
     if (bad_answer == 1) program.answers.push_back({7, 0, 1, false});
     if (bad_answer == 2) program.answers.push_back({1, 3, 1, false});
@@ -186,7 +186,8 @@ int main(int argc, char** argv) {
     if (scenario == "second" || scenario == "mixed") fail_at = 2;
     if (scenario == "truncated") --disk_records.at(7).back().size;
     if (scenario == "mixed") {
-        save(7); // A valid variant after the failing variant, under the same key.
+        save(7, false, 0, 2); // A valid variant after the failing variant, under the same key (another answer: the same
+                              // program is kept once, Longshot #3870).
         save(9); // An independent key must also remain usable.
     }
     std::vector<std::unique_ptr<Program>> programs;
