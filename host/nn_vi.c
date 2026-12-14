@@ -749,12 +749,11 @@ static float wonder_camera_scroll_delta(float delta, float ratio) {
     return fminf(fmaxf(delta*scale,-0.75f*ratio),0.75f*ratio);
 }
 
-void hos_wonder_camera_scroll_after(Ctx *c, uint64_t node, uint64_t pcam, uint32_t y_bits, uint32_t speed_bits) {
-    if(!pcam) return;
+void hos_wonder_camera_scroll_after(Ctx *c, uint64_t node, uint32_t speed_bits) {
     const float ratio=wonder_camera_load_float(c,node+0x104);
     if(!(ratio>0.01f && ratio<0.99f)) return;
-    float before_y,before_speed;
-    memcpy(&before_y,&y_bits,4);memcpy(&before_speed,&speed_bits,4);
+    float before_speed;
+    memcpy(&before_speed,&speed_bits,4);
     const float speed=wonder_camera_load_float(c,node+0xf4);
     const float delta=speed-before_speed;
     if(fabsf(delta)>1e-6f) {
@@ -763,18 +762,27 @@ void hos_wonder_camera_scroll_after(Ctx *c, uint64_t node, uint64_t pcam, uint32
         const float fixed=before_speed+fminf(fmaxf(k*(target-before_speed),-0.1f),0.1f);
         uint32_t bits;memcpy(&bits,&fixed,4);recomp_store32_sp(c,node+0xf4,bits);
     }
-    const float overshoot=wonder_camera_load_float(c,node+0xac);
-    if(fabsf(overshoot)<1.5f*ratio-1e-3f) return;
-    const float after_y=wonder_camera_load_float(c,pcam+0x2c);
-    const float step_y=after_y-before_y;
-    const float fixed_step=wonder_camera_scroll_delta(step_y,ratio);
-    const float extra=fixed_step-step_y;
-    if(fabsf(extra)<=1e-6f) return;
-    const float fixed_y=before_y+fixed_step;
-    const float target_y=wonder_camera_load_float(c,pcam+0x38)+extra;
-    uint32_t bits;memcpy(&bits,&fixed_y,4);recomp_store32_sp(c,pcam+0x2c,bits);
-    memcpy(&bits,&target_y,4);recomp_store32_sp(c,pcam+0x38,bits);
+}
 
+/* 8043e240 passes this vector to 8043fe70 (pcam+28), then reloads it
+   for the target (+34), view update and both controller outputs (+328,
+   +330). Correct once before publication so every consumer gets the same Y. */
+void hos_wonder_camera_position(Ctx *c, uint64_t node, uint64_t pcam, uint64_t position) {
+    if (fps_max() <= 60) return;
+    const float ratio = wonder_camera_load_float(c, node + 0x104);
+    if (!(ratio > 0.01f && ratio < 0.99f)) return;
+    const float overshoot = wonder_camera_load_float(c, node + 0xac);
+    const float cap = 1.5f * ratio;
+    if (!(fabsf(overshoot) >= cap - 1e-3f)) return;
+    const float before = wonder_camera_load_float(c, pcam + 0x2c);
+    const float step = wonder_camera_load_float(c, position + 4) - before;
+    const float native = cap * -expm1f(-0.6931471805599453f * ratio);
+    if (!(step * overshoot > 0 && fabsf(step) >= 0.5f * native &&
+          fabsf(step) <= native + 1e-3f)) return;
+    const float fixed = before + wonder_camera_scroll_delta(step, ratio);
+    uint32_t bits;
+    memcpy(&bits, &fixed, sizeof bits);
+    recomp_store32_sp(c, position + 4, bits);
 }
 
 /* Switch 1's keep-jump workaround, with the Switch 2 player layout. Keep history per node/owner.

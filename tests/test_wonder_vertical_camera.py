@@ -42,28 +42,42 @@ static void number(void*a,float v){memcpy(a,&v,4);}
 """
 
 CAMERA_CASES = r"""int main(void){
- Ctx c={0};uint8_t node[1024]={0},pcam[512]={0};uint64_t n=(uint64_t)node,p=(uint64_t)pcam;
- float before=100.0f,speed=0.0f;uint32_t ybits,sbits;memcpy(&ybits,&before,4);memcpy(&sbits,&speed,4);
- const float rates[]={240,144,120,90};
- for(int j=0;j<4;j++){
-  float r=60.0f/rates[j];float native=1.5f*r*(1.0f-powf(.5f,r));
+ Ctx c={0};uint8_t node[1024]={0},pcam[512]={0},pending[12]={0};
+ uint64_t n=(uint64_t)node,p=(uint64_t)pcam,q=(uint64_t)pending;
+ const int rates[]={60,90,120,137,144,240};
+ for(int j=0;j<6;j++){
+  rate=rates[j];
+  float r=60.0f/rate,native=1.5f*r*(1.0f-powf(.5f,r));
   for(int dir=-1;dir<=1;dir+=2){
-   number(node+0x104,r);number(node+0xac,dir*1.5f*r);number(node+0xf4,0);
-   number(pcam+0x2c,before+dir*native);number(pcam+0x38,120.0f+dir*native);
-   hos_wonder_camera_scroll_after(&c,n,p,ybits,sbits);
-   float dy=wonder_camera_load_float(&c,p+0x2c)-before;
-   assert(fabsf(dy*rates[j]-dir*45.0f)<0.002f);
-   assert(fabsf(wonder_camera_load_float(&c,p+0x38)-(120.0f+dir*.75f*r))<.0001f);
+   number(node+0x104,r);
+   float before=100.0f;
+   for(int i=0;i<rate;i++){
+    number(node+0xac,dir*1.5f*r);
+    number(pcam+0x2c,before);
+    number(pending+4,before+dir*native);
+    hos_wonder_camera_position(&c,n,p,q);
+    float next=wonder_camera_load_float(&c,q+4);
+    assert(fabsf((next-before)*rate-dir*45.0f)<0.003f);
+    assert(wonder_camera_load_float(&c,p+0x2c)==before);
+    before=next;
+   }
+   assert(fabsf(before-100.0f-dir*45.0f)<.003f);
+   const float ignored[]={0,.00001f,.45f*native,-native,1.25f*native,native};
+   for(int k=0;k<6;k++){
+    number(node+0xac,dir*(k==5?.5f:1.5f)*r);
+    number(pcam+0x2c,100);
+    float y=100+dir*ignored[k];
+    number(pending+4,y);
+    hos_wonder_camera_position(&c,n,p,q);
+    assert(wonder_camera_load_float(&c,q+4)==y);
+   }
+   number(node+0xf4,0.01f);
+   hos_wonder_camera_scroll_after(&c,n,0);
+   float speed=wonder_camera_load_float(&c,n+0xf4);
+   assert(fabsf(speed-.01f/r)<1e-6f);
   }
  }
- for(int gate=1;gate<3;gate++){
-  number(node+0x104,gate==1?1.0f:.25f);number(node+0xac,gate==2?0.0f:.375f);
-  number(node+0xf4,0);number(pcam+0x2c,100.03f);number(pcam+0x38,120.03f);
-  hos_wonder_camera_scroll_after(&c,n,p,ybits,sbits);
-  assert(wonder_camera_load_float(&c,p+0x2c)==100.03f);
- }
- assert(fabsf(wonder_camera_scroll_delta(100.0f,.25f)-.1875f)<.00001f);
- puts("PASS: saturated vertical tracking is 45 units/sec at 90/120/144/240 FPS in both directions; target stays aligned; 60-FPS/unsaturated movement unchanged; descending correction continues after the float ends");
+ puts("PASS: vertical tracking +/-45 units/s, tiny, opposite, fast and uncapped pans, speed at 60/90/120/137/144/240");
 }
 """
 
@@ -99,6 +113,11 @@ FLOAT_CASES = r"""int main(void) {
 """
 
 def check_patches():
+    calc = "void f_8043d320(Ctx *__restrict A64_NOESC c) {\n"
+    setter = "c->x[30] = 0x8043e244ULL; f_8043fe70(c);"
+    out = oot_patches.patch_wonder_camera_follow(calc + setter + "\n}\n")
+    assert out.index("0x80134728ULL") < out.index("hos_wonder_camera_position(c,") < out.index(setter)
+    assert oot_patches.patch_wonder_camera_follow(out) == out
     for head, patch, calls in (
         (oot_patches.WONDER_SCROLL_HEAD, oot_patches.patch_wonder_camera_follow,
          ("hos_wonder_camera_scroll_owner(c,", "hos_wonder_camera_scroll_after(c,")),
@@ -121,8 +140,9 @@ def main():
     check_patches()
     source = (ROOT / "host/nn_vi.c").read_text(encoding="utf-8")
     common = block(source, "static float wonder_camera_load_float(")
-    camera = common + "\n" + block(source, "static float wonder_camera_scroll_delta(")
+    camera = "static int rate; static int fps_max(void){return rate;}\n" + common + "\n" + block(source, "static float wonder_camera_scroll_delta(")
     camera += "\n" + block(source, "void hos_wonder_camera_scroll_after(")
+    camera += "\n" + block(source, "void hos_wonder_camera_position(")
     begin = source.index("static SRWLOCK wonder_float_lock")
     end = source.index("volatile uint64_t hos_wonder_step_probe", begin)
     gravity = common + "\n" + source[begin:end]

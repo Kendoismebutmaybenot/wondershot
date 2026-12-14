@@ -647,10 +647,26 @@ def patch_wonder_camera_follow(s):
 # Switch 2 CourseCameraScroll::update_, verified by its call to GameCourseCamera::calc.
 WONDER_SCROLL_HEAD = "void f_801346e0(Ctx *__restrict A64_NOESC c) {\n"
 WONDER_SCROLL_DECL = ("extern uint64_t hos_wonder_camera_scroll_owner(Ctx *, uint64_t);\n"
-                     "extern void hos_wonder_camera_scroll_after(Ctx *, uint64_t, uint64_t, uint32_t, uint32_t);\n")
+                     "extern void hos_wonder_camera_scroll_after(Ctx *, uint64_t, uint32_t);\n")
 
 
 def patch_wonder_camera_scroll(s):
+    # calc also runs outside CourseCameraScroll. Save the caller before its
+    # first BL, and adjust the pending vector just before the position setter.
+    calc = "void f_8043d320(Ctx *__restrict A64_NOESC c) {\n"
+    setter = "c->x[30] = 0x8043e244ULL; f_8043fe70(c);"
+    if calc in s and "wonder_scroll_caller" not in s:
+        start = s.index(calc)
+        end = s.find("\nvoid f_", start + len(calc))
+        body = s[start:end if end >= 0 else len(s)]
+        if body.count(setter) != 1:
+            raise RuntimeError("Unexpected Switch 2 camera position setter")
+        s = s.replace(calc, calc + "    const uint64_t wonder_scroll_caller = c->x[30];\n", 1)
+        s = s.replace(setter, (
+            "    if (wonder_scroll_caller == 0x80134728ULL) {\n"
+            "        extern void hos_wonder_camera_position(Ctx *, uint64_t, uint64_t, uint64_t);\n"
+            "        hos_wonder_camera_position(c,c->x[19],c->x[0],c->x[1]);\n"
+            "    }\n" + setter), 1)
     start=s.find(WONDER_SCROLL_HEAD)
     if start<0 or "hos_wonder_camera_scroll_owner(c," in s:
         return s
@@ -663,10 +679,9 @@ def patch_wonder_camera_scroll(s):
     wrapper=(WONDER_SCROLL_HEAD+
         "    const uint64_t node=c->x[0];\n"
         "    const uint64_t pcam=hos_wonder_camera_scroll_owner(c,node);\n"
-        "    const uint32_t y=pcam?recomp_load32(c,pcam+0x2c):0;\n"
         "    const uint32_t speed=pcam?recomp_load32(c,node+0xf4):0;\n"
         "    wonder_camera_scroll_original(c);\n"
-        "    if(pcam) hos_wonder_camera_scroll_after(c,node,pcam,y,speed);\n}\n")
+        "    if(pcam) hos_wonder_camera_scroll_after(c,node,speed);\n}\n")
     original="static void wonder_camera_scroll_original(Ctx *__restrict A64_NOESC c) {\n"
     result=s[:start]+body.replace(WONDER_SCROLL_HEAD,original,1)+"\n"+wrapper+s[end:]
     return result.replace('#include "a64.h"\n','#include "a64.h"\n'+WONDER_SCROLL_DECL,1)
