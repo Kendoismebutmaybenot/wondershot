@@ -89,6 +89,27 @@ def check_source():
         fail.append("prepare does not choose DLAA's mode by dlss_checks::dlaa_feature")
     if "k < 0 && full" not in prep:
         fail.append("prepare: a full-size DLSS frame no scaled mode holds no longer falls back to DLAA's mode")
+    # (Wondershot: Wonder's own DLSS/DLAA is warmed at its input size, kept through loads, and the first resolve says whether
+    # it took the warmed feature; prepare refuses any other size in Wonder mode, Longshot #3599)
+    if "wonder_active() && !ur::is_dlss(temporal_mode())) return wonder_prewarm(cmd);" not in warm:
+        fail.append("temporal_prewarm does not hand Wonder's DLSS to wonder_prewarm")
+    wwarm = block(temporal, "void wonder_prewarm(VkCommandBuffer cmd)")
+    for needle in ("renderSize.load()", "dlss_ngx_ready()", "if (s.asked) return void(done = true);", ">= 200) return;",
+                   "frame - seen_since < 30", "++warmed_n >= 4", "wonder_feature(&m);",
+                   "engine->prepare(cmd, w, h, wc.ow, wc.oh, wc.quality == 5,", "warm.reset = true;",
+                   "engine->evaluate(cmd, warm)", "evaluated at %ux%u"):
+        if needle not in wwarm:
+            fail.append("wonder_prewarm no longer has: " + needle)
+    if wwarm.index("dlss_ngx_ready()") > wwarm.index("std::lock_guard lk(s.mu);"):
+        fail.append("wonder_prewarm asks NGX after taking the chain's lock")
+    idle = block(temporal, "void temporal_idle()")
+    if "if (temporal_wanted()) return;" not in idle or "if (wonder_active()) {" not in idle or \
+            "|| !vram_pressure::upscaler_goes(used, allowed, block_free)) return;" not in idle:
+        fail.append("temporal_idle lets Wonder's feature go while Wonder's DLSS is on and VRAM is not tight")
+    if "the first gameplay upscale, %ux%u -> %ux%u" not in block(temporal, "VkImageView wonder_resolve("):
+        fail.append("wonder_resolve does not log the first gameplay upscale")
+    if "rw != wonder->width || rh != wonder->height" not in prep:
+        fail.append("prepare does not refuse a frame that is not Wonder's input size")
     if "void upscalers_probe_start() { probe_upscalers_soon(); }" not in menu:
         fail.append("vk_menu.cpp: upscalers_probe_start is not the start-up screen's probe")
     if fail:

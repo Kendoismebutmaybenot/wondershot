@@ -37,4 +37,11 @@ inline bool shadow_fits(uint64_t n, uint64_t used, uint64_t allowed, uint64_t bl
     return allocated(used, block_free) + n <= allowed / 100 * 90 && used + n <= allowed / 100 * 97;
 }
 
+/// Whether an upscaler kept through a loading screen (Wonder's DLSS feature, vk_temporal.cpp temporal_idle) is let go: at the
+/// shadows' lines, VRAM tight. Kept otherwise: made again it costs the first frame after the load 17-31 ms (RTX 5070 Ti, 4K),
+/// while its few hundred MB matter only where the next area's textures need them
+inline bool upscaler_goes(uint64_t used, uint64_t allowed, uint64_t block_free) {
+    return shadows_go(used, allowed, block_free);
+}
+
 } // namespace mkwvk::vram_pressure

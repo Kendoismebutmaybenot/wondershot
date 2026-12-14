@@ -36,7 +36,7 @@ struct NVSDK_NGX_DLSS_Create_Params {
     } Feature;
     unsigned InFeatureCreateFlags = 0;
 };
-struct WonderMode { int quality; unsigned preset; };
+struct WonderMode { unsigned width = 0, height = 0; int quality = -1; unsigned preset = 0; };
 const WonderMode* wonder = nullptr;
 int reported = 0, collecting = -1;
 struct State {
@@ -107,18 +107,65 @@ int call(unsigned rw, unsigned rh, unsigned& iw, unsigned& ih, bool native = fal
 int main() {
     {
         reset();
-        WonderMode choice{1,13};
+        WonderMode choice{2007,840,1,13};
         wonder = &choice;
         unsigned iw = 0, ih = 0;
         assert(call(2007,840,iw,ih) == 2);
         assert(state.feature_hdr && state.feature_preset == 13 && state.wonder_quality == 1);
         assert(iw == 2007 && ih == 840 && captured.Feature.InWidth == iw);
         assert(call(2007,840,iw,ih) == 1);
-        choice = {2,11};
+        choice = {2293,960,2,11};
         assert(call(2293,960,iw,ih) == 2 && state.feature_preset == 11);
-        choice = {5,11};
+        choice = {3440,1440,5,11};
         assert(call(3440,1440,iw,ih,true) == 2 && state.feature_aa);
         assert(iw == 3440 && ih == 1440);
+        wonder = nullptr;
+    }
+    {   // Wonder at 3840x2160 (Longshot #3599): made and evaluated at the mode's input size, never the output's
+        reset();
+        const char* why = nullptr;
+        unsigned iw = 0, ih = 0;
+        WonderMode quality{2560, 1440, NVSDK_NGX_PerfQuality_Value_MaxQuality, 13};
+        wonder = &quality;
+        // the warm-up's call and the first gameplay resolve's: one feature at 2560x1440 for 3840x2160
+        assert(prepare(0, 2560, 1440, 3840, 2160, false, &iw, &ih, &why) == 2 && creations == 1);
+        assert(captured.Feature.InWidth == 2560 && captured.Feature.InHeight == 1440);
+        assert(captured.Feature.InTargetWidth == 3840 && captured.Feature.InTargetHeight == 2160);
+        assert(captured.Feature.InPerfQualityValue == NVSDK_NGX_PerfQuality_Value_MaxQuality && iw == 2560 && ih == 1440);
+        assert(prepare(0, 2560, 1440, 3840, 2160, false, &iw, &ih, &why) == 1 && creations == 1);
+        // a transient full-size frame (after DLAA, or before the game follows the mode) is refused, the feature kept
+        assert(prepare(0, 3840, 2160, 3840, 2160, false, &iw, &ih, &why) == 0 && creations == 1 && state.feature);
+        assert(state.feature_rw == 2560 && state.feature_rh == 1440 && why);
+        // a smaller stray size is refused too: the feature is not one that holds a range
+        assert(prepare(0, 1920, 1080, 3840, 2160, false, &iw, &ih, &why) == 0 && creations == 1);
+        // a mode change: the old mode's frames are refused, the new mode's size makes one feature at it
+        WonderMode perf{1920, 1080, NVSDK_NGX_PerfQuality_Value_MaxPerf, 13};
+        wonder = &perf;
+        assert(prepare(0, 2560, 1440, 3840, 2160, false, &iw, &ih, &why) == 0 && creations == 1);
+        assert(prepare(0, 1920, 1080, 3840, 2160, false, &iw, &ih, &why) == 2 && creations == 2);
+        assert(captured.Feature.InWidth == 1920 && captured.Feature.InHeight == 1080);
+        // DLAA stays native: the output's size, DLAA's mode
+        WonderMode dlaa{3840, 2160, NVSDK_NGX_PerfQuality_Value_DLAA, 13};
+        wonder = &dlaa;
+        assert(prepare(0, 1920, 1080, 3840, 2160, true, &iw, &ih, &why) == 0 && creations == 2);
+        assert(prepare(0, 3840, 2160, 3840, 2160, true, &iw, &ih, &why) == 2 && creations == 3);
+        assert(captured.Feature.InWidth == 3840 && captured.Feature.InHeight == 2160 && state.feature_aa);
+        assert(captured.Feature.InPerfQualityValue == NVSDK_NGX_PerfQuality_Value_DLAA);
+        // back from DLAA to Quality: its full-size frames refused, the Quality feature made at 2560x1440
+        wonder = &quality;
+        assert(prepare(0, 3840, 2160, 3840, 2160, false, &iw, &ih, &why) == 0 && creations == 3);
+        assert(prepare(0, 2560, 1440, 3840, 2160, false, &iw, &ih, &why) == 2 && creations == 4);
+        assert(captured.Feature.InWidth == 2560 && captured.Feature.InHeight == 1440 && !state.feature_aa);
+        // an output change (windowed 2560x1440): made again for it
+        WonderMode small{1707, 960, NVSDK_NGX_PerfQuality_Value_MaxQuality, 13};
+        wonder = &small;
+        assert(prepare(0, 1707, 960, 2560, 1440, false, &iw, &ih, &why) == 2 && creations == 5);
+        assert(captured.Feature.InTargetWidth == 2560 && captured.Feature.InWidth == 1707);
+        // presets K, L, M all kept: the model row's preset reaches the feature
+        for (unsigned p : {11u, 12u, 13u}) {
+            small.preset = p;
+            assert(prepare(0, 1707, 960, 2560, 1440, false, &iw, &ih, &why) == 2 && state.feature_preset == p);
+        }
         wonder = nullptr;
     }
     for (unsigned p : {11u, 12u, 13u}) for (bool hdr : {false, true}) {

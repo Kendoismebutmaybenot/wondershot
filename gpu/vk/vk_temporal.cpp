@@ -53,6 +53,7 @@
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -80,6 +81,7 @@
 #include "vk_fsr3_inputs.h"   // (longshot: take_motion, this chain's motion for FSR 3.1's frame interpolation)
 #include "vk_fsr3fi.h"        // (frames_wanted: that interpolation is asked for)
 #include "vk_fsr4.h"
+#include "vram_pressure.h"   // (Wonder's DLSS feature let go at a loading screen only when VRAM is tight)
 #include "vk_xess.h"
 #include "xess_rules.h"
 #include "vk_menu.h"
@@ -1221,6 +1223,14 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
         wonder_fail(why ? why : "feature creation");
         return {};
     }
+    {   // (the first gameplay resolve: its size, and whether the feature made ahead (wonder_prewarm) took it)
+        static bool first = true;
+        if (first) {
+            first = false;
+            logf("vk: Wonder %s: the first gameplay upscale, %ux%u -> %ux%u: %s", wc.quality == 5 ? "DLAA" : "DLSS", w, h, wc.ow,
+                 wc.oh, ready == 1 ? "the feature made ahead took it" : "its feature made in this frame");
+        }
+    }
     const int actual = wonder_reported_preset();
     if (actual)
         modelOverride = actual;
@@ -1328,7 +1338,21 @@ void temporal_idle() {
     // (longshot, a stutter: kept too while DLSS or FSR 4 is still the Upscaler's choice. Each area change's loading screen has no
     // gameplay upscale for 2 s and more, and DLSS's feature let go then would be made again at the next area's first frame:
     // 44-78 ms of the replay thread at every area entry. Let go once the row leaves them)
+    // (Wonder's DLSS/DLAA is not the Upscaler row's: kept while it is on too, or a loading screen's 2 s drop it and the next
+    // area's first frame makes it again, and a feature made ahead at the title (wonder_prewarm) is gone before play)
     if (temporal_wanted()) return;
+    // (Wonder: kept unless VRAM is tight, at the write-back shadows' lines (vram_pressure.h upscaler_goes); then let go while
+    // nothing is upscaled, the textures of the next area before it. The next gameplay frame makes it again)
+    if (wonder_active()) {
+        uint64_t used = 0, allowed = 0, block_free = 0;
+        if (!vram_usage(&used, &allowed, &block_free) || !vram_pressure::upscaler_goes(used, allowed, block_free)) return;
+        static int told = 0;
+        if (told++ < 8)
+            logf("vk: Wonder DLSS: VRAM is tight (%llu MB of %llu allowed really allocated, the driver's count %llu MB): its feature "
+                 "let go while nothing is upscaled (%llu frames); the next gameplay frame makes it again",
+                 (unsigned long long)(vram_pressure::allocated(used, block_free) >> 20), (unsigned long long)(allowed >> 20),
+                 (unsigned long long)(used >> 20), (unsigned long long)(now - s.asked));
+    }
     if (s.drawing) {
         logf("vk: %s: not used for 120 frames (the last at frame %llu, now %llu): what it made and its images let go; "
              "the next upscale with it makes them again", s.drawing->name, (unsigned long long)s.asked, (unsigned long long)now);
@@ -1358,6 +1382,87 @@ void temporal_note_present(uint32_t width, uint32_t height) {
     prewarm_present.store((uint64_t)width << 32 | height, std::memory_order_relaxed);
 }
 
+// (Wonder's DLSS/DLAA, the Upscaling row's: its feature made ahead too, in a light frame before the first gameplay resolve,
+// at Wonder's input size for the selected mode (DLAA: the output's), as wonder_resolve will ask for it, so the first gameplay
+// frame takes it (Longshot #3599: a feature first evaluated at the full output keeps full-size buffers, and presets L and M
+// cost what those hold). Made again when the mode, model or output changes before play, the row held 30 frames; four at most)
+namespace {
+void wonder_prewarm(VkCommandBuffer cmd) {
+    static bool done = false;
+    static std::array<uint32_t, 4> seen{}, warmed{};
+    static uint64_t seen_since = 0;
+    static int warmed_n = 0;
+    if (done) return;
+    const unsigned size = renderSize.load();
+    if (!size) return;   // (Wonder's DLSS off, or not available at this output)
+    const int ngx = dlss_ngx_ready();
+    if (ngx < 0) return;   // (NGX not started yet)
+    if (ngx == 0) return void(done = true);
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    if (s.asked) return void(done = true);   // (a gameplay resolve ran already: it made its own)
+    const uint64_t frame = texture_frame_no();
+    const std::array<uint32_t, 4> key{wc.settings, wc.ow, wc.oh, size};
+    if (key != seen) seen = key, seen_since = frame;
+    if (prewarm_draws.load(std::memory_order_relaxed) >= 200) return;   // (not a light frame)
+    if (frame - seen_since < 30 || key == warmed || wc.quality < 0 || wc.quality > 5) return;
+    const auto* engine = dlss_engine();
+    if (!engine) return void(done = true);
+    warmed = key;
+    if (++warmed_n >= 4) done = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint32_t w = size & 65535u, h = size >> 16;
+    auto m = wc.modes[wc.quality];
+    m.preset = presets[wc.model];
+    struct Disturbed {
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    full_barrier(cmd);
+    uint32_t iw = 0, ih = 0;
+    const char* why = nullptr;
+    wonder_feature(&m);
+    const int ready = engine->prepare(cmd, w, h, wc.ow, wc.oh, wc.quality == 5, &iw, &ih, &why);
+    wonder_feature(nullptr);
+    const char* const kind = wc.quality == 5 ? "DLAA" : "DLSS";
+    if (ready <= 0) {
+        logf("vk: Wonder %s: not made ahead (%s)", kind, why ? why : "not now");
+        return;
+    }
+    s.drawing = engine;   // (temporal_idle keeps it while Wonder's DLSS is on)
+    s.holding = true;
+    wc.valid = false;     // (the first gameplay resolve starts a new history)
+    constexpr auto rgba = VK_FORMAT_R16G16B16A16_SFLOAT, rg = VK_FORMAT_R16G16_SFLOAT;
+    constexpr VkImageUsageFlags cleared = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!make_image(cmd, s.color, rgba, w, h, cleared) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, w, h, cleared) ||
+        !make_image(cmd, s.motion, rg, w, h, cleared) || !make_image(cmd, s.output, rgba, wc.ow, wc.oh, cleared) ||
+        !make_image(cmd, wc.bias, VK_FORMAT_R8_UNORM, w, h, cleared)) {
+        logf("vk: Wonder %s: made ahead, its images were not", kind);
+        return;
+    }
+    // (one evaluation, a new history, on cleared images: NGX's first-evaluation work done here. Its picture goes nowhere)
+    full_barrier(cmd);
+    const VkClearColorValue zero{};
+    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    for (const Image* im : {&s.color, &s.depth, &s.motion, &s.output, &wc.bias})
+        vkCmdClearColorImage(cmd, im->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+    full_barrier(cmd);
+    TemporalFrame warm{};
+    warm.color = s.color.shown(), warm.depth = s.depth.shown(), warm.motion = s.motion.shown(), warm.output = s.output.shown();
+    warm.bias = wc.bias.shown();
+    warm.render_w = w, warm.render_h = h;
+    warm.reset = true;
+    warm.jitter_phases = (uint32_t)dlss_jitter_phases(w, h, wc.ow, wc.oh);
+    const bool evaluated = engine->evaluate(cmd, warm);
+    full_barrier(cmd);
+    const int actual = wonder_reported_preset();
+    logf("vk: Wonder %s: its feature made ahead of the first gameplay frame for %ux%u, evaluated at %ux%u (%s, preset %c%s, "
+         "%.1f ms, a light frame%s; RX_VK_DLSS_PREWARM)",
+         kind, wc.ow, wc.oh, w, h, qualities[wc.quality], 'A' + (actual ? actual : int(m.preset)) - 1,
+         actual ? " NGX reported" : " hint", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+         evaluated ? ", one evaluation" : ", its evaluation failed");
+}
+}  // namespace
+
 void temporal_prewarm(VkCommandBuffer cmd) {
     static bool probed = false;   // (the replay thread's alone)
     if (!probed) {
@@ -1371,6 +1476,8 @@ void temporal_prewarm(VkCommandBuffer cmd) {
     // (made again when the Upscaler row or the presented size changes before the game's first 3D frame: a player who picks
     // DLSS over DLAA at the title gets DLSS's feature, not a DLAA one made for nothing. The row held for 30 frames first, so
     // stepping through it makes none; four at the most)
+    // (Wonder's own DLSS/DLAA, not the Upscaler row's: its feature, at its input size)
+    if (cmd && temporal_prewarm_on() && wonder_active() && !ur::is_dlss(temporal_mode())) return wonder_prewarm(cmd);
     static bool done = false;
     static int warmed_mode = -1, seen_mode = -1, warmed_n = 0;
     static uint64_t warmed_pic = 0, seen_since = 0;

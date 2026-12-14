@@ -353,6 +353,16 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     // (for the log: which of the two it is. Not the game's native HDR: DLAA before the bloom asks for it)
     const char* const hdr_by = wonder ? "Wonder before tone mapping" : present_native_pq.load(std::memory_order_relaxed) ? "the game's native HDR"
                                                                                 : "DLAA before the bloom";
+    // (Wonder: the feature is made for its mode's input size alone (NGX's optimal size, the output's for DLAA), and
+    // evaluated only there. Any other frame, a full-size one after DLAA or one the game draws before following a new
+    // mode, is refused before the feature is touched: NGX keeps the buffers of a feature's largest evaluation and never
+    // shrinks them, and presets L and M cost what those hold (Longshot #3599))
+    if (wonder && wonder->width && (rw != wonder->width || rh != wonder->height)) {
+        static char refused[96];
+        snprintf(refused, sizeof refused, "the render size %ux%u is not Wonder's input size %ux%u", rw, rh, wonder->width,
+                 wonder->height);
+        return *fail = refused, 0;
+    }
     if (s.feature && s.feature_ow == ow && s.feature_oh == oh && rw <= s.feature_rw && rh <= s.feature_rh &&
         rw >= s.min_rw && rh >= s.min_rh && s.feature_preset == preset && s.feature_hdr == hdr &&
         s.wonder_quality == (wonder ? wonder->quality : -1) && (!native_aa || s.feature_aa))
@@ -478,7 +488,8 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     s.refused = 0;
     s.feature_aa = mode == NVSDK_NGX_PerfQuality_Value_DLAA;
     s.features_made++;
-    logf("vk: NVIDIA DLSS: feature create size %ux%u (recommended), input resources %ux%u", create_w, create_h, max_w, max_h);
+    logf("vk: NVIDIA DLSS: feature create size %ux%u (%s), input resources %ux%u", create_w, create_h,
+         wonder ? "Wonder's input size" : "recommended", max_w, max_h);
     if (s.features_made > 1) perf_event(perf_report::kDlssRecreated);   // (made again in play: a stall)
     logf("vk: NVIDIA DLSS: feature %llu made (%s; frame %llu, %.1f ms of CPU): %ux%u (%ux%u to %ux%u) -> %ux%u, mode %d, "
          "preset %c%s%s%s%s", (unsigned long long)s.features_made, why, (unsigned long long)texture_frame_no(), made_ms, rw, rh,

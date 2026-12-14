@@ -9,6 +9,7 @@
 using mkwvk::vram_pressure::allocated;
 using mkwvk::vram_pressure::shadow_fits;
 using mkwvk::vram_pressure::shadows_go;
+using mkwvk::vram_pressure::upscaler_goes;
 
 int main() {
     const uint64_t MB = 1 << 20;
@@ -42,6 +43,13 @@ int main() {
     CHECK(!shadow_fits(shadows, 9400 * MB, allowed, 3000 * MB));             // (9,800 MB: 98%, where they came back before)
     CHECK(shadow_fits(shadows, 9300 * MB, allowed, 3000 * MB));              // (9,700 MB: 97%)
     CHECK(!shadows_go(9700 * MB, allowed, 3000 * MB));                       // (and there they stay)
+    // (Wonder's DLSS feature through a loading screen, at the same lines: kept on a 16 GB card with a full texture cache whose
+    // blocks hold free space, let go only near the limit, and kept where no budget is known)
+    CHECK(!upscaler_goes(15200 * MB, 15995 * MB, 6000 * MB));   // (95% count, 57% really allocated: kept)
+    CHECK(!upscaler_goes(7000 * MB, 7900 * MB, 0));             // (8 GB card, 88.6%: kept)
+    CHECK(upscaler_goes(7600 * MB, 7900 * MB, 0));              // (96.2% really allocated: let go)
+    CHECK(upscaler_goes(7850 * MB, 7900 * MB, 2000 * MB));      // (the driver's count past 99%: let go)
+    CHECK(!upscaler_goes(7850 * MB, 0, 0));                     // (no budget known: kept)
     std::printf("PASS: the shadows go by what is really allocated\n");
     return 0;
 }
