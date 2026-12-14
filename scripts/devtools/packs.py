@@ -875,6 +875,9 @@ def cmd_rt(a):
 
 
 def is_cache(name):
+    # (Wondershot's renderer writes the same caches under wondershot_ names: gpu/vk/cache_names.h)
+    if name.startswith("wondershot_"):
+        name = "longshot_" + name[len("wondershot_"):]
     return name in CACHES or bool(PLAY_FILES.fullmatch(name))
 
 

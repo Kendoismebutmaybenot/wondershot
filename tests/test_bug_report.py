@@ -7,17 +7,19 @@ Checked:
 
 - the report's folder holds report.txt, both logs and the picture, and nothing else; no file in it names the home folder,
   the user's name as a folder, or the game folder's path;
-- report.txt's sections are the issue form's (.forgejo/ISSUE_TEMPLATE/1-game-problem.yml), read as an issue's are (a
-  ### heading each), the GPU as written and the system naming its OS; its link fills in the form's own fields
-  (Forgejo's field:<id> query, for ids the form has) and stays within 2000 characters: more switches than fit are
-  counted, not listed;
+- report.txt's sections are read as an issue's are (a ### heading each), the GPU as written and the system naming its OS;
+  its link opens Wondershot's bug form (.github/ISSUE_TEMPLATE/wondershot_bug.yml) and fills in its own fields (GitHub's
+  <id>= query: the version, the platform, the course and the evidence), never a switch, and stays within 2000 characters;
+- the logs are found under Wondershot's names (logs/wondershot.log, wondershot.1.log) and copied under them, and in a
+  folder an older build left (logs/longshot_log.txt, longshot_log.1.txt) under those; the first line names the version as
+  "wondershot <version>", or an older build's "longshot <version>";
 - where the player is comes from the last map line (host/hos_main.c logs them), the run before's crash line is named;
 - the switches set are listed by name, and a value only when it is a number, a size or on/off and its name holds none of
   TOKEN, KEY, ROOM, SECRET, PASS, SERVER, USER: paths, addresses, scripts and secrets are left out; other variables are not
   listed; the link carries the switches' names and never a value;
 - a log over 10 MB keeps its start and its end, and what is in its middle still counts; a log with NUL bytes (in a line,
   or a run of them at its end, as a power cut leaves) is copied byte for byte, and what follows a NUL still counts;
-- started from a terminal (no log file), the run before's log is the game folder's longshot_log.txt, and without a frame
+- started from a terminal (no log file), the run before's log is the game folder's wondershot.log, and without a frame
   the report says it has no picture; a picture that comes after the report went without it is removed again; a second
   report in the same second gets a folder of its own; a folder that cannot be made is reported with the system's reason;
 - the wiring: the Gameplay tab's row and its help, the press, the picture asked of shot_ask (its own image, copied from the
@@ -233,19 +235,15 @@ def wiring():
     report = (ROOT / "gpu" / "vk" / "vk_bug_report.cpp").read_text(encoding="utf-8")
     listed = re.search(r"prefixes\[\] = \{([^}]*)\}", report[report.index("std::string switches("):]).group(1)
     check(listed == allowed, "the report lists switches by %s, longshot_env.txt takes %s" % (listed, allowed))
-    form = (ROOT / ".forgejo" / "ISSUE_TEMPLATE" / "1-game-problem.yml").read_text(encoding="utf-8")
-    check(not (ROOT / ".github" / "ISSUE_TEMPLATE").exists(), "the GitHub issue forms are back beside Forgejo's")
-    for label in ("Longshot version", "Where in the game", "Graphics card and driver version", "CPU, RAM and operating system",
-                  "Changes from the defaults", "longshot_log.txt", "Screenshots or video"):
-        check("label: " + label + "\n" in form, "the issue form has no field " + label)
-    # (every field the link fills is one of the form's, by the name Forgejo reads: field:<id>)
-    filled = re.findall(r'"&field:([a-z]+)="', report)
-    check(sorted(filled) == ["gpu", "settings", "system", "version", "where"], "the link fills in %s" % filled)
-    check(not re.search(r'"&(?!field:)[a-z]+="', report), "the link has a part Forgejo does not fill a field from")
+    form = (ROOT / ".github" / "ISSUE_TEMPLATE" / "wondershot_bug.yml").read_text(encoding="utf-8")
+    # (every field the link fills is one of Wondershot's bug form's, by the name GitHub reads: <id>=)
+    filled = re.findall(r'"&([a-z]+)="', report)
+    check(sorted(filled) == ["evidence", "location", "platform", "version"], "the link fills in %s" % filled)
     for field in filled:
         check("id: " + field + "\n" in form, "the issue form has no field id " + field)
-    check('kForm = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"'
-          in report, "the link does not open the game problem form")
+    check('kForm = "https://github.com/Kendoismebutmaybenot/wondershot/issues/new?template=wondershot_bug.yml"' in report,
+          "the link does not open Wondershot's bug form")
+    check("magicbean.dev" not in report, "the report sends Wonder's bugs to Longshot's tracker")
 
 
 def main():
@@ -271,39 +269,39 @@ def main():
         sep = "\\" if windows else "/"
         home_as = "%USERPROFILE%" if windows else "~"
         (game_path / "logs").mkdir()   # (the game folder's logs/: host/game_layout.c)
-        now_log = game_path / "logs" / "longshot_log.txt"
+        now_log = game_path / "logs" / "wondershot.log"
         now_log.write_text(
-            "[hos host] longshot " + VERSION + "\n"
+            "[hos host] wondershot " + VERSION + "\n"
             "[hos sead::MainThread] fs: mounted content: -> " + home + sep + "Games" + sep + "Longshot" + sep + "romfs\n"
             "[hos sead::MainThread] fs: mounted save: -> " + home + "/Games/Longshot/user\\save\\5a3c\n"
             "[hos MainThread] vk: pipeline cache /run/media/" + user + "/SD/Longshot/mkw_vk_pipelines.bin (1 KB)\n"
             "[hos Main] map: KokiriForest_Child (child)\n"
             "[hos host] Malice and alice123 stay, as /x/alice123/ does\n"
             "[hos Main] map: HyruleField_Child (child)\n", encoding="utf-8")
-        (game_path / "logs" / "longshot_log.1.txt").write_text(
-            "[hos host] longshot v2.0.14\n"
+        (game_path / "logs" / "wondershot.1.log").write_text(
+            "[hos host] wondershot v2.0.14\n"
             "[hos sead::MainThread] fs: mounted content: -> " + home + sep + "Games" + sep + "Longshot" + sep + "romfs\n"
             "[hos Main] map: Market_Child (child)\n"
             "[hos host] CRASH: exception 0xc0000005 (read 0x0, guest 0x0) at longshot+0x1234\n"
             "[hos host] CRASH: thread Main, sp 0x1000\n", encoding="utf-8")
 
-        # 1. started from its icon: this run logs to longshot_log.txt, the one before is longshot_log.1.txt; a picture comes
+        # 1. started from its icon: this run logs to wondershot.log, the one before is wondershot.1.log; a picture comes
         folders, out = run(exe, "picture", game, str(now_log), home, user, windows)
         check(len(folders) == 1 and folders[0].startswith("bug-reports" + sep), "no report folder: %s" % out)
         folder = game_path / folders[0]
         files = files_of(folder)
-        check(set(files) == {"report.txt", "longshot_log.txt", "longshot_log.1.txt", "picture.png"},
+        check(set(files) == {"report.txt", "wondershot.log", "wondershot.1.log", "picture.png"},
               "the folder holds %s" % sorted(files))
         check(set(p.name for p in (game_path / "bug-reports").iterdir()) == {folder.name}, "more than the report's folder")
         no_private(files, home, user, game)
-        copy = files["longshot_log.txt"]
+        copy = files["wondershot.log"]
         for kept in (home_as + sep + "Games" + sep + "Longshot" + sep + "romfs", home_as + "/Games/Longshot/user\\save",
                      "/run/media/<user>/SD/Longshot", "Malice and alice123 stay, as /x/alice123/ does"):
             check(kept in copy, "the copy of this run's log does not read " + kept)
         check(len(copy.splitlines()) == len(now_log.read_text(encoding="utf-8").splitlines()), "lines lost in the copy")
         report = files["report.txt"]
         answer = lambda name: section(report, name)
-        check(answer("Longshot version") == VERSION, "the version: " + answer("Longshot version"))
+        check(answer("Wondershot version") == VERSION, "the version: " + answer("Wondershot version"))
         gpu = answer("Graphics card")
         check(gpu == "NVIDIA GeForce RTX 4090, NVIDIA 580.95.05", "the GPU reads %r" % gpu)
         check(os_of(answer("CPU, RAM and operating system")) == "Linux / SteamOS", "the system's OS")
@@ -320,16 +318,16 @@ def main():
         for unwanted in ("PATH=", "SECRET_TOKEN", "=C:", "93127", "58213", "47731", "hunter2", "192.168", "relay.example", "47732",
                          "1234567890123", "1:INS"):
             check(unwanted not in report, "report.txt holds " + unwanted)
-        logs = answer("longshot_log.txt")
-        check("longshot v2.0.14" in logs and "CRASH: exception 0xc0000005" in logs, "the logs' section: " + logs)
+        logs = answer("wondershot.log")
+        check("Wondershot v2.0.14" in logs and "CRASH: exception 0xc0000005" in logs, "the logs' section: " + logs)
         check("picture.png" in answer("Screenshots or video"), "the picture is not named")
-        link = report[report.index("https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"):].split()[0]
-        for part in ("&field:version=v2.1.0-rc.3-39-gbdfe09c%20%28source%20763271ad%29", "&field:gpu=NVIDIA%20GeForce%20RTX%204090",
-                     "&field:where=HyruleField_Child%20%28child%29", "&field:system=", "&field:settings=Upscaler", "HOS_HEADLESS", "RX_VK_MENU_SCRIPT"):
-            check(part in link, "the link does not fill in " + part)
-        check("%3D" not in link and not any(v in link for v in ("93127", "58213", "hunter2", "192.168", "3840x2160", "1%3AINS")),
-              "the link carries a switch's value: " + link)
-        check(len(link) <= 2000 and "in short" not in report, "the link: %d characters" % len(link))
+        link = report[report.index("https://github.com/Kendoismebutmaybenot/wondershot/issues/new?template=wondershot_bug.yml"):].split()[0]
+        q = parse_qs(urlsplit(link).query)
+        check(q["version"] == [VERSION] and q["location"] == ["HyruleField_Child (child)"] and
+              q["platform"] == ["Windows" if windows else "Linux"] and "wondershot.log" in q["evidence"][0], "the link: " + link)
+        check(not any(v in link for v in ("HOS_HEADLESS", "RX_VK_MENU_SCRIPT", "93127", "58213", "hunter2", "192.168", "3840x2160")),
+              "the link carries a switch: " + link)
+        check(len(link) <= 2000, "the link: %d characters" % len(link))
         check(any("menu: bug report written to " + folders[0] in ln for ln in out), "nothing logged: %s" % out)
 
         # 2. the menu's way: on a thread, its state read each frame; no frame comes, so no picture
@@ -345,21 +343,21 @@ def main():
         check("LATE removed (asked for the report's own picture.png)" in out and "picture.png" not in files and
               "No picture" in section(files["report.txt"], "Screenshots or video"), "a late picture: %s %s" % (out, sorted(files)))
 
-        # 3. started from a terminal: no log file this run; the run before's is the game folder's longshot_log.txt
+        # 3. started from a terminal: no log file this run; the run before's is the game folder's wondershot.log
         folders, out = run(exe, "terminal", game, "", home, user, windows)
         check(len(folders) == 2 and folders[0] != folders[1] and all(folders), "two reports in a second: %s" % folders)
         files = files_of(game_path / folders[0])
-        check(set(files) == {"report.txt", "longshot_log.1.txt"}, "from a terminal the folder holds %s" % sorted(files))
-        check("HyruleField_Child" in files["longshot_log.1.txt"], "the run before's log is not the game folder's last one")
+        check(set(files) == {"report.txt", "wondershot.1.log"}, "from a terminal the folder holds %s" % sorted(files))
+        check("HyruleField_Child" in files["wondershot.1.log"], "the run before's log is not the game folder's last one")
         report = files["report.txt"]
-        check("terminal" in section(report, "Where in the game") and "terminal" in section(report, "longshot_log.txt"),
+        check("terminal" in section(report, "Where in the game") and "terminal" in section(report, "wondershot.log"),
               "the report does not say where this run's log is")
         no_private(files, home, user, game)
 
         # 4. a log over 10 MB: its first MB and its last 9 MB, and the map in its middle still counts
         big = tmp / "big.log"
         with open(big, "w", encoding="utf-8", newline="\n") as f:
-            f.write("[hos host] longshot " + VERSION + "\n")
+            f.write("[hos host] wondershot " + VERSION + "\n")
             filler = "[hos host] vk: status: " + "x" * 100 + " " + home + "/Games\n"
             for _ in range(60000):
                 f.write(filler)
@@ -368,26 +366,22 @@ def main():
                 f.write(filler)
             f.write("[hos host] the last line\n")
         folders, out = run(exe, "big", game, str(big), home, user, windows)
-        copy_path = game_path / folders[0] / "longshot_log.txt"
+        copy_path = game_path / folders[0] / "wondershot.log"
         copy = copy_path.read_text(encoding="utf-8")
         check(copy_path.stat().st_size <= (10 << 20) + 4096, "the long log's copy is %d bytes" % copy_path.stat().st_size)
-        check(copy.startswith("[hos host] longshot " + VERSION) and copy.endswith("[hos host] the last line\n") and
+        check(copy.startswith("[hos host] wondershot " + VERSION) and copy.endswith("[hos host] the last line\n") and
               "of this log's middle left out here" in copy, "the long log's copy lost its start, its end or the note")
         report = (game_path / folders[0] / "report.txt").read_text(encoding="utf-8")
         check(section(report, "Where in the game").startswith("DeathMountainTrail_Child (child)"), "the middle's map")
         check(home not in copy, "the long log's copy names the home folder")
 
-        # 4b. more switches than a link takes: the link stays within 2000 characters and carries the options and how many
-        # switches there are; report.txt lists them all
+        # 4b. many switches: the link stays within 2000 characters and carries none of them; report.txt lists them all
         folders, out = run(exe, "many", game, str(now_log), home, user, windows)
         report = (game_path / folders[0] / "report.txt").read_text(encoding="utf-8")
-        link = report[report.index("https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"):].split()[0]
-        check(len(link) <= 2000, "the link with 98 switches: %d characters" % len(link))
+        link = report[report.index("https://github.com/Kendoismebutmaybenot/wondershot/issues/new?template=wondershot_bug.yml"):].split()[0]
+        check(len(link) <= 2000 and "RX_TEST_SWITCH" not in link, "the link with 98 switches: %d characters" % len(link))
         settings = section(report, "Changes from the defaults")
         listed = [ln for ln in settings.splitlines() if re.match(r"[A-Z_][A-Z0-9_]*=", ln)]
-        check("&field:settings=Upscaler%3A%20NVIDIA%20DLSS" in link and
-              "Switches%%20set%%3A%%20%d%%2C%%20listed%%20in%%20the%%20attached%%20report.txt" % len(listed) in link and
-              "RX_TEST_SWITCH" not in link and "in short" in report, "the shortened link: " + link)
         check(all("RX_TEST_SWITCH_%d=(value left out)" % i in listed for i in range(80)) and "HOS_HEADLESS=1" in listed and
               "v" * 20 not in report, "report.txt does not list every switch, or writes a value it should leave out")
 
@@ -401,13 +395,13 @@ def main():
         # Windows NUL with any extension is the null device, so nothing was written and an empty log was read back; the
         # read-back below says so if a name ever does that again)
         nul = tmp / "power-cut.log"
-        nul_text = ("[hos host] longshot " + VERSION + "\n[hos Main] fs: mounted content: -> " + home + "/Games\n"
+        nul_text = ("[hos host] wondershot " + VERSION + "\n[hos Main] fs: mounted content: -> " + home + "/Games\n"
                     "[hos Main] map: KokiriForest_Child (child)\n[hos Main] half a line\0 [hos Main] map: LostWoods_Child (child)\n" +
                     "\0" * 4096)
         nul.write_bytes(nul_text.encode("utf-8"))
         check(nul.read_bytes() == nul_text.encode("utf-8"), "the test's own log with NUL bytes was not written as given")
         folders, out = run(exe, "plain", game, str(nul), home, user, windows)
-        copy = (game_path / folders[0] / "longshot_log.txt").read_bytes()
+        copy = (game_path / folders[0] / "wondershot.log").read_bytes()
         check(copy == nul_text.replace(home, home_as).encode("utf-8"), "the copy of a log with NUL bytes differs: %r" % copy[-200:])
         report = (game_path / folders[0] / "report.txt").read_text(encoding="utf-8")
         check(section(report, "Where in the game").startswith("LostWoods_Child (child)"), "the map after a NUL is lost")
@@ -442,22 +436,32 @@ def main():
             else:
                 check("Monitor's shape (default depends on this PC)" in context and
                       "NVIDIA DLSS (default depends on this PC)" in context, "PC values/default uncertainty lost")
-            link = next(line for line in report.splitlines() if line.startswith("https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?"))
-            check(len(link) <= 2000, "the link: %d characters" % len(link))
-            settings = parse_qs(urlsplit(link).query)["field:settings"][0]
+            link = next(line for line in report.splitlines() if line.startswith("https://github.com/Kendoismebutmaybenot/wondershot/issues/new?"))
+            check(len(link) <= 2000 and "settings" not in parse_qs(urlsplit(link).query), "the link: %s" % link)
             if mode == "context":
-                check("with a fixed default" in changes and "with a fixed default" in settings, "claims every option has a known default")
-                check(marker in settings and "Monitor's shape (default depends on this PC)" in settings and
-                      "NVIDIA DLSS (default depends on this PC)" in settings and
-                      settings.index("with a fixed default") < settings.index(marker), "the link drops the PC rows: " + settings)
-            elif mode == "context-count":
-                check("80 Insert menu options with fixed defaults changed, 2 whose defaults depend on this PC and " in settings,
-                      "link counted PC-dependent rows as changes, or left them out: " + settings)
-            else:
-                check(settings.startswith("Field of view: 110 (default: 100)\n") and
-                      "Depends on this PC: 80, listed in the attached report.txt." in settings and
-                      "Authored PC row" not in settings and "in short" in report,
-                      "the short link does not keep the changes first and count the PC rows: " + settings)
+                check("with a fixed default" in changes, "claims every option has a known default")
+
+        # 8. (Wondershot) a folder an older build left: its logs under Longshot's names, its first line "longshot <version>"
+        old_game = Path(home) / "Games" / "Older"
+        (old_game / "logs").mkdir(parents=True)
+        old_now = old_game / "logs" / "longshot_log.txt"
+        old_now.write_text("[hos host] longshot v0.1.1-alpha.99\n[hos Main] map: Course_1-1\n", encoding="utf-8")
+        (old_game / "logs" / "longshot_log.1.txt").write_text("[hos host] longshot v0.1.1-alpha.98\n", encoding="utf-8")
+        folders, out = run(exe, "plain", str(old_game) + os.sep, str(old_now), home, user, windows)
+        files = files_of(old_game / folders[0])
+        check(set(files) == {"report.txt", "wondershot.log", "wondershot.1.log"} and
+              files["wondershot.1.log"].startswith("[hos host] longshot v0.1.1-alpha.98"), "an older build's logs: %s" % sorted(files))
+        check("Wondershot v0.1.1-alpha.98" in section(files["report.txt"], "wondershot.log"), "the older log's version")
+        # this run under the new name, the run before under the older one (the first start after an update)
+        (old_game / "logs" / "wondershot.log").write_text("[hos host] wondershot v0.1.1-alpha.100\n", encoding="utf-8")
+        folders, out = run(exe, "plain", str(old_game) + os.sep, str(old_game / "logs" / "wondershot.log"), home, user, windows)
+        files = files_of(old_game / folders[0])
+        check(files["wondershot.1.log"].startswith("[hos host] longshot v0.1.1-alpha.99"), "the run before's log after an update")
+        # the rotated logs under the new names win over the older ones
+        (old_game / "logs" / "wondershot.1.log").write_text("[hos host] wondershot v0.1.1-alpha.100 before\n", encoding="utf-8")
+        folders, out = run(exe, "plain", str(old_game) + os.sep, str(old_game / "logs" / "wondershot.log"), home, user, windows)
+        files = files_of(old_game / folders[0])
+        check(files["wondershot.1.log"].startswith("[hos host] wondershot v0.1.1-alpha.100 before"), "the rotated log is not first")
     print("bug report: ok (report.txt as the issue form, both logs redacted, the picture, the long log, the terminal start, "
           "switch values, NUL bytes, the folder's reason)")
 

@@ -65,8 +65,8 @@ def source_contract():
     assert main.index('memcpy(path + n, HOS_RUNTIME_LOG_NAME, sizeof HOS_RUNTIME_LOG_NAME);') < prepare < rotate < main.index('freopen(path, "w", stderr)')
     assert "else hos_crash_record_prepare(NULL);" in main
     assert "hos_crash_record_start(path, hos_version(), log_path);" in block(glue, "void hos_crash_record_prepare(")
-    banner = main[main.index('    hos_log("longshot %s", LONGSHOT_VERSION);'):main.index("    removed_switch_notes();")]
-    assert re.findall(r'hos_log\("([^"]+)"', banner)[:2] == ["longshot %s", "run_id: %s"]
+    banner = main[main.index('    hos_log("wondershot %s", LONGSHOT_VERSION);'):main.index("    removed_switch_notes();")]
+    assert re.findall(r'hos_log\("([^"]+)"', banner)[:2] == ["wondershot %s", "run_id: %s"]
     assert banner.index('hos_log("run_id: %s",') < banner.index("hos_game_layout_log();")
     assert banner.index('hos_log("run_id: %s",') < banner.index("hos_crash_record_log_notes();")
     assert main.index("hos_game_layout();") < prepare

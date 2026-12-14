@@ -1327,10 +1327,10 @@ bool wonder_hdr_window_wanted() {
 }
 namespace {
 // (longshot) longshot --prepare-shaders (a builder, after a build): the same work with no game, its progress as
-// "@@progress" lines on stdout. A skip there leaves longshot_prepare_skipped beside the game: its own starts then
+// "@@progress" lines on stdout. A skip there leaves wondershot_prepare_skipped beside the game: its own starts then
 // leave the work out too (what was not prepared is built when first drawn), until a --prepare-shaders run ends it
 bool prepare_only() { return env_on("LONGSHOT_PREPARE_ONLY"); }
-std::string skipped_path() { return cache_path("longshot_prepare_skipped"); }
+std::string skipped_path() { return cache_path("wondershot_prepare_skipped"); }
 // (longshot) The --prepare-shaders run's watchdog, for any GPU and any part of it.
 // - What it waits on, in the log the builder shows: every 30 s that nothing has moved, the part, its count, and whether the
 //   GPU driver faulted; a driver fault as soon as it is caught. (The pipeline steps log their own progress every 10 s,
@@ -1346,7 +1346,7 @@ std::string skipped_path() { return cache_path("longshot_prepare_skipped"); }
 //   abccf81b45c5eb50, a program MKW dispatches in play, was not done after 15 minutes held to 32 lanes. A compile that uses no
 //   CPU is stuck on a lock, and stops at the ordinary limit on every driver),
 //   the run says where it stopped and why, leaves
-//   longshot_prepare_skipped so the game's own starts do not stop in the same place (what was not prepared is built when first
+//   wondershot_prepare_skipped so the game's own starts do not stop in the same place (what was not prepared is built when first
 //   drawn), and ends at once with exit status 4 (make_game.py: "the GPU driver stopped responding"). Not through exit(): that
 //   unloads the driver, which can wait on the same lock. Without this make_game.py would stop it after 15 minutes with no
 //   line, and the game's first start would stop in the same place
@@ -2138,6 +2138,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
         sizeof(MkwVkHost);
     std::memcpy(&host_storage, h, std::min(sizeof(host_storage), copy_size));
     host = &host_storage;
+    cache_names_adopt();   // (Wondershot: an older Wondershot's caches under Wondershot's names, before any is opened: vk_draw.cpp)
     std::set_new_handler(new_refused);   // (a refused C++ allocation waits, then says out of memory)
     if (!load_global()) {
 #ifdef _WIN32

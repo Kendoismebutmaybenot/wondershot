@@ -3,7 +3,7 @@
    nx2/pipeline_share.py makes the same zip from the command line: the same two files, the same checks of the list
    (nx2/pipeline_states.py --check), the same report lines.
 
-   (Wondershot) The zip, wondershot-pipelines-<date>.zip, holds the game folder's cache/longshot_pipeline_states.bin as the game
+   (Wondershot) The zip, wondershot-pipelines-<date>.zip, holds the game folder's cache/wondershot_pipeline_states.bin as the game
    wrote it, named wondershot_pipeline_states.bin, and wondershot_pipeline_report.txt (this PC's details), nothing else. It stays on
    the PC: nothing is uploaded, and no issue or page is opened. (Longshot's version opened Longshot's "Submit your pipelines" issue,
    which is for another game's list.) */
@@ -17,7 +17,7 @@
 
 namespace mkwvk::pipeline_share {
 
-constexpr const char* kListName = "longshot_pipeline_states.bin";       // (the file in the game folder's cache/)
+constexpr const char* kListName = "wondershot_pipeline_states.bin";       // (the file in the game folder's cache/)
 constexpr const char* kZipListName = "wondershot_pipeline_states.bin";  // (its name in the zip)
 constexpr const char* kReportName = "wondershot_pipeline_report.txt";
 // (the report's lines in their order: nx2/pipeline_share.py FIELDS, the same)

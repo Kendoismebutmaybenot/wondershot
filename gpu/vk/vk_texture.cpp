@@ -3297,7 +3297,7 @@ uint64_t ahead_signature(const nvn_texdesc& d, const nvn_texlayout& L, uint64_t 
 void ahead_load() {   // (ahead_mu held)
     if (ahead_loaded) return;
     ahead_loaded = true;
-    const bool ok = texture_ahead::load_drawn(cache_path("longshot_textures_drawn.bin").c_str(), &ahead_drawn);
+    const bool ok = texture_ahead::load_drawn(cache_path("wondershot_textures_drawn.bin").c_str(), &ahead_drawn);
     logf("vk: textures ahead: %zu textures drawn before are known%s (RX_VK_TEX_AHEAD)", ahead_drawn.size(),
          ok ? "" : " (no list yet: this run starts it)");
 }
@@ -3348,7 +3348,7 @@ void texture_ahead_frame(int64_t draws) {
     if (++frames % 300) return;
     if (ahead_dirty) {
         ahead_dirty = false;
-        if (!texture_ahead::save_drawn(cache_path("longshot_textures_drawn.bin").c_str(), ahead_drawn)) {
+        if (!texture_ahead::save_drawn(cache_path("wondershot_textures_drawn.bin").c_str(), ahead_drawn)) {
             static bool told = false;
             if (!told) told = true, logf("vk: textures ahead: the list of textures drawn could not be written (cache/)");
         }

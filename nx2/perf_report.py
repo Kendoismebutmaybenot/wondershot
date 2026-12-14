@@ -44,14 +44,19 @@ ENDPOINT = address("perf_reports")
 CHOICE = "longshot_perf.ini"   # (send=1: the launcher's tick; the game reads it, gpu/vk/perf_report.cpp)
 PENDING = "perf_pending"
 SENT = "perf_sent"   # (a copy of each summary the relay took, as sent: the newest MAX_PENDING)
-VERSION_FILE = "longshot_version.txt"
-# The game's logs, newest first: in logs/ (host/game_layout.c), else at the top of folders made before it moved there
-LOGS = [os.path.join(d, name) for d in ("logs", "") for name in ["longshot_log.txt"] + ["longshot_log.%d.txt" % k for k in range(1, 5)]]
+# The version stamp: Wondershot's (nx2/make_wonder.py write_stamp), then the name Longshot's launcher writes it under (its
+# source= and perf_reports= lines); a line one lacks is read from the other
+VERSION_FILES = ("wondershot_version.txt", "longshot_version.txt")
+VERSION_FILE = VERSION_FILES[0]
+# The game's logs, newest first: wondershot.log and its earlier runs in logs/ (host/game_layout.h), then the names older builds
+# wrote, in logs/ (host/game_layout.c), else at the top of folders made before it moved there
+LOGS = ([os.path.join("logs", name) for name in ["wondershot.log"] + ["wondershot.%d.log" % k for k in range(1, 5)]] +
+        [os.path.join(d, name) for d in ("logs", "") for name in ["longshot_log.txt"] + ["longshot_log.%d.txt" % k for k in range(1, 5)]])
 MAX_PENDING = 48   # (the newest kept when the launcher hasn't been back for long: older ones go unsent)
 MAX_BODY = 60 * 1024   # (the relay's limit is 64 KiB: a bigger one is refused there anyway)
 # A release's version (docs/dev/reference/releases.md), as the crash report has it (host/hos_crash_dialog.h)
 RELEASE_VERSION = re.compile(r"^v?\d+\.\d+\.\d+(?:-rc\.\d+)?$|^nightly-\d+-[0-9a-f]{8}$")
-FIRST_LINE = re.compile(r"\blongshot (\S+)(?: \(source ([0-9a-f]+)\))?")
+FIRST_LINE = re.compile(r"\b(?:wondershot|longshot) (\S+)(?: \(source ([0-9a-f]+)\))?")   # (host/hos_main.c's first line; "longshot" before)
 NEXT = ".next"   # (in perf_pending/: when the relay may be asked again after it answered busy, and the wait it took)
 LOCK = ".sending"   # (in perf_pending/: the send lock while a sender runs. Its body names the holder and its lease;
                     #  the holder's heartbeat renews the lease every BEAT (a live sender is never taken over, and a
@@ -186,18 +191,19 @@ def waiting(folder):
 
 
 def build_facts(folder):
-    """(version, release) of the game in that folder: longshot_version.txt's version, and the release flag (a release's
-    version and the log's source fingerprint the same as the release's own source= line)"""
+    """(version, release) of the game in that folder: the version stamp's version (VERSION_FILES), and the release flag (a
+    release's version and the log's source fingerprint the same as the release's own source= line)"""
     version, expected = "", ""
-    try:
-        with open(os.path.join(folder, VERSION_FILE), encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if line.startswith("version="):
-                    version = line[8:].strip()
-                elif line.startswith("source="):
-                    expected = line[7:].strip()
-    except OSError:
-        pass
+    for name in VERSION_FILES:
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("version=") and not version:
+                        version = line[8:].strip()
+                    elif line.startswith("source=") and not expected:
+                        expected = line[7:].strip()
+        except OSError:
+            pass
     source = ""
     for name in LOGS:
         try:

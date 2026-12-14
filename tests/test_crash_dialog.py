@@ -12,7 +12,7 @@
   not known) and the stage (the start, the shaders' preparation, play).
 - The log's redaction is the Insert menu's Bug report's (gpu/vk/vk_bug_report.cpp redact, compiled beside it: the same
   output for the same lines); a setting's value is shown only when it is a number, a size or on/off.
-- The issue link: the game-problem form (.forgejo/ISSUE_TEMPLATE/1-game-problem.yml, which has the fields it fills), at
+- The issue link: Wondershot's bug form (.github/ISSUE_TEMPLATE/wondershot_bug.yml, which has the fields it fills), at
   most 2000 characters.
 - The wiring in the source: main() hands a helper's command line over first, the helper starts after the crash record and
   before the guest and the renderer, a quit is noted first in rx_close_asked, HOS_CRASH_TEST is not taken from
@@ -555,8 +555,8 @@ def source_checks():
         assert "\nSW(%s," % switch in switches, switch + " has its row in gpu/vk/switches.def"
     assert "--crash-watch" in (ROOT / "docs/dev/reference/crash-window.md").read_text(encoding="utf-8"), \
         "--crash-watch is documented in docs/dev/reference/crash-window.md"
-    template = (ROOT / ".forgejo/ISSUE_TEMPLATE/1-game-problem.yml").read_text(encoding="utf-8")
-    for field in ("version", "track", "kind", "gpu", "system", "where", "what", "settings", "log"):
+    template = (ROOT / ".github/ISSUE_TEMPLATE/wondershot_bug.yml").read_text(encoding="utf-8")
+    for field in ("version", "platform", "location", "steps", "evidence"):
         assert re.search(r"^\s+id: " + field + r"$", template, re.M), "the form has the field " + field
     menu = (ROOT / "gpu/vk/vk_bug_report.cpp").read_text(encoding="utf-8")
     form = re.search(r'#define HOS_CRASH_ISSUE_FORM "([^"]+)"', (ROOT / "host/hos_crash_dialog.h").read_text(encoding="utf-8")).group(1)
@@ -625,6 +625,8 @@ def logic_checks(exe, menu, tmp, form):
     text = run(exe, "ready", 0, 0, "-")
     assert "on your clipboard" not in text and "nor saved" in text and "Open the report" not in text
     assert "https://example.invalid/issues/new/choose" in text, "no browser: the form's address said"
+    assert "Log or screenshot box" in text and "longshot_log.txt" not in text and "Bug report" in text, \
+        "the box names Wondershot's form's field: " + text
     print("PASS: the clipboard tools in turn; the box after Report never says copied when nothing took it")
     # Windows' quoting, read back by CommandLineToArgvW's rules
     for arg in ("C:\\Games\\Longshot", "C:\\Games\\Long shot\\", 'a"b', "x\\\\", "x\\\"y", "", "ゲーム Zélda 🎮", "--crash-watch"):
@@ -927,21 +929,22 @@ def logic_checks(exe, menu, tmp, form):
               "Longshot closed unexpectedly during the start. An unexpected error.").strip()
     assert url.startswith(form + "&") and len(url) <= 2000, url
     q = parse_qs(urlsplit(url).query)
-    assert q["template"] == [".forgejo/ISSUE_TEMPLATE/1-game-problem.yml"]
-    assert (ROOT / q["template"][0]).is_file()
-    assert q["field:version"] == ["v3.1.0 (source 1234abcd)"] and q["field:gpu"] == ["NVIDIA GeForce RTX 3090, NVIDIA 580.95.05"]
-    assert q["title"] == ["Game: Longshot closed unexpectedly during the start"] and "field:what" in q and "field:system" in q
-    assert q["field:kind"] == ["Crash, freeze or black screen"] and "field:track" not in q and "field:where" not in q
-    url = run(exe, "url", "T", "v1", "G", "S", "W", "Release", "Kokiri Forest", "ultrawide=1\n").strip()
+    # (Wondershot's bug form, .github/ISSUE_TEMPLATE/wondershot_bug.yml: GitHub fills a field from <its id>=)
+    assert q["template"] == ["wondershot_bug.yml"] and (ROOT / ".github/ISSUE_TEMPLATE" / q["template"][0]).is_file()
+    assert url.startswith("https://github.com/Kendoismebutmaybenot/wondershot/issues/new?"), url
+    assert q["version"] == ["v3.1.0 (source 1234abcd)"] and q["platform"][0] in ("Windows", "Linux")
+    assert q["title"] == ["Game: Longshot closed unexpectedly during the start"] and "steps" in q and "location" not in q
+    assert not any(k.startswith("field:") for k in q) and not ({"gpu", "system", "settings", "kind", "track"} & set(q)), q
+    url = run(exe, "url", "T", "v1", "G", "S", "W", "Release", "World 1-1", "ultrawide=1\n").strip()
     q = parse_qs(urlsplit(url).query)
-    assert (q["field:track"], q["field:where"], q["field:settings"]) == (["Release"], ["Kokiri Forest"], ["ultrawide=1\n"]), q
-    template = (ROOT / ".forgejo/ISSUE_TEMPLATE/1-game-problem.yml").read_text(encoding="utf-8")
-    for option in ("Release", "Nightly", "Built from source", "Crash, freeze or black screen"):
-        assert re.search(r"^\s+- " + re.escape(option) + r"$", template, re.M), "the form's dropdowns have " + option
+    assert q["location"] == ["World 1-1"] and "settings" not in q, q
+    template = (ROOT / ".github/ISSUE_TEMPLATE/wondershot_bug.yml").read_text(encoding="utf-8")
+    for option in ("Windows", "Linux"):
+        assert re.search(r"^\s+- " + re.escape(option) + r"$", template, re.M), "the form's dropdown has " + option
     long_url = run(exe, "url", "T", "v1", "G", "S", "w" * 3000).strip()
-    assert len(long_url) <= 2000 and "field:what" not in parse_qs(urlsplit(long_url).query) and "field:version=v1" in long_url, \
+    assert len(long_url) <= 2000 and "steps" not in parse_qs(urlsplit(long_url).query) and "version=v1" in long_url, \
         "what does not fit is left out, the rest kept"
-    print("PASS: the issue link: the game-problem form, its fields, within 2000 characters")
+    print("PASS: the issue link: Wondershot's bug form, its fields, within 2000 characters")
 
 
 def entries(out):
@@ -1237,7 +1240,7 @@ esac
     reports = sorted((folder / "bug-reports/pending").glob("report-*.txt"))
     assert reports[-1].read_text(encoding="utf-8") == clip, "the report is written beside the records too"
     assert len(reports) == 10 and reports[0].name == "report-20200101T000002Z.txt", ("the newest ten reports kept", reports)
-    assert link.startswith(source_form()) and len(link) <= 2000 and "field%3Aversion" not in link and "field:version=vtest-1" in link
+    assert link.startswith(source_form()) and len(link) <= 2000 and "&version=vtest-1" in link
     assert "Longshot%20report" not in link and "private-user" not in link
     assert "on your clipboard" in got[5][1] and "Open the report" in got[5][1].split("\n")[-1], got[5][1]
     assert "It is saved as " + str(reports[-1]) + "." in got[5][1], "the box names the saved report's path"

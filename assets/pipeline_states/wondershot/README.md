@@ -1,10 +1,10 @@
 # Wondershot's pipeline state list
 
 **Not a Nintendo file, and no game code or game data.** `wondershot.bin.xz` is a list of the Vulkan pipelines Super Mario
-Bros. Wonder asked Wondershot's renderer for while it was played. Wondershot itself wrote it (`cache/longshot_pipeline_states.bin`
-in a game folder). Each record holds the hashes of a pipeline's shaders and program variant, its target and vertex formats and
+Bros. Wonder asked Wondershot's renderer for while it was played. Wondershot itself wrote it (`cache/wondershot_pipeline_states.bin`
+in a game folder, `cache/longshot_pipeline_states.bin` up to v0.1.1-alpha.99). Each record holds the hashes of a pipeline's shaders and program variant, its target and vertex formats and
 its draw state. A compute record holds the hash of one compute shader and nothing else. There are no shaders in it: a player's
-build turns the hashes back into shaders from the player's own `longshot_shaders.bin`, which the Builder makes from the
+build turns the hashes back into shaders from the player's own `wondershot_shaders.bin`, which the Builder makes from the
 player's own dump. `nx2/pipeline_states.py` documents the record layout (version 2, `HKSTATE2`).
 
 This list is Wonder's alone. The rest of `assets/pipeline_states/` (`tour.bin.xz`, `contrib/`) is Longshot's list for another
@@ -35,6 +35,8 @@ python -I nx2/pipeline_states.py wonder <list>... [--out assets/pipeline_states/
 python -I nx2/pipeline_states.py wonder --check
 ```
 
-Each list must be exactly a version 2 list the game wrote (`read_sent`: size, magic, whole records, known kinds). Records
+Each list must be exactly a version 2 list the game wrote (`read_sent`: size, magic, whole records, known kinds), or a zip Save
+my pipeline list saved: its `wondershot_pipeline_states.bin`, or in an older Wondershot's zip its `longshot_pipeline_states.bin`
+when the zip's report names a Wondershot version (Longshot's own zips, another game's lists, are refused). Records
 are kept once, in the order first seen; the same lists in the same order give the same bytes. Add only lists Wondershot
-wrote, and only the `.bin` list: never a saved ZIP's report, a `longshot_pipelines.bin`, a pipeline cache, shaders or saves.
+wrote, and only the `.bin` list: never a saved ZIP's report, a `wondershot_pipelines.bin`, a pipeline cache, shaders or saves.

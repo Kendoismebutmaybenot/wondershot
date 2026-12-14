@@ -28,6 +28,16 @@ import re
 
 DIRS = ("eden", "sirit", "compat")                       # (gpu/vk/<dir>/: every file below)
 FILES = ("vk_shader.cpp", "vk_bank.cpp", "vk_state.h")   # (gpu/vk/<file>: after the folders' files, in this order)
+# (Wondershot) Lines of the stamped files that name a file and translate nothing, each stamped as the line it replaced, so that
+# renaming it did not make every player translate every program again: the seed's name (longshot_shaders.bin, now
+# wondershot_shaders.bin, gpu/vk/cache_names.h). A line here is only ever one the translator does not read; any other change
+# to the file moves the stamp as before. tests/test_translator_files.py checks each new line is in its file once
+NOT_TRANSLATION = {
+    "vk_shader.cpp": (
+        (b'std::string seed_path() { return cache_names::beside_or_legacy(game_folder_path(), "wondershot_shaders.bin"); }',
+         b'std::string seed_path() { return beside_exe("longshot_shaders.bin"); }'),
+    ),
+}
 C_FAMILY = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inc", ".inl")   # (stamped by normal(); the rest byte for byte)
 NORMAL_TAG = b"\0tokens 1\0"   # (before a normal form in the hash, so it is never taken for a file's bytes)
 
@@ -209,5 +219,8 @@ def stamp(vk):
     for f in files(vk):
         rel = os.path.relpath(f, vk).replace("\\", "/")
         with open(_long(f), "rb") as src:
-            h.update(rel.encode() + normal(rel, src.read().replace(b"\r\n", b"\n")))
+            data = src.read().replace(b"\r\n", b"\n")
+        for new, old in NOT_TRANSLATION.get(rel, ()):
+            data = data.replace(new, old)
+        h.update(rel.encode() + normal(rel, data))
     return h.hexdigest()[:16]

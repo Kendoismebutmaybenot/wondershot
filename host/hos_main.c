@@ -2335,7 +2335,8 @@ static int game_main(int argc, char **argv) {
             }
         } else hos_crash_record_prepare(NULL);   /* an externally supplied stderr, not the game's log */
     }
-    hos_log("longshot %s", LONGSHOT_VERSION);   /* (the log's first line: which build a report comes from) */
+    hos_log("wondershot %s", LONGSHOT_VERSION);   /* (the log's first line: which build a report comes from. "longshot <version>" up
+                                                     to v0.1.1-alpha.99: the readers take both) */
     const char *hos_report_run_id(void);
     hos_log("run_id: %s", hos_report_run_id());
     hos_log_flush();   /* (the run's own boundary, on disk before anything written straight to stderr: on Windows

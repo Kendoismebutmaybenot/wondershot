@@ -103,7 +103,7 @@ inline Fingerprint fingerprint(const Env& env, bool mesa, bool vrs_forced) {
     if (mesa_yes(env, "MESA_SHADER_CACHE_DISABLE")) folder += ", turned off";
     return {vrs_forced ? "RADV's VRS forced" : "RADV's VRS not forced", folder};
 }
-/// longshot_driver_env.txt: the fingerprints of the starts that built the noted pipelines here, newest first, one a line
+/// wondershot_driver_env.txt: the fingerprints of the starts that built the noted pipelines here, newest first, one a line
 /// ("<keys>\t<folder>"), at most kKept
 constexpr size_t kKept = 8;
 inline std::vector<Fingerprint> records_read(const std::string& text) {

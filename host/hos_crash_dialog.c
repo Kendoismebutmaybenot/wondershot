@@ -116,6 +116,25 @@ static char *read_text(const char *path, size_t max, size_t *len) {
     if (len) *len = n;
     return b;
 }
+/* (Wondershot) The game folder's version stamp that has a line starting with key: wondershot_version.txt (nx2/make_wonder.py),
+   else longshot_version.txt, the name Longshot's launcher writes it under (its source=, crash_reports= and crash_issue=).
+   The first one there when neither has the key; NULL when neither can be read (malloc'd). path: room for the path */
+static char *read_stamp(const char *dir, const char *key, char *path, size_t cap) {
+    static const char *const names[] = {"wondershot_version.txt", "longshot_version.txt"};
+    char *first = NULL;
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        char *t = join(path, cap, dir, names[i]) ? read_text(path, 16 << 10, NULL) : NULL;
+        if (!t) continue;
+        const char *at = strstr(t, key);
+        if (at && (at == t || at[-1] == '\n')) {
+            free(first);
+            return t;
+        }
+        if (first) free(t);
+        else first = t;
+    }
+    return first;
+}
 static int write_text(const char *path, const char *text, size_t n) {
     FILE *f = open_utf8(path, "wb");
     if (!f) return 0;
@@ -290,12 +309,13 @@ static int log_is_run(const char *path, const char *run_id, uint64_t *at) {
                                 The run logs the banner first and the run id next, back to back, and the report
                                 needs the version — a gate that starts at the run_id line always drops it (issue
                                 #1374, review round three). Facts of an earlier run in an inherited log sit before
-                                this banner, so they stay out; the line parser takes "] longshot " as the version. */
+                                this banner, so they stay out; the line parser takes "] wondershot " (an older build's
+                                "] longshot ") as the version. */
     int have_banner = 0;
     for (; taken < (256ull << 20) && fgets(line, sizeof line, f);) {
         const uint64_t line_at = taken;
         taken += strlen(line);
-        if (strstr(line, "] longshot ")) { banner_at = line_at; have_banner = 1; }
+        if (strstr(line, "] wondershot ") || strstr(line, "] longshot ")) { banner_at = line_at; have_banner = 1; }
         if (strstr(line, want)) { yes = 1; if (at) *at = have_banner ? banner_at : line_at; break; }
     }
     fclose(f);
@@ -569,10 +589,10 @@ static void put_options(Buf *b, const char *options, const char *dir) {
     char *text = options ? read_text(options, 256 << 10, NULL)
                          : join(path, sizeof path, dir, "wonder_options.ini") ? read_text(path, 256 << 10, NULL) : NULL;
     if (!text) {
-        put(b, "longshot_options.ini: none (every Insert menu option at its default).\n");
+        put(b, "wonder_options.ini: none (every Insert menu option at its default).\n");
         return;
     }
-    put(b, "longshot_options.ini (a value only when it is a number or on/off; the controls' bindings left out):\n");
+    put(b, "wonder_options.ini (a value only when it is a number or on/off; the controls' bindings left out):\n");
     for (char *line = text, *next; line && *line; line = next) {
         next = strchr(line, '\n');
         if (next) *next++ = 0;
@@ -1091,7 +1111,7 @@ static void report_facts(const Shown *s, Report *out) {
     hos_crash_version_split(f->version[0] ? f->version : record_version, in.bare_version, sizeof in.bare_version, source, sizeof source);
     {
         char path[PATH_MAX_UTF8];
-        char *stamp = join(path, sizeof path, s->dir, "longshot_version.txt") ? read_text(path, 16 << 10, NULL) : NULL;
+        char *stamp = read_stamp(s->dir, "source=", path, sizeof path);
         const char *at = stamp ? strstr(stamp, "source=") : NULL;
         if (at && (at == stamp || at[-1] == '\n')) hos_crash_take(stamp_source, sizeof stamp_source, at + 7);
         stamp_source[strcspn(stamp_source, " \t")] = 0;
@@ -1190,7 +1210,7 @@ static int sent_already(const Shown *s) {
 }
 static void find_addresses(Shown *s) {
     char path[PATH_MAX_UTF8];
-    char *stamp = join(path, sizeof path, s->dir, "longshot_version.txt") ? read_text(path, 16 << 10, NULL) : NULL;
+    char *stamp = read_stamp(s->dir, "crash_reports=", path, sizeof path);
     if (!stamp || !hos_crash_stamp_address(stamp, "crash_reports", s->reports, sizeof s->reports) ||
         !hos_crash_stamp_address(stamp, "crash_issue", s->issue, sizeof s->issue))
         s->reports[0] = s->issue[0] = 0;

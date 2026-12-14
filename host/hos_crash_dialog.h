@@ -22,10 +22,16 @@
 
 #define HOS_CRASH_WATCH_ARG "--crash-watch"
 #define HOS_CRASH_SHOW_ARG "--crash-show"
-/* (the game-problem form, as the Insert menu's Bug report links it: gpu/vk/vk_bug_report.cpp kForm. Forgejo fills a form's field
-   from the query's field:<its id>, and the title from title=) */
-#define HOS_CRASH_ISSUE_FORM "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"
-#define HOS_CRASH_ISSUES "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new/choose"
+/* (Wondershot's bug form, .github/ISSUE_TEMPLATE/wondershot_bug.yml, as the Insert menu's Bug report links it:
+   gpu/vk/vk_bug_report.cpp kForm. GitHub fills an issue form's field from the query's <its id>=, and the title from title=.
+   Longshot's tracker is for another game) */
+#define HOS_CRASH_ISSUE_FORM "https://github.com/Kendoismebutmaybenot/wondershot/issues/new?template=wondershot_bug.yml"
+#define HOS_CRASH_ISSUES "https://github.com/Kendoismebutmaybenot/wondershot/issues/new/choose"
+#ifdef _WIN32
+#define HOS_CRASH_PLATFORM "Windows"
+#else
+#define HOS_CRASH_PLATFORM "Linux"
+#endif
 enum { HOS_CRASH_LINK_MAX = 2000, HOS_CRASH_LOG_LINES = 200 };
 
 /* ---- the helper's command line ---- */
@@ -303,6 +309,8 @@ static inline void hos_crash_log_line(HosCrashLog *f, const char *line) {
     if (strstr(line, "] boot: LOW MEMORY")) f->low_memory = 1;
     if (strstr(line, "device lost") || strstr(line, "VK_ERROR_DEVICE_LOST")) f->device_lost = 1;
     /* (what the report names) */
+    /* (the first line, "wondershot <version>"; "longshot <version>" in an older build's log) */
+    if (!f->version[0] && (at = strstr(line, "] wondershot "))) hos_crash_take(f->version, sizeof f->version, at + 13);
     if (!f->version[0] && (at = strstr(line, "] longshot "))) hos_crash_take(f->version, sizeof f->version, at + 11);
     if ((at = strstr(line, "] vk: driver: "))) hos_crash_take(f->driver, sizeof f->driver, at + 14);
     if ((at = strstr(line, "] vk: ")) && strstr(at, ", Vulkan ") && strstr(at, "; mesh shaders ")) {   /* (the device chosen) */
@@ -572,11 +580,11 @@ static inline size_t hos_crash_url_part(char *out, size_t cap, const char *s) {
 static inline size_t hos_crash_issue_url(char *out, size_t cap, const char *title, const char *version, const char *gpu,
                                          const char *system, const char *what, const char *track, const char *where,
                                          const char *settings) {
-    /* (in the order the form asks; Changes from the defaults last, as the longest and the first left out. What kind of problem
-       is always a crash here) */
-    const char *keys[] = {"&field:version=", "&field:track=", "&field:kind=", "&field:gpu=", "&field:system=", "&title=",
-                          "&field:where=", "&field:what=", "&field:settings="};
-    const char *values[] = {version, track, "Crash, freeze or black screen", gpu, system, title, where, what, settings};
+    /* (in the order the form asks: wondershot_bug.yml's ids. The GPU, the system and the settings have no field of their own
+       there: they are in the report the player pastes into its Log or screenshot field) */
+    (void)track, (void)gpu, (void)system, (void)settings;
+    const char *keys[] = {"&version=", "&platform=", "&title=", "&location=", "&steps="};
+    const char *values[] = {version, HOS_CRASH_PLATFORM, title, where, what};
     const size_t max = cap < HOS_CRASH_LINK_MAX + 1 ? cap : HOS_CRASH_LINK_MAX + 1;
     size_t n = strlen(HOS_CRASH_ISSUE_FORM);
     if (n + 1 > max) return 0;
@@ -616,11 +624,11 @@ static inline size_t hos_crash_ready_text(char *out, size_t cap, int copied, int
         copied ? "The report is on your clipboard. "
         : saved ? "The report could not be put on the clipboard. Click Open the report, select all of it and copy it. "
                 : "The report could not be put on the clipboard, nor saved. ",
-        opened ? "In the issue form that opened in your browser, paste it into the longshot_log.txt box, say what you were doing, "
-                 "and fill in the rest."
+        opened ? "In the issue form that opened in your browser, paste it into the Log or screenshot box, say what you were "
+                 "doing, and fill in the rest."
                : "Open ",
         opened ? "" : issues,
-        opened ? "" : ", choose Game problem, and paste it into the longshot_log.txt box.",
+        opened ? "" : ", choose Bug report, and paste it into the Log or screenshot box.",
         saved ? "\n\nIt is saved as " : "", saved ? saved : "");
     size_t used = n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap ? cap - 1 : 0;
     const char *tail = saved ? "." : "";

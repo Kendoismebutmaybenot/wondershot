@@ -851,6 +851,27 @@ def unit(cxx, tmp, written):
     check(m is not None and float(m.group(1)) < 200, "a frame costs well under a microsecond to add")
 
 
+def names(tmp):
+    """(Wondershot) The version stamp and the logs under Wondershot's names first (wondershot_version.txt, logs/wondershot.log
+    and its rotated runs), then the names older builds and Longshot's launcher wrote; a line one stamp lacks from the other"""
+    f = Path(tmp, "names")
+    (f / "logs").mkdir(parents=True)
+    (f / "wondershot_version.txt").write_text("version=v3.1.0\nbuilt=2026-12-14 10:00\n")
+    (f / "longshot_version.txt").write_text("version=v0.0.1\nsource=abcd1234\n")
+    (f / "logs" / "longshot_log.txt").write_text("[hos host] longshot v0.0.1 (source ffff0000)\n")
+    (f / "logs" / "wondershot.log").write_text("[hos host] wondershot v3.1.0 (source abcd1234)\n")
+    check(pr.build_facts(str(f)) == ("v3.1.0", True), "Wondershot's stamp and log first: %s" % (pr.build_facts(str(f)),))
+    (f / "logs" / "wondershot.log").unlink()
+    (f / "logs" / "wondershot.2.log").write_text("[hos host] wondershot v3.1.0 (source abcd1234)\n")
+    check(pr.build_facts(str(f)) == ("v3.1.0", True), "a rotated wondershot log before an older build's log")
+    (f / "logs" / "wondershot.2.log").unlink()
+    check(pr.build_facts(str(f)) == ("v3.1.0", False), "the older build's log (another source) when it is all there is")
+    (f / "wondershot_version.txt").unlink()
+    check(pr.build_facts(str(f))[0] == "v0.0.1", "longshot_version.txt when it is the only stamp")
+    src = (ROOT / "gpu" / "vk" / "perf_report.cpp").read_text(encoding="utf-8")
+    check('{"wondershot_version.txt", "longshot_version.txt"}' in src, "the game reads Wondershot's stamp first")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
@@ -864,6 +885,7 @@ def main():
         wiring()
         launcher_side(tmp)
         sender_switches(tmp)
+        names(tmp)
     print("%d failed" % len(failures) if failures else "all passed")
     return 1 if failures else 0
 

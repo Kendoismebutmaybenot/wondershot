@@ -2294,8 +2294,8 @@ bool key_listed(const char* hex, const char* var) {
     return false;
 }
 // ---- (longshot) Every shader of the game before it starts, as TotK Recomp's tools/prepare_shaders.py and totk.exe --prepare-shaders: the
-// builder writes longshot_shaders.bin (nx2/shader_census.py) from the archives, each program's stages, and here each is translated
-// for the default state (nothing bound, float inputs and outputs) and kept in longshot_programs.bin. What a draw then asks for is on
+// builder writes wondershot_shaders.bin (nx2/shader_census.py) from the archives, each program's stages, and here each is translated
+// for the default state (nothing bound, float inputs and outputs) and kept in wondershot_programs.bin. What a draw then asks for is on
 // disk, whatever part of the game it is first met in ----
 namespace {
 struct SeedStage {
@@ -2328,7 +2328,10 @@ void seed_stage_failed(const Code& c, uint64_t program) {
 }
 } // namespace
 
-std::string seed_path() { return beside_exe("longshot_shaders.bin"); }
+/// (Wondershot) wondershot_shaders.bin beside the game, which nx2/make_wonder.py writes; in a folder an older Wondershot built and
+/// no build has made again since, the longshot_shaders.bin it wrote (cache_names.h: read only). It names a file and translates
+/// nothing: nx2/translator_files.py NOT_TRANSLATION stamps this line as the one it replaced, so the caches are kept
+std::string seed_path() { return cache_names::beside_or_legacy(game_folder_path(), "wondershot_shaders.bin"); }
 
 size_t seed_open() {
     if (FILE* f = fopen(seed_path().c_str(), "rb")) {
@@ -2500,7 +2503,7 @@ bool seed_is_compute(size_t i) {
 // (longshot) The seed's compute programs, each with its texture variants. A program's texture questions are answered in play by the
 // textures bound (Program::answers), which nothing before the game knows; the questions themselves are few, so each is tried with every
 // answer it can get, and an answer that changes the SPIR-V makes a variant. Variants of two answers and more are taken fewest first, up
-// to cap: one of them is the variant play makes, which still_valid then finds kept. All go to longshot_programs.bin, as play keeps them,
+// to cap: one of them is the variant play makes, which still_valid then finds kept. All go to wondershot_programs.bin, as play keeps them,
 // and each new one is given to made (its modules live until it returns)
 SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program&)>& made) {
     static const uint8_t no_types[8]{};

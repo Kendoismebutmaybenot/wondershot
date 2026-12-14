@@ -1,4 +1,4 @@
-"""The pipeline lists the game adds to as it plays (gpu/vk/vk_draw.cpp): the state list, longshot_pipeline_states.bin
+"""The pipeline lists the game adds to as it plays (gpu/vk/vk_draw.cpp): the state list, wondershot_pipeline_states.bin
 (state_open_locked), and the pipeline notes (notes_open_locked). A crash or a full disk while one is written can leave it
 ending in part of a record. The next run appended its new records after that part, so none of them was read back: their
 pipelines were built again in play at each start, and "Save my pipeline list" sent a list whose end was garbage.
@@ -56,7 +56,7 @@ std::unordered_set<uint64_t> state_seen;
 static uint64_t size_of(const std::string& p) { return (uint64_t)std::filesystem::file_size(p); }
 
 static void state_case(size_t tail) {
-    const std::string path = dir + "longshot_pipeline_states.bin";
+    const std::string path = dir + "wondershot_pipeline_states.bin";
     {
         FILE* f = std::fopen(path.c_str(), "wb");
         const uint32_t size = sizeof(StateRec2);

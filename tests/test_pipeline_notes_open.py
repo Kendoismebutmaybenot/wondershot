@@ -42,7 +42,7 @@ class PipelineNotesOpenTests(unittest.TestCase):
         open_ = block(self.draw, "void state_open_locked()")
         # (the records as the file has them, hashed as state_record hashes the ones it writes; a version 1 list kept aside)
         self.assertIn("while (fread(&r, sizeof r, 1, f) == 1) state_seen.insert(state_hash(r))", open_)
-        self.assertIn('state_list_path("longshot_pipeline_states_v1.bin")', open_)
+        self.assertIn('state_list_path("wondershot_pipeline_states_v1.bin")', open_)
 
     def test_the_precompile_opens_both_before_play_with_the_notes_it_read(self):
         run = block(self.draw, "void precompile_run(void (*progress)(size_t done, size_t total))")

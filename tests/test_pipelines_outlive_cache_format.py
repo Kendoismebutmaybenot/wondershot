@@ -1,9 +1,9 @@
 """The pipeline side of the shader caches outlives a change of the program cache's own format (kProgramCacheFormat): the driver's
-pipeline cache (longshot_vk_pipelines.bin) and the pipeline notes (longshot_pipelines.bin) a build made are kept by the next
+pipeline cache (wondershot_vk_pipelines.bin) and the pipeline notes (wondershot_pipelines.bin) a build made are kept by the next
 build of the same translator whose program cache format is higher, and still dropped for another translator. No game or GPU.
 
 Why: every file the caches keep was stamped with program_cache_stamp(), the translator's stamp mixed with kProgramCacheFormat.
-#1809 raised the format from 1 to 3 (a change to how longshot_programs.bin lays out a record; the SPIR-V it holds is the same),
+#1809 raised the format from 1 to 3 (a change to how wondershot_programs.bin lays out a record; the SPIR-V it holds is the same),
 and nightly-622's first start dropped every player's driver pipeline cache and truncated their notes along with the program file:
 the preparation compiled every pipeline again cold, hours on AMD, where the same pipelines were all still good in the driver's
 cache. Only the program file and the prepare record are about the format; what the pipeline side holds is about the SPIR-V.
@@ -53,7 +53,7 @@ static const char* g_dir = nullptr;
 static uint64_t translator_stamp() { return TRANSLATOR; }
 constexpr uint32_t kProgramCacheFormat = FORMAT;
 static std::string cache_path(const char* name) { return std::string(g_dir) + "/" + name; }
-static std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }
+static std::string pipe_notes_path() { return cache_path("wondershot_pipelines.bin"); }
 static void logf(const char* fmt, ...) {
     va_list a;
     va_start(a, fmt);
@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
     if (argc < 3) return 2;
     g_dir = argv[1];
     const std::string role = argv[2];
-    const std::string pcache = cache_path("longshot_vk_pipelines.bin");
+    const std::string pcache = cache_path("wondershot_vk_pipelines.bin");
     if (role == "write") {   // (the old build: its start stamps the folder, play fills the pipeline cache and notes three pipelines)
         pcache_drop_stale();
         FILE* f = std::fopen(pcache.c_str(), "wb");
@@ -144,7 +144,7 @@ def check_readers(draw_src):
             bad.append(marker)
     programs = (ROOT / "gpu" / "vk" / "vk_programs.cpp").read_text(encoding="utf-8")
     if "ip.shaderModuleIdentifierAlgorithmUUID, pipelines_stamp_ok);" not in programs:
-        bad.append("vk_programs.cpp's ids.open (longshot_module_ids.bin)")
+        bad.append("vk_programs.cpp's ids.open (wondershot_module_ids.bin)")
     return bad
 
 

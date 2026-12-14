@@ -44,11 +44,12 @@ namespace {
 // (a log is copied whole up to 10 MB, well within what the issue tracker takes; a longer one keeps its first MB, where the start, the
 // device and the options are, and its last 9 MB, where the problem usually is: an hour of play logs about 10 MB)
 constexpr uint64_t kLogCap = 10ull << 20, kLogHead = 1ull << 20;
-constexpr const char* kIssues = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new/choose";
-constexpr const char* kForm = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml";
-// (the link's longest: a player who is not signed in is sent to the sign-in page, and the address waits for them in a cookie,
-// about 4 KB at most; GitHub's sign-in page, where the form lived first, failed from links of 3500 characters of escaped text
-// on. 2000 passes both, and every browser and chat program takes it)
+// (Wondershot's issues and its bug form, .github/ISSUE_TEMPLATE/wondershot_bug.yml: GitHub fills an issue form's field from the
+// query's <its id>=. Longshot's tracker is for another game)
+constexpr const char* kIssues = "https://github.com/Kendoismebutmaybenot/wondershot/issues/new/choose";
+constexpr const char* kForm = "https://github.com/Kendoismebutmaybenot/wondershot/issues/new?template=wondershot_bug.yml";
+// (the link's longest: a player who is not signed in is sent to the sign-in page with the address; GitHub's failed from links of
+// 3500 characters of escaped text on. 2000 passes, and every browser and chat program takes it)
 constexpr size_t kLinkMax = 2000;
 
 bool is_sep(char c) { return c == '/' || c == '\\'; }
@@ -126,7 +127,7 @@ uint64_t file_size(FILE* f) {
 #endif
     return n > 0 ? (uint64_t)n : 0;
 }
-/// Whether two paths name one file (the log this run writes, and longshot_log.txt in the game folder)
+/// Whether two paths name one file (the log this run writes, and wondershot.log in the game folder's logs/)
 bool same_file(const std::string& a, const std::string& b, bool windows) {
     if (a.empty() || b.empty()) return false;
 #ifndef _WIN32
@@ -169,6 +170,8 @@ struct LogFacts {
 };
 void take_facts(const std::string& line, LogFacts& f) {
     size_t at;
+    // (the first line, "wondershot <version>"; "longshot <version>" in an older build's log)
+    if (f.version.empty() && (at = line.find("] wondershot ")) != std::string::npos) f.version = trimmed(line.substr(at + 13));
     if (f.version.empty() && (at = line.find("] longshot ")) != std::string::npos) f.version = trimmed(line.substr(at + 11));
     if ((at = line.find("] map: ")) != std::string::npos) f.map = trimmed(line.substr(at + 7));   // (host/hos_main.c, on Link's update)
     if (f.trouble.empty() && (line.find("FATAL:") != std::string::npos || line.find("CRASH:") != std::string::npos ||
@@ -454,8 +457,10 @@ std::string write(const Inputs& in) {
     const std::string picture_path = dir + "picture.png";
     const bool asked = in.ask_picture && in.ask_picture(picture_path.c_str(), ticket);
 
-    // the logs: this run's, and the run before's (its own after a start from the icon, which moves the last one to .1)
-    const std::string log_dir = in.game_dir + "logs" + sep;   // (the game folder's logs/: host/game_layout.c)
+    // the logs: this run's, and the run before's (its own after a start from the icon, which moves the last one to .1). In the
+    // game folder's logs/ (host/game_layout.c): wondershot.log and wondershot.1.log (host/game_layout.h); a folder no Wondershot
+    // of that name has run in yet has an older build's, longshot_log.txt and longshot_log.1.txt
+    const std::string log_dir = in.game_dir + "logs" + sep;
     const std::string g0 = log_dir + HOS_RUNTIME_LOG_NAME, g1 = log_dir + HOS_PREVIOUS_RUNTIME_LOG_NAME;
     std::string before = same_file(in.current_log, g0, in.windows) ? g1 : exists(g0) ? g0 : g1;
     if (!exists(before)) {
@@ -463,8 +468,8 @@ std::string write(const Inputs& in) {
         before = same_file(in.current_log, old, in.windows) || !exists(old) ? log_dir + "longshot_log.1.txt" : old;
     }
     LogFacts now, last;
-    if (!in.current_log.empty()) now = copy_log(in.current_log, dir + "longshot_log.txt", in);
-    if (!same_file(before, in.current_log, in.windows)) last = copy_log(before, dir + "longshot_log.1.txt", in);
+    if (!in.current_log.empty()) now = copy_log(in.current_log, dir + HOS_RUNTIME_LOG_NAME, in);
+    if (!same_file(before, in.current_log, in.windows)) last = copy_log(before, dir + HOS_PREVIOUS_RUNTIME_LOG_NAME, in);
     const bool picture = asked && wait_picture(ticket, picture_path, in.picture_wait_ms);
 
     // (the first line answers the form's one-line field, as the link fills it in; the second says where it comes from)
@@ -487,7 +492,7 @@ std::string write(const Inputs& in) {
                              "a name with TOKEN, KEY, ROOM, SECRET, PASS, SERVER or USER in it):\n" + sw;
     std::string logs;
     if (now.copied) {
-        logs += "longshot_log.txt: this run's log as it was when the report was made, " + megabytes(now.size) + ".\n";
+        logs += std::string(HOS_RUNTIME_LOG_NAME) + ": this run's log as it was when the report was made, " + megabytes(now.size) + ".\n";
         if (now.cut) logs += "  Only its first and its last part are in the copy: it is longer than " + megabytes(kLogCap) + ".\n";
     } else {
         logs += in.current_log.empty() ? "This run's log is not here: it is not in a file (the game was started from a terminal, or by a "
@@ -495,9 +500,9 @@ std::string write(const Inputs& in) {
                                        : "This run's log could not be read.\n";
     }
     if (last.copied) {
-        logs += "longshot_log.1.txt: the run before's log";
+        logs += std::string(HOS_PREVIOUS_RUNTIME_LOG_NAME) + ": the run before's log";
         if (!last.version.empty() || last.written)
-            logs += " (" + (last.version.empty() ? std::string() : "longshot " + last.version) +
+            logs += " (" + (last.version.empty() ? std::string() : "Wondershot " + last.version) +
                     (!last.version.empty() && last.written ? ", " : "") +
                     (last.written ? "last written " + when(last.written, "%Y-%m-%d %H:%M") : std::string()) + ")";
         logs += ", " + megabytes(last.size) + ".\n";
@@ -510,56 +515,33 @@ std::string write(const Inputs& in) {
     logs += in.windows ? "In both, the home folder is written %USERPROFILE% and the user's name <user>.\n"
                        : "In both, the home folder is written ~ and the user's name <user>.\n";
     std::string files = "report.txt (this file)";
-    for (const auto& [here, name] : {std::pair{now.copied, "longshot_log.txt"}, std::pair{last.copied, "longshot_log.1.txt"},
+    for (const auto& [here, name] : {std::pair{now.copied, HOS_RUNTIME_LOG_NAME}, std::pair{last.copied, HOS_PREVIOUS_RUNTIME_LOG_NAME},
                                      std::pair{picture, "picture.png"}})
         if (here) files += std::string(", ") + name;
     const std::string gpu = in.gpu.empty() ? "Not known: the game has no Vulkan device." : in.gpu;
-    // (the link fills in the form's one-line answers and, while the whole link stays within kLinkMax, the options changed, the
-    // rows that depend on this PC and the switches' names: never a switch's value, which only report.txt has. When they do not
-    // fit, the options, those rows and how many switches there are; then the options and how many of each; else only the counts)
-    // (Forgejo fills a form's field from the query's field:<its id>: routers/web/repo/issue.go, setTemplateIfExists)
-    std::string link = std::string(kForm) + "&field:version=" + url_part(in.version) +
-                       (now.map.empty() ? "" : "&field:where=" + url_part(now.map)) + "&field:gpu=" + url_part(gpu) +
-                       "&field:system=" + url_part(in.system);
-    const auto count = [](const std::string& s) { return std::to_string(std::count(s.begin(), s.end(), '\n')); };
-    const std::string named = sw.empty() ? "Switches set: none.\n" : "Switches set (their values are in the attached report.txt): " + names + ".\n";
-    const std::string listed = sw.empty() ? "" : "Switches set: " + count(sw) + ", listed in the attached report.txt.\n";
-    // (the rows that depend on this PC after the changes, and the first to go short: then only how many)
-    const std::string pc_count = in.pc_options.empty() ? std::string()
-                                                       : "Depends on this PC: " + count(in.pc_options) + ", listed in the attached report.txt.\n";
-    bool link_short = false;
-    for (const std::string& s : {options + pc + named, options + pc + listed, options + pc_count + listed,
-                                 count(in.options) + (in.pc_options.empty() ? " Insert menu options changed and " :
-                                     " Insert menu options with fixed defaults changed, " + count(in.pc_options) +
-                                     " whose defaults depend on this PC and ") + count(sw) +
-                                     " switches set, listed in the attached report.txt.\n"}) {
-        const std::string part = "&field:settings=" + url_part(s);
-        if (link.size() + part.size() <= kLinkMax) {
-            link += part;
-            break;
-        }
-        link_short = true;
-    }
-
+    // (the link fills in the form's own fields, wondershot_bug.yml's ids: the version, the platform, the course (the map the log
+    // names last) and where the evidence is. The options, the rows that depend on this PC and the switches are in report.txt,
+    // which goes with the issue: the form has no field of theirs, and a switch's value never goes in a link)
+    std::string link = std::string(kForm) + "&version=" + url_part(in.version) + "&platform=" + (in.windows ? "Windows" : "Linux") +
+                       (now.map.empty() ? "" : "&location=" + url_part(now.map));
+    const std::string evidence = "&evidence=" + url_part("The Bug report folder " + rel + ": " + files + " (attached).");
+    if (link.size() + evidence.size() <= kLinkMax) link += evidence;
     std::string text;
-    text += "Longshot bug report, made by the Insert menu's Bug report on " + when(in.now, "%Y-%m-%d at %H:%M") + ".\n\n";
-    text += std::string("To send it: open ") + kIssues + " and choose Game problem (or the link at the end of this file, which "
-            "fills in the answers below), copy the answers below into the fields of the same names, say what happened, and drag "
-            "the files of this folder, this one too, into the issue.\n\n";
-    text += "### Longshot version\n\n" + in.version + "\n\n";
+    text += "Wondershot bug report, made by the Insert menu's Bug report on " + when(in.now, "%Y-%m-%d at %H:%M") + ".\n\n";
+    text += std::string("To send it: open ") + kIssues + " and choose Bug report (or the link at the end of this file, which "
+            "fills in the version, the platform and the course), say what happened, and drag the files of this folder, this one "
+            "too, into the Log or screenshot field.\n\n";
+    text += "### Wondershot version\n\n" + in.version + "\n\n";
     text += "### Where in the game\n\n" + where + "\n\n";
     text += "### Graphics card and driver version\n\n" + gpu + "\n\n";
     text += "### CPU, RAM and operating system\n\n" + in.system + "\n\n";
     text += "### Changes from the defaults\n\n" + settings + "\n";
-    text += "### longshot_log.txt\n\n" + logs + "\n";
+    text += std::string("### ") + HOS_RUNTIME_LOG_NAME + "\n\n" + logs + "\n";
     text += std::string("### Screenshots or video\n\n") +
             (picture ? "picture.png: the game's picture when the report was made, without the menu.\n\n"
                      : "No picture: the game showed no new frame while the report was made, or its picture could not be written.\n\n");
     text += "### What this folder holds\n\n" + files + ". Nothing else from this PC: no saves, no game files, not the options file "
-            "itself.\n\nThe link with the answers filled in" +
-            (link_short ? std::string(in.pc_options.empty() ? " (the changes from the defaults in short: the switches' names did not fit in a link)"
-                                                              : " (the changes from the defaults in short: not all of them fit in a link)") : "") +
-            ":\n" + link + "\n";
+            "itself.\n\nThe link with the answers filled in:\n" + link + "\n";
     FILE* f = fopen((dir + "report.txt").c_str(), "wb");
     const bool written = f && fwrite(text.data(), 1, text.size(), f) == text.size();
     if (f) fclose(f);
@@ -571,8 +553,8 @@ std::string write(const Inputs& in) {
     }
     if (in.log) {
         std::string line = "menu: bug report written to " + rel + ": report.txt";
-        if (now.copied) line += ", longshot_log.txt (" + megabytes(now.size) + ")";
-        if (last.copied) line += ", longshot_log.1.txt (" + megabytes(last.size) + ")";
+        if (now.copied) line += std::string(", ") + HOS_RUNTIME_LOG_NAME + " (" + megabytes(now.size) + ")";
+        if (last.copied) line += std::string(", ") + HOS_PREVIOUS_RUNTIME_LOG_NAME + " (" + megabytes(last.size) + ")";
         line += picture ? ", picture.png" : ", no picture";
         in.log(line.c_str());
     }

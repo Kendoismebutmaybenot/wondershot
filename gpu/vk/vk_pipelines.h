@@ -15,7 +15,7 @@ namespace mkwvk {
 
 struct Program;
 
-/// A note of longshot_pipelines.bin by its place in the file, with what the programs' index needs of it: the pipeline's key, its
+/// A note of wondershot_pipelines.bin by its place in the file, with what the programs' index needs of it: the pipeline's key, its
 /// program and variant, and the vertex input formats and colour output types its program's key was made with
 struct NoteRef {
     uint64_t key = 0, prog = 0, variant = 0;
@@ -29,8 +29,8 @@ struct NoteRef {
 std::vector<NoteRef> pipe_notes_refs(bool* whole = nullptr);
 std::vector<uint64_t> program_cache_compute_keys();   // (vk_progcache.cpp: the kept compute programs, for the first start's warm)
 size_t program_cache_fallback_steps();   // (vk_progcache.cpp: the load at create's steps, for the first start's bar)
-std::string load_fallback_path();   // (longshot_load_start.txt beside the notes: load_default.h)
-std::string pipe_notes_file();   // (longshot_pipelines.bin's path)
+std::string load_fallback_path();   // (wondershot_load_start.txt beside the notes: load_default.h)
+std::string pipe_notes_file();   // (wondershot_pipelines.bin's path)
 /// The note at a place pipe_notes_refs gave, checked as every note read is. False: it does not read, or is not sane
 bool pipe_note_at(FILE* f, int64_t at, PipeNote* out);
 /// A note's pipeline for its program from the caches alone, nothing compiled: the start's cache first (what the prepare built is
@@ -46,7 +46,7 @@ bool pipeline_keep_ready(uint64_t key, VkPipeline pl);
 /// Remember a noted state whose cache probe the waiting draw can take on first use.
 void pipeline_defer(uint64_t key);
 void program_layout(Program& p);   // (ensure_layout)
-/// The compute program variants this install's play dispatched before (longshot_compute_variants.bin): key, variant
+/// The compute program variants this install's play dispatched before (wondershot_compute_variants.bin): key, variant
 std::vector<std::pair<uint64_t, uint64_t>> compute_variants_learned();
 /// Whether every note there is now was built into the pipeline cache by a precompile that finished (precompile_run): a load from
 /// the caches alone then never finds one the prepare should have compiled

@@ -13,6 +13,7 @@
 #include "shader_recompiler/shader_info.h"
 
 #include "vk_internal.h"
+#include "cache_names.h"   // (Wondershot: seed_path's names, vk_shader.cpp; here, as that file is the translator stamp's)
 #include "vk_state.h"
 
 namespace mkwvk {
@@ -48,7 +49,7 @@ struct Stage {
     // the translator's stamp: a change there translates every player's programs again
     mutable uint32_t phis = 0;
     mutable uint32_t calls = 0;   // (longshot) its OpFunctionCall instructions, noted with the phis (fallback_size_policy.h)
-    // (longshot) where its SPIR-V is in longshot_programs.bin, and how many words (0: compressed or translated in this run, so
+    // (longshot) where its SPIR-V is in wondershot_programs.bin, and how many words (0: compressed or translated in this run, so
     // its module stays): once precompile_run has built its pipelines, its module can be let go on Linux and made again from the
     // file if play ever builds a new pipeline state variant for this program
     int64_t code_at = 0;
@@ -95,7 +96,7 @@ struct Program {
     // (longshot) compute_pipeline was made without the optimizer before play (precompile_run, precompile_compute_quick): its first
     // dispatch queues compute_optimize. Not before: a first start makes every kept compute program's, most never dispatched
     std::atomic<bool> optimize_owed{false};
-    mutable std::atomic<bool> dispatched{false};   // (longshot) noted in longshot_computes.bin (vk_draw.cpp compute_note)
+    mutable std::atomic<bool> dispatched{false};   // (longshot) noted in wondershot_computes.bin (vk_draw.cpp compute_note)
     bool push = false;             // its set is pushed (VK_KHR_push_descriptor)
     VkShaderStageFlags push_stages = 0;
     bool uses_render_area = false;
@@ -131,7 +132,7 @@ struct Program {
     std::vector<uint8_t> questions;
     uint64_t codes[4]{};   // (longshot) its stages' code keys: vertex (mesh), fragment, task, the header-only stage (the state list)
     // (longshot) a compute program read from the cache without its code (vk_progcache.cpp program_cache_read_light): where its
-    // SPIR-V is in longshot_programs.bin, and how many words; 0 words: it has its module (program_cache_complete makes it)
+    // SPIR-V is in wondershot_programs.bin, and how many words; 0 words: it has its module (program_cache_complete makes it)
     int64_t code_at = 0;
     uint64_t code_words = 0;
 };
@@ -153,21 +154,21 @@ bool pipelines_stamp_ok(uint64_t stamp);   // (a pipeline-side file of this tran
 uint32_t mesh_fallback_layout();
 size_t program_cache_load_some(const std::unordered_set<uint64_t>& wanted, const std::function<void(Program&)>& fn,
                                bool computes = true, bool fallbacks = false);   // (computes: and every kept compute program)
-/// The precompile of every shader of the game (longshot_shaders.bin, from nx2/shader_census.py): how many programs it names, 0: none
+/// The precompile of every shader of the game (wondershot_shaders.bin, from nx2/shader_census.py): how many programs it names, 0: none
 size_t seed_open();
-std::string seed_path();   // (longshot_shaders.bin, beside the game)
+std::string seed_path();   // (wondershot_shaders.bin, beside the game)
 void seed_close();
 /// Program i of the seed, translated and kept for the default state (null: kept already, or it does not translate); its modules are yours
 std::unique_ptr<Program> seed_program(size_t i, int inputs = 0);
 bool seed_is_compute(size_t i);
-/// (longshot) Seed program i, a compute program, kept in longshot_programs.bin with every texture variant its questions can make (up
+/// (longshot) Seed program i, a compute program, kept in wondershot_programs.bin with every texture variant its questions can make (up
 /// to cap variants); made is given each variant not kept before
 struct SeedVariants {
     size_t variants = 0, questions = 0;
     bool kept = false, failed = false, capped = false;
 };
 SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program&)>& made);
-/// (longshot, the prediction: vk_predict.cpp) a kept graphics program variant as longshot_programs.bin has it: each stage's SPIR-V
+/// (longshot, the prediction: vk_predict.cpp) a kept graphics program variant as wondershot_programs.bin has it: each stage's SPIR-V
 struct KeptProgram {
     uint64_t key = 0, variant = 0;
     int64_t at = 0;   // (where its record is in the file: of two records of one variant, the later is the one kept)
@@ -185,14 +186,14 @@ bool program_cache_complete(Program& p);
 /// *busy is set, false comes back and the program is left as it was, its code still to read (a worker completes it)
 bool program_cache_complete_ask(Program& p, bool* busy);
 /// (longshot) The graphics stages of a program whose modules were let go after the precompile (program_cache_drop_modules):
-/// remade from longshot_programs.bin before play builds a new pipeline variant for it
+/// remade from wondershot_programs.bin before play builds a new pipeline variant for it
 bool program_cache_complete_graphics(const Program& p);
 /// (longshot) Lets go of the VkShaderModules of ready programs whose pipelines are built and whose stages can be remade from
-/// longshot_programs.bin (or are compute stages that need no another pipeline); returns how many modules were destroyed
+/// wondershot_programs.bin (or are compute stages that need no another pipeline); returns how many modules were destroyed
 size_t program_cache_drop_modules();
 /// (longshot) A graphics program the load at create just read (vk_programs.cpp load_work), every noted pipeline of its variant built
 /// from the caches: its vertex and fragment modules let go now, as program_cache_drop_modules lets a precompiled one's go, where
-/// every stage can be remade from longshot_programs.bin (program_cache_complete_graphics, on the worker that builds a new state
+/// every stage can be remade from wondershot_programs.bin (program_cache_complete_graphics, on the worker that builds a new state
 /// variant in play). Not a fallback program's, not one already let go under another program. Returns the modules destroyed
 size_t program_cache_drop_loaded(Program& p);
 /// (longshot) Whether the load at create lets its programs' modules go (RX_VK_DROP_LOADED_MODULES: 1 on, 0 off; on by default)

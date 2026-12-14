@@ -80,6 +80,55 @@ class SeedTests(unittest.TestCase):
                 ps.wonder_records(str(p))
 
 
+class ZipTests(unittest.TestCase):
+    """(Wondershot) Save my pipeline list's zips taken as lists: this build's names, and an older Wondershot's under Longshot's
+    names; never Longshot's own (another game's list under the same names)"""
+    def zipped(self, t, name, members):
+        import zipfile
+        path = Path(t, name)
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, data in members.items():
+                z.writestr(n, data)
+        return str(path)
+
+    def test_zips_of_both_names_and_never_longshots(self):
+        lst = ps.pack([record(0), record(1)])
+        with tempfile.TemporaryDirectory() as t:
+            new = self.zipped(t, "wondershot-pipelines-2026-12-14.zip",
+                              {"wondershot_pipeline_states.bin": lst, "wondershot_pipeline_report.txt": "- Wondershot version: v0.1.1-alpha.99\n"})
+            self.assertEqual(ps.read_sent(new, zips=True), [record(0), record(1)])
+            with self.assertRaises(SystemExit):   # (only wonder's lists may be zips: add and --check take a list, never a zip)
+                ps.read_sent(new)
+            older = self.zipped(t, "longshot-pipelines-2026-12-01.zip",
+                                {"longshot_pipeline_states.bin": ps.pack([record(1), record(2)]),
+                                 "longshot_pipeline_report.txt": "Attach this zip ...\n- Longshot version: v0.1.1-alpha.98 (source 0123abcd)\n"})
+            self.assertEqual(ps.read_sent(older, zips=True), [record(1), record(2)])
+            oldest = self.zipped(t, "oldest.zip", {"longshot_pipeline_states.bin": lst,
+                                                   "longshot_pipeline_report.txt": "- Longshot version: v0.1.0-alpha12\n"})
+            self.assertEqual(ps.read_sent(oldest, zips=True), [record(0), record(1)])
+            out = str(Path(t, "seed.bin.xz"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                ps.wonder_make([new, older], out)
+            self.assertEqual(ps.wonder_records(out), [record(0), record(1), record(2)])
+            refused = {
+                "Longshot's own (Ocarina of Time)": {"longshot_pipeline_states.bin": lst,
+                                                     "longshot_pipeline_report.txt": "- Longshot version: v3.0.0 (source 1)\n"},
+                "a nightly of Longshot's": {"longshot_pipeline_states.bin": lst,
+                                            "longshot_pipeline_report.txt": "- Longshot version: nightly-622-abcdef01\n"},
+                "old names, no report": {"longshot_pipeline_states.bin": lst},
+                "no list": {"wondershot_pipeline_report.txt": "x"},
+                "a damaged list": {"wondershot_pipeline_states.bin": lst[:-3]},
+            }
+            for why, members in refused.items():
+                with self.subTest(why), self.assertRaises(SystemExit):
+                    ps.read_sent(self.zipped(t, "bad.zip", members), zips=True)
+            Path(t, "damaged.zip").write_bytes(b"PK\x03\x04" + bytes(40))
+            with self.assertRaises(SystemExit):
+                ps.read_sent(str(Path(t, "damaged.zip")), zips=True)
+            with mock.patch.object(ps, "SENT_MOST", 100), self.assertRaises(SystemExit):   # (a list bigger than one can be)
+                ps.read_sent(new, zips=True)
+
+
 class StageTests(unittest.TestCase):
     def setUp(self):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))

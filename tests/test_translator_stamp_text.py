@@ -185,12 +185,43 @@ def test_real_tree(tmp):
         FAILED.append("the real tree: a line of code added to vk_shader.cpp kept the stamp")
 
 
+def test_not_translation(tmp):
+    """Each line NOT_TRANSLATION stamps as an older one is in its file once, and the real tree stamps as it would with the
+    older line put back: renaming a file the game writes (not how it translates) keeps every cache"""
+    for rel, pairs in tf.NOT_TRANSLATION.items():
+        path = os.path.join(VK, rel)
+        with open(path, "rb") as f:
+            data = f.read().replace(b"\r\n", b"\n")
+        for new, old in pairs:
+            if data.count(new) != 1:
+                FAILED.append("NOT_TRANSLATION: %s holds %r %d times, not once" % (rel, new[:60], data.count(new)))
+        copy = os.path.join(tmp, "not-translation", "vk")
+        if os.path.isdir(copy):
+            shutil.rmtree(copy)
+        for f in tf.files(VK):
+            dst = os.path.join(copy, os.path.relpath(f, VK))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(f, dst)
+        older = data
+        for new, old in pairs:
+            older = older.replace(new, old)
+        with open(os.path.join(copy, rel), "wb") as f:
+            f.write(older)
+        if tf.stamp(copy) != tf.stamp(VK):
+            FAILED.append("NOT_TRANSLATION: %s with its older lines stamps differently from the real tree" % rel)
+        with open(os.path.join(copy, rel), "wb") as f:
+            f.write(older + b"static int tests_translator_stamp_text = 1;\n")
+        if tf.stamp(copy) == tf.stamp(VK):
+            FAILED.append("NOT_TRANSLATION: a line of code added to %s kept the stamp" % rel)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="stamp-text-")   # (about 3 MB: the real tree's stamped sources once, and small trees)
     try:
         test_kept(tmp)
         test_moved(tmp)
         test_real_tree(tmp)
+        test_not_translation(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if FAILED:

@@ -38,7 +38,7 @@ class ShaderPrepareTests(unittest.TestCase):
             self.assertEqual((self.out / "wondershot_pipeline_states_shipped.bin").read_bytes()[:8], b"HKSTATE2")
             self.assertEqual(kwargs["env"]["LONGSHOT_NO_UPDATE_CHECK"], "1")
             if renderer_stamp:
-                stamp = self.out / "cache/longshot_prepared.bin"
+                stamp = self.out / "cache/wondershot_prepared.bin"
                 stamp.parent.mkdir(exist_ok=True)
                 stamp.write_bytes(b"stamp")
             if renderer_done:
@@ -57,21 +57,36 @@ class ShaderPrepareTests(unittest.TestCase):
         self.assertIn("@@progress 0.9875", self.messages.getvalue())
 
     def test_failed_scan_clears_old_seed_and_does_not_launch_renderer(self):
-        seed = self.out / "longshot_shaders.bin"
+        seed = self.out / "wondershot_shaders.bin"
         seed.write_bytes(b"old seed")
         self.assertEqual(self.run_prepare(seed_exists=False), (False, 1))
         self.assertFalse(seed.exists())
 
+    def test_failed_scan_keeps_an_older_builds_seed_and_sets_it_aside(self):
+        # (an older Wondershot's seed is never removed or written: an empty new seed stands before it, read as no seed)
+        old = self.out / "longshot_shaders.bin"
+        old.write_bytes(b"HKSEED01 an older build's seed")
+        self.assertEqual(self.run_prepare(seed_exists=False), (False, 1))
+        self.assertEqual(old.read_bytes(), b"HKSEED01 an older build's seed")
+        self.assertEqual((self.out / "wondershot_shaders.bin").read_bytes(), b"HKSEED01" + bytes(8))
+
+    def test_seed_and_stamp_under_wondershot_names(self):
+        old = self.out / "longshot_shaders.bin"
+        old.write_bytes(b"HKSEED01 an older build's seed")
+        self.assertEqual(self.run_prepare(), (True, 2))
+        self.assertEqual((self.out / "wondershot_shaders.bin").read_bytes(), b"synthetic shader seed")
+        self.assertEqual(old.read_bytes(), b"HKSEED01 an older build's seed")
+
     def test_vulkan_failure_leaves_seed_for_normal_play(self):
         self.assertEqual(self.run_prepare(result=3, renderer_done=False), (False, 2))
-        self.assertTrue((self.out / "longshot_shaders.bin").is_file())
+        self.assertTrue((self.out / "wondershot_shaders.bin").is_file())
 
     def test_zero_exit_is_not_enough_without_a_seed_stamp(self):
         self.assertEqual(self.run_prepare(renderer_stamp=False), (False, 2))
 
     def test_old_seed_stamp_is_not_a_success(self):
         import os
-        stamp = self.out / "cache/longshot_prepared.bin"
+        stamp = self.out / "cache/wondershot_prepared.bin"
         stamp.parent.mkdir()
         stamp.write_bytes(b"stale")
         os.utime(stamp, (100, 100))

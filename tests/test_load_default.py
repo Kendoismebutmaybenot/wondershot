@@ -53,10 +53,10 @@ def check_source():
         raise SystemExit("vk_programs.cpp does not use load_default.h's rule")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     built = draw.index("void state_list_prepare(")   # (a preparation: what it removes first)
-    if '"longshot_load_start.txt").c_str());' not in draw[built:built + 400]:
-        raise SystemExit("a preparation does not remove longshot_load_start.txt")
-    if '"longshot_load_start.txt.waited").c_str());' not in draw[built:built + 700]:
-        raise SystemExit("a preparation does not remove the strike beside longshot_load_start.txt")
+    if '"wondershot_load_start.txt").c_str());' not in draw[built:built + 400]:
+        raise SystemExit("a preparation does not remove wondershot_load_start.txt")
+    if '"wondershot_load_start.txt.waited").c_str());' not in draw[built:built + 700]:
+        raise SystemExit("a preparation does not remove the strike beside wondershot_load_start.txt")
     # (ported from Hookshot 0824d761, NotRexed: the marker that every note's pipeline is built went at every preparation,
     # so every update's first start built every noted pipeline again. Only a note the state list adds takes it now)
     body = draw[built:draw.index("\n}\n", built)]

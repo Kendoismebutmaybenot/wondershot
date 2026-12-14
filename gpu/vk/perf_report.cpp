@@ -67,7 +67,7 @@ bool latest_pose_valid = false;
 pr::PositionSample collecting;
 bool collecting_pose_valid = false;
 pr::Machine machine;
-std::string send_url;                 // perf_reports= from the game folder's longshot_version.txt (the launcher stamps it)
+std::string send_url;                 // perf_reports= from the game folder's version stamp (wondershot_version.txt, else longshot_version.txt)
 std::string stamp_source, game_source; // (the release flag, the launcher's Python sender used to fill in)
 bool keep_sent = true;                // keep_sent=0 in longshot_perf.ini turns off the copies (the launcher's setting)
 std::mutex send_mu;                   // one curl at a time: a start's retry can't meet a short interval's send
@@ -388,22 +388,25 @@ bool perf_report_init() {
     folder = game_dir_path();
     if (!ticked(folder)) return false;
     {   // (what the launcher configured: the relay's address, the source fingerprint and the copies setting)
-        std::ifstream stamp_file(folder / "longshot_version.txt");
-        const std::string stamp((std::istreambuf_iterator<char>(stamp_file)), std::istreambuf_iterator<char>());
-        if (!pr::stamp_address(stamp, "perf_reports", send_url)) send_url.clear();
-        size_t at = 0;
-        while (at < stamp.size()) {
-            size_t end = stamp.find('\n', at);
-            if (end == std::string::npos) end = stamp.size();
-            std::string line = stamp.substr(at, end - at);
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.compare(0, 7, "source=") == 0) stamp_source = line.substr(7);
-            at = end + 1;
+        // (Wondershot's stamp, wondershot_version.txt, first; a line it lacks from longshot_version.txt, the launcher's name)
+        for (const char* name : {"wondershot_version.txt", "longshot_version.txt"}) {
+            std::ifstream stamp_file(folder / name);
+            const std::string stamp((std::istreambuf_iterator<char>(stamp_file)), std::istreambuf_iterator<char>());
+            if (send_url.empty() && !pr::stamp_address(stamp, "perf_reports", send_url)) send_url.clear();
+            size_t at = 0;
+            while (stamp_source.empty() && at < stamp.size()) {
+                size_t end = stamp.find('\n', at);
+                if (end == std::string::npos) end = stamp.size();
+                std::string line = stamp.substr(at, end - at);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.compare(0, 7, "source=") == 0) stamp_source = line.substr(7);
+                at = end + 1;
+            }
         }
         std::ifstream choice(folder / "longshot_perf.ini");
         for (std::string line; std::getline(choice, line);)
             if (line == "keep_sent=0") keep_sent = false;
-        if (send_url.empty()) logf("vk: performance statistics on, but no perf_reports= in longshot_version.txt: summaries stay in perf_pending");
+        if (send_url.empty()) logf("vk: performance statistics on, but no perf_reports= in wondershot_version.txt or longshot_version.txt: summaries stay in perf_pending");
     }
     // (send what a previous session left first, then clear the files a crash or an unstoppable close left behind; on one
     // thread so a curl that's still running never has its header/answer files removed under it, and never on a frame's)

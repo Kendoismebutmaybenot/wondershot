@@ -1,7 +1,7 @@
 """Save my pipeline list: the zip saved on the player's PC (nothing uploaded, no issue opened), made by the game's menu
 (gpu/vk/pipeline_share.h, vk_menu.cpp) and nx2/pipeline_share.py. Synthetic data only, no game:
 
-  - the zip holds exactly wondershot_pipeline_states.bin (cache/longshot_pipeline_states.bin's bytes as the game wrote them) and
+  - the zip holds exactly wondershot_pipeline_states.bin (cache/wondershot_pipeline_states.bin's bytes as the game wrote them) and
     wondershot_pipeline_report.txt, and
     nothing else from the game folder (saves, caches, the options file and the log stay out), from both the C++ and the Python;
   - the report is filled in: every field in order, the version, the OS, the GPU and its driver from the
@@ -168,7 +168,7 @@ def check_python(tmp):
     # the list is read once, and the bytes zipped are the bytes checked (a game appending between two reads changed them)
     src = (ROOT / "nx2" / "pipeline_share.py").read_text(encoding="utf-8")
     mz = src[src.find("def make_zip("):src.find("def main(")]
-    assert mz.count("read_list(") == 1 and "open(path" not in mz, "make_zip reads the list more than once"
+    assert mz.count("read_lists(") == 1 and "read_list(" not in mz and "open(path" not in mz, "make_zip reads the list more than once"
     # the part file is made fresh: a link left at <zip>.new is replaced, not followed
     if hasattr(os, "symlink") and os.name != "nt":
         target = t / "elsewhere.txt"
@@ -453,6 +453,56 @@ def check_game_layout(tmp):
         assert z.read(share.ZIP_LIST) == data
 
 
+def check_names(tmp):
+    """(Wondershot) The names: the list, the log and the version stamp under Wondershot's names read first; an older Wondershot's
+    (longshot_pipeline_states.bin, longshot_log.txt, longshot_version.txt) when they are all there is; with both lists in cache/,
+    the records of both, each once, the new list's first (as the game merges them, gpu/vk/vk_draw.cpp state_list_adopt)"""
+    t = Path(tmp)
+    day = share.datetime.date(2026, 12, 14)
+    # an older Wondershot's folder: its list, log and stamp under Longshot's names
+    old = v2_list(3)
+    g = game_folder(t, None)
+    (g / "cache").mkdir()
+    (g / "cache" / share.LEGACY_LIST).write_bytes(old)
+    (g / "logs").mkdir()
+    (g / "longshot_log.txt").rename(g / "logs" / "longshot_log.txt")
+    path, text, n = share.make_zip(str(g), str(t / "out-old"), day=day)
+    assert n == 3 and "v2.2.0-rc.1-5-gabcdef1" in text, text
+    with zipfile.ZipFile(path) as z:
+        assert z.namelist() == [share.ZIP_LIST, share.REPORT] and z.read(share.ZIP_LIST) == old
+    assert (g / "cache" / share.LEGACY_LIST).read_bytes() == old, "the older list was changed"
+    # both lists: each record once, the new list's first; the zip still holds exactly the list and the report
+    new = share.pipeline_states.MAGIC2 + struct.pack("<I", share.pipeline_states.SIZE2) + record(2) + record(7)
+    (g / "cache" / share.LIST).write_bytes(new)
+    path, text, n = share.make_zip(str(g), str(t / "out-both"), day=day)
+    with zipfile.ZipFile(path) as z:
+        assert z.namelist() == [share.ZIP_LIST, share.REPORT]
+        recs = share.pipeline_states.parse(z.read(share.ZIP_LIST), "zip", strict=True)
+    assert n == 4 and recs == [record(2), record(7), record(0), record(1)], (n, len(recs))
+    assert (g / "cache" / share.LEGACY_LIST).read_bytes() == old and (g / "cache" / share.LIST).read_bytes() == new
+    # an older list that is not one to share leaves the new one as it is
+    (g / "cache" / share.LEGACY_LIST).write_bytes(old[:-5])
+    path, text, n = share.make_zip(str(g), str(t / "out-cut"), day=day)
+    with zipfile.ZipFile(path) as z:
+        assert n == 2 and z.read(share.ZIP_LIST) == new
+    # the log and the stamp under Wondershot's names first: the first line says "wondershot <version>"
+    (g / "logs" / "wondershot.log").write_text("[hos host] wondershot v0.1.1-alpha.100 (source 89abcdef)\n"
+                                              "[hos host] vk: Other GPU, Vulkan 1.4, driver 0x1; mesh shaders yes\n"
+                                              "[hos host] vk: driver: OtherDriver 9.9\n", encoding="utf-8")
+    assert share.gpu_text(str(g)).endswith("Other GPU, driver OtherDriver 9.9"), share.gpu_text(str(g))
+    assert share.version_text(str(g)) == "v0.1.1-alpha.100 (source 89abcdef)", share.version_text(str(g))
+    (g / "logs" / "wondershot.log").unlink()
+    (g / "logs" / "longshot_log.txt").unlink()
+    (g / "wondershot_version.txt").write_text("version=v0.1.1-alpha.100\nbuilt=2026-12-14 10:00\n", encoding="utf-8")
+    assert share.version_text(str(g)) == "v0.1.1-alpha.100", "the version stamp under Wondershot's name is not read first"
+    (g / "wondershot_version.txt").unlink()
+    assert share.version_text(str(g)) == "v2.1.0", "an older stamp is not read when it is all there is"
+    # the settings file the game writes, wonder_options.ini, before the older name
+    (g / "wonder_options.ini").write_text("output_res=3840x2160\n", encoding="utf-8")
+    assert share.options_file(str(g)) == str(g / "wonder_options.ini")
+    assert share.options_file(str(g), ["[hos host] options: the settings file is /x/user/wonder_options.ini"]) == "/x/user/wonder_options.ini"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--cxx", default="g++")
@@ -463,6 +513,8 @@ def main():
         check_python(tmp)
     with tempfile.TemporaryDirectory() as tmp:
         check_game_layout(tmp)
+    with tempfile.TemporaryDirectory() as tmp:
+        check_names(tmp)
     with tempfile.TemporaryDirectory() as tmp:
         check_cxx(a.cxx, tmp)
     print("pipeline share: ok")

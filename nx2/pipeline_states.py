@@ -28,7 +28,8 @@ sources always merge into the same bytes.
 
     python -I nx2/pipeline_states.py wonder <list>... [--out <file>]       Wondershot's own seed (assets/pipeline_states/wondershot/
                                                                           wondershot.bin.xz): the lists, each exactly a list of
-                                                                          version 2, each pipeline once. Not merged with Longshot's
+                                                                          version 2, each pipeline once. Not merged with Longshot's.
+                                                                          A list may be a zip Save my pipeline list saved (from_zip)
     python -I nx2/pipeline_states.py wonder --check [--out <file>]         that seed whole, version 2, each record once
 
 add, tour, merge and check take --dir <sources folder> (default: the repository's assets/pipeline_states).
@@ -83,6 +84,7 @@ import os
 import re
 import struct
 import sys
+import zipfile
 
 MAGIC = b"HKSTATE1"
 SIZE = 528
@@ -134,6 +136,13 @@ TOUR = "tour.bin.xz"
 CONTRIB = "contrib"
 EXT = ".bin.xz"
 XZ_MAGIC = b"\xfd7zXZ\x00"
+ZIP_MAGIC = b"PK\x03\x04"
+# (Wondershot) Save my pipeline list's zip (gpu/vk/pipeline_share.h, nx2/pipeline_share.py): its list under Wondershot's name, or
+# in a zip of a Wondershot up to v0.1.1-alpha.98 under Longshot's, beside longshot_pipeline_report.txt. Longshot's own zips (Ocarina
+# of Time's lists) have the same names: a zip of the old names is taken only when its report names a Wondershot version
+ZIP_LISTS = ("wondershot_pipeline_states.bin", "longshot_pipeline_states.bin")
+ZIP_LEGACY_REPORT = "longshot_pipeline_report.txt"
+WONDERSHOT_VERSION = re.compile(r"^v?0\.1\.\d+-alpha")   # (Wondershot's tags: v0.1.0-alphaN, v0.1.1-alpha.N; Longshot's are v2, v3, nightly)
 NAME = re.compile(r"^[a-z0-9]+(?:[-_.][a-z0-9]+)*$")   # (a contributed list's name: the same order on every file system)
 # (a source's note: "- <field>: <text>" lines; Pipelines is written by this tool and must match the list)
 FIELDS = ("Who", "GPU and driver", "Build", "Settings", "Route")
@@ -141,7 +150,7 @@ ARG = {"Who": "who", "GPU and driver": "gpu", "Build": "build", "Settings": "set
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def load(path, most=None):
+def load(path, most=None, zips=False):
     """The list's bytes as the game reads them: unpacked when the file is xz. most: stops, before reading or unpacking more, on
     a file or an unpacked list of more bytes than that (a list someone sent: read_sent)"""
     if most is not None:
@@ -151,6 +160,8 @@ def load(path, most=None):
             raise SystemExit("%s: %d bytes, more than a pipeline state list holds (%d)" % (path, os.path.getsize(path), most))
     with open(path, "rb") as f:
         data = f.read() if most is None else f.read(most + 1)
+    if zips and data[:4] == ZIP_MAGIC:   # (wonder's lists only: every other command takes a list, never a zip)
+        data = from_zip(path, most)
     if data[:6] == XZ_MAGIC:
         try:
             if most is None:
@@ -165,6 +176,38 @@ def load(path, most=None):
         except lzma.LZMAError as e:
             raise SystemExit("%s: a damaged xz file (%s)" % (path, e))
     return data
+
+
+def from_zip(path, most=None):
+    """The list in a zip Save my pipeline list made (ZIP_LISTS): its bytes, no more than most (else SENT_MOST). A zip of the old
+    names only when its report says a Wondershot made it (WONDERSHOT_VERSION): Longshot's zips hold another game's list. Stops
+    with the reason"""
+    limit = SENT_MOST if most is None else most
+    try:
+        with zipfile.ZipFile(path) as z:
+            members = {i.filename: i for i in z.infolist()}
+            name = next((n for n in ZIP_LISTS if n in members), None)
+            if name is None:
+                raise SystemExit("%s: a zip without a pipeline list in it (%s)" % (path, " or ".join(ZIP_LISTS)))
+            if name != ZIP_LISTS[0]:
+                report = members.get(ZIP_LEGACY_REPORT)
+                text = ""
+                if report is not None and report.file_size <= 1 << 16:
+                    text = z.read(report).decode("utf-8", "replace")
+                m = re.search(r"^- (?:Longshot|Wondershot) version: *(\S+)", text, re.M)
+                if not m or not WONDERSHOT_VERSION.match(m.group(1)):
+                    raise SystemExit("%s: a zip of Longshot's names whose report names no Wondershot version (%s): another game's "
+                                     "list, not Wonder's" % (path, m.group(1) if m else "none"))
+            info = members[name]
+            if info.file_size > limit:
+                raise SystemExit("%s: its %s is %d bytes, more than a pipeline state list holds (%d)" % (path, name, info.file_size, limit))
+            with z.open(info) as f:
+                data = f.read(limit + 1)
+            if len(data) > limit:
+                raise SystemExit("%s: its %s unpacks to more than a pipeline state list holds (%d bytes)" % (path, name, limit))
+            return data
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, EOFError) as e:
+        raise SystemExit("%s: a damaged zip (%s)" % (path, e))
 
 
 def parse(data, path, strict=False):
@@ -224,13 +267,13 @@ def check_kinds(recs, path):
                              "build" % (path, i, k))
 
 
-def read_sent(path):
+def read_sent(path, zips=False):
     """The records of a list someone sent (the "Submit your pipelines" issue's zips, a pull request's list): a file nobody here
     made, so it is taken only when it is exactly a list. No more than SENT_MOST bytes, packed or unpacked; this build's magic
     and record size (either version); whole records and nothing after them; every record of a kind this build knows, a
     compute program's exactly as the game writes it; no more compute programs than the game could have (SENT_COMPUTE_MOST). The bytes
     are only ever compared and counted: nothing in them is run, followed or used as a name. Stops with the reason"""
-    recs = parse(load(path, SENT_MOST), path, strict=True)
+    recs = parse(load(path, SENT_MOST, zips), path, strict=True)
     if not recs:
         raise SystemExit("%s holds no pipelines" % path)
     check_kinds(recs, path)
@@ -444,7 +487,7 @@ def wonder_make(lists, out):
     Returns the records"""
     got = []
     for path in lists:
-        recs = read_sent(path)
+        recs = read_sent(path, zips=True)
         if len(recs[0]) != SIZE2:
             raise SystemExit("%s: a version 1 list; Wondershot's seed takes version 2 lists only" % path)
         print("%s: %s" % (path, describe(recs)))

@@ -1508,7 +1508,12 @@ def make_hdr(out, tools):
     progress("hdr", 1.0)
 
 
-PIPELINES_BUILT = os.path.join("cache", "longshot_pipelines.bin.built")   # (gpu/vk/vk_draw.cpp precompile_built_path)
+PIPELINES_BUILT = os.path.join("cache", "wondershot_pipelines.bin.built")   # (gpu/vk/vk_draw.cpp precompile_built_path)
+SEED = "wondershot_shaders.bin"            # (beside the game: gpu/vk/vk_shader.cpp seed_path)
+LEGACY_SEED = "longshot_shaders.bin"       # (what builds up to v0.1.1-alpha.99 wrote: read by the game only while SEED is missing)
+PREPARED = os.path.join("cache", "wondershot_prepared.bin")   # (gpu/vk/vk_draw.cpp prepared_path)
+# A seed of no programs: the game reads it as no seed (vk_shader.cpp seed_open), as it reads a missing one
+EMPTY_SEED = b"HKSEED01" + bytes(8)
 
 
 def stage_pipeline_list(out):
@@ -1549,6 +1554,19 @@ def pipeline_list_imported(out):
     return stamp == len(data).to_bytes(8, "little") + h.to_bytes(8, "little")
 
 
+def no_legacy_seed(out):
+    """After a census that failed: an older build's seed (LEGACY_SEED, which the game reads while SEED is missing) is not left to
+    stand for this dump. It is not removed (the files an older Wondershot wrote stay as they were): an empty SEED stands before
+    it, which the game reads as no seed. Without an older seed nothing is written"""
+    if os.path.isfile(os.path.join(out, LEGACY_SEED)) and not os.path.exists(os.path.join(out, SEED)):
+        try:
+            with open(os.path.join(out, SEED + ".part"), "wb") as f:
+                f.write(EMPTY_SEED)
+            os.replace(os.path.join(out, SEED + ".part"), os.path.join(out, SEED))
+        except OSError as error:
+            say("The seed an older build left could not be set aside:", error)
+
+
 def make_shaders(out):
     """Generate a local seed from the installed dump, then prepare it on this PC without opening the game."""
     from pathlib import Path
@@ -1556,7 +1574,7 @@ def make_shaders(out):
     sys.path.insert(0, HERE)  # The packaged builders invoke this script with Python -I.
     import make_game
 
-    seed = Path(out, "longshot_shaders.bin")
+    seed = Path(out, SEED)
     exe = Path(out, "wonder" if LINUX else EXE)
 
     def invoke(cmd, phase, env=None):
@@ -1588,6 +1606,7 @@ def make_shaders(out):
                            "--out", str(pending)], "shader-census")
             if code != 0 or not pending.is_file():
                 say("Shader precompile skipped: could not read the game's shader programs.")
+                no_legacy_seed(out)
                 return False
             pending.replace(seed)
         listed = stage_pipeline_list(out)
@@ -1596,7 +1615,7 @@ def make_shaders(out):
                             "shaders", {"LONGSHOT_NO_UPDATE_CHECK": "1"})
         # The renderer can exit successfully after work that doesn't touch the seed. Its prepared
         # stamp must belong to this invocation (it is also renewed when this seed was already prepared).
-        stamp = seed.with_name("cache") / "longshot_prepared.bin"
+        stamp = Path(out, PREPARED)
         if (code != 0 or not done or not stamp.is_file() or
                 stamp.stat().st_mtime_ns < seed.stat().st_mtime_ns):
             say("Shader precompile did not finish on this GPU; the game can still compile shaders when it runs.")

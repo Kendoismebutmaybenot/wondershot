@@ -27,56 +27,66 @@ int main(int argc, char** argv) {
     using namespace pcache_stamp;
 
     // the names it takes for the cache's: the main file and the play files, with their .tmp; nothing else in the folder
-    CHECK(is_cache_file("longshot_vk_pipelines.bin") && is_cache_file("longshot_vk_pipelines.bin.tmp"));
-    CHECK(is_cache_file("longshot_vk_pipelines_play_1.bin") && is_cache_file("longshot_vk_pipelines_play_123.bin.tmp"));
-    CHECK(!is_cache_file("longshot_vk_pipelines.stamp") && !is_cache_file("longshot_programs.bin") && !is_cache_file("longshot_pipelines.bin"));
-    CHECK(!is_cache_file("longshot_vk_pipelines_play_.bin") && !is_cache_file("longshot_vk_pipelines_play_x.bin") &&
-          !is_cache_file("longshot_vk_pipelines_play_1.txt") && !is_cache_file("longshot_vk_pipelines_play_1"));
-    CHECK(!is_cache_file("old_longshot_vk_pipelines.bin") && !is_cache_file("save.bin"));
+    CHECK(is_cache_file("wondershot_vk_pipelines.bin") && is_cache_file("wondershot_vk_pipelines.bin.tmp"));
+    CHECK(is_cache_file("wondershot_vk_pipelines_play_1.bin") && is_cache_file("wondershot_vk_pipelines_play_123.bin.tmp"));
+    CHECK(!is_cache_file("wondershot_vk_pipelines.stamp") && !is_cache_file("wondershot_programs.bin") && !is_cache_file("wondershot_pipelines.bin"));
+    CHECK(!is_cache_file("wondershot_vk_pipelines_play_.bin") && !is_cache_file("wondershot_vk_pipelines_play_x.bin") &&
+          !is_cache_file("wondershot_vk_pipelines_play_1.txt") && !is_cache_file("wondershot_vk_pipelines_play_1"));
+    CHECK(!is_cache_file("old_wondershot_vk_pipelines.bin") && !is_cache_file("save.bin"));
 
     // a folder from before the stamp file: its cache files go, the others stay, and the stamp is written
-    put(dir + "longshot_vk_pipelines.bin", 3000);
-    put(dir + "longshot_vk_pipelines_play_1.bin", 200);
-    put(dir + "longshot_vk_pipelines_play_7.bin", 100);
-    put(dir + "longshot_programs.bin", 50);
+    put(dir + "wondershot_vk_pipelines.bin", 3000);
+    put(dir + "wondershot_vk_pipelines_play_1.bin", 200);
+    put(dir + "wondershot_vk_pipelines_play_7.bin", 100);
+    put(dir + "wondershot_programs.bin", 50);
     put(dir + "save.bin", 10);
     Dropped d = check(dir, 0x1234);
     CHECK(d.files == 3 && d.bytes == 3300);
-    CHECK(!there(dir + "longshot_vk_pipelines.bin") && !there(dir + "longshot_vk_pipelines_play_1.bin") && !there(dir + "longshot_vk_pipelines_play_7.bin"));
-    CHECK(there(dir + "longshot_programs.bin") && there(dir + "save.bin"));
+    CHECK(!there(dir + "wondershot_vk_pipelines.bin") && !there(dir + "wondershot_vk_pipelines_play_1.bin") && !there(dir + "wondershot_vk_pipelines_play_7.bin"));
+    CHECK(there(dir + "wondershot_programs.bin") && there(dir + "save.bin"));
     uint64_t s = 0;
     CHECK(read(dir, &s) && s == 0x1234);
 
     // the same stamp: nothing goes
-    put(dir + "longshot_vk_pipelines.bin", 4000);
-    put(dir + "longshot_vk_pipelines_play_2.bin", 300);
+    put(dir + "wondershot_vk_pipelines.bin", 4000);
+    put(dir + "wondershot_vk_pipelines_play_2.bin", 300);
     d = check(dir, 0x1234);
-    CHECK(d.files == 0 && there(dir + "longshot_vk_pipelines.bin") && there(dir + "longshot_vk_pipelines_play_2.bin"));
+    CHECK(d.files == 0 && there(dir + "wondershot_vk_pipelines.bin") && there(dir + "wondershot_vk_pipelines_play_2.bin"));
 
     // another translator: they go, the stamp is the new one
     d = check(dir, 0x5678);
-    CHECK(d.files == 2 && d.bytes == 4300 && !there(dir + "longshot_vk_pipelines.bin"));
+    CHECK(d.files == 2 && d.bytes == 4300 && !there(dir + "wondershot_vk_pipelines.bin"));
     CHECK(read(dir, &s) && s == 0x5678);
 
     // an empty folder: nothing to drop, the stamp written; a damaged stamp file counts as none
     d = check(dir, 0x5678);
     CHECK(d.files == 0);
-    put(dir + "longshot_vk_pipelines.stamp", 3);
+    put(dir + "wondershot_vk_pipelines.stamp", 3);
     CHECK(!read(dir, &s));
-    put(dir + "longshot_vk_pipelines.bin", 10);
+    put(dir + "wondershot_vk_pipelines.bin", 10);
     d = check(dir, 0x5678);
     CHECK(d.files == 1 && read(dir, &s) && s == 0x5678);
-    put(dir + "longshot_vk_pipelines.stamp", 9);   // (a byte too many)
+    put(dir + "wondershot_vk_pipelines.stamp", 9);   // (a byte too many)
     CHECK(!read(dir, &s));
 
     // a stamp `also` takes (the same translator under an earlier program cache format): kept, the stamp file as it was
     write(dir, 0x5678);
-    put(dir + "longshot_vk_pipelines.bin", 500);
+    put(dir + "wondershot_vk_pipelines.bin", 500);
     d = check(dir, 0x9abc, [](uint64_t kept) { return kept == 0x5678; });
-    CHECK(d.files == 0 && there(dir + "longshot_vk_pipelines.bin") && read(dir, &s) && s == 0x5678);
+    CHECK(d.files == 0 && there(dir + "wondershot_vk_pipelines.bin") && read(dir, &s) && s == 0x5678);
     // one it does not take still goes
     d = check(dir, 0x9abc, [](uint64_t kept) { return kept == 0x1111; });
-    CHECK(d.files == 1 && !there(dir + "longshot_vk_pipelines.bin") && read(dir, &s) && s == 0x9abc);
+    CHECK(d.files == 1 && !there(dir + "wondershot_vk_pipelines.bin") && read(dir, &s) && s == 0x9abc);
+
+    // (Wondershot) an older Wondershot's pipeline cache under Longshot's names is not one of these files: a stale stamp drops
+    // only the new names' files, and the old ones stay as they were (gpu/vk/cache_names.h)
+    CHECK(!is_cache_file("longshot_vk_pipelines.bin") && !is_cache_file("longshot_vk_pipelines_play_1.bin"));
+    put(dir + "longshot_vk_pipelines.bin", 700);
+    put(dir + "longshot_vk_pipelines_play_3.bin", 70);
+    put(dir + "wondershot_vk_pipelines.bin", 600);
+    d = check(dir, 0xdef0);
+    CHECK(d.files == 1 && !there(dir + "wondershot_vk_pipelines.bin") && there(dir + "longshot_vk_pipelines.bin") &&
+          there(dir + "longshot_vk_pipelines_play_3.bin"));
 
     if (failed) return 1;
     std::printf("pcache_stamp: ok\n");

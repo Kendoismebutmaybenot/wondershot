@@ -182,12 +182,14 @@ def test_caches_named_in_renderer():
     for c in packs.CACHES + (packs.SEED,):
         # (some are a named file with a suffix the renderer adds: .predicted and .built to the notes, .idx for .bin)
         name = c.replace(".predicted_keys", "").replace(".predicted", "").replace(".built", "").replace(".zst.idx", ".zst.bin")
-        check("the renderer still names %s" % name, name in text)
+        # (Wondershot's renderer names them wondershot_*: gpu/vk/cache_names.h)
+        check("the renderer still names %s" % name, name in text or name.replace("longshot_", "wondershot_", 1) in text)
     check("the predicted and built notes' suffixes, and the index's", all(s in text for s in ('".predicted"', '".predicted_keys"', '".built"', '".idx"')))
     # (and the other way round: every .bin or .idx the renderer names beside the game is a cache, or one of the two files a
     # build makes (the shader seed, the shipped state list); a new cache file in the renderer fails here until it is classified)
-    named = set(re.findall(r'"(longshot_[A-Za-z0-9_.]*\.(?:bin|idx))"', text))
-    unknown = sorted(n for n in named if not packs.is_cache(n) and n not in (packs.SEED, "longshot_pipeline_states_shipped.bin"))
+    named = set(re.findall(r'"((?:longshot|wondershot)_[A-Za-z0-9_.]*\.(?:bin|idx))"', text))
+    built = (packs.SEED, "longshot_pipeline_states_shipped.bin", "wondershot_shaders.bin", "wondershot_pipeline_states_shipped.bin")
+    unknown = sorted(n for n in named if not packs.is_cache(n) and n not in built)
     check("every file the renderer keeps beside the game is classified (unknown: %s)" % unknown, not unknown)
 
 

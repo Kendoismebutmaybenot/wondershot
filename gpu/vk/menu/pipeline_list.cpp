@@ -1,5 +1,5 @@
 // The Insert menu's Save my pipeline list (#1633), first in the Debug tab's Developer section: the pipelines this play built
-// (shader hashes and draw state, no game data: longshot_pipeline_states.bin) with a report filled in from this run
+// (shader hashes and draw state, no game data: wondershot_pipeline_states.bin) with a report filled in from this run
 // (pipeline_share.h; nx2/pipeline_share.py does the same), zipped into the Downloads folder; then the zip shown in its folder,
 // on a worker so the present is not held (vk_menu.cpp's menu_tick finishes it: menu/pipeline_list.h). (Wondershot) It stays
 // on the PC: no issue is opened, nothing goes on the clipboard, nothing is uploaded. Fenced from a layout-only build

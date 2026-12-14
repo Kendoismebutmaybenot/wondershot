@@ -2,7 +2,7 @@
 uploaded and no issue or page is opened. (Wondershot: Longshot's version pointed at its "Submit your pipelines" issue, which is
 for another game's list; Wonder's own list is assets/pipeline_states/wondershot/.)
 
-The zip holds two files and nothing else: the game folder's cache/longshot_pipeline_states.bin (checked first as
+The zip holds two files and nothing else: the game folder's cache/wondershot_pipeline_states.bin (checked first as
 nx2/pipeline_states.py --check checks a list: whole, of a format this build reads, holding pipelines), named
 wondershot_pipeline_states.bin in it, and wondershot_pipeline_report.txt, filled in from the game folder: the version, the OS, the GPU and its driver
 (from the game's last log), the output and render resolution, the upscaler, frame generation and HDR (from
@@ -28,7 +28,14 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pipeline_states  # noqa: E402  (the list's checks: parse, strict)
 
-LIST = "longshot_pipeline_states.bin"        # (the file in the game folder's cache/)
+LIST = "wondershot_pipeline_states.bin"      # (the file in the game folder's cache/: gpu/vk/vk_draw.cpp state_list_path)
+LEGACY_LIST = "longshot_pipeline_states.bin"   # (the name builds up to v0.1.1-alpha.99 wrote it under: read too)
+# The game's log, its earlier runs' and its version stamp (host/game_layout.h, nx2/make_wonder.py write_stamp), newest first;
+# then the names Longshot's builds (and Wondershot's first ones) wrote
+LOG_NAMES = ["wondershot.log"] + ["wondershot.%d.log" % k for k in range(1, 5)]
+LEGACY_LOG_NAMES = ["longshot_log.txt"] + ["longshot_log.%d.txt" % k for k in range(1, 5)]
+VERSION_FILES = ("wondershot_version.txt", "longshot_version.txt")
+OPTIONS_FILES = ("wonder_options.ini", "longshot_options.ini")   # (host/options_path.c options_name, then the older name)
 ZIP_LIST = "wondershot_pipeline_states.bin"   # (its name in the zip)
 REPORT = "wondershot_pipeline_report.txt"
 # (the report's lines in their order; gpu/vk/pipeline_share.h writes the same: tests/test_pipeline_share.py)
@@ -92,10 +99,13 @@ def options_file(folder, log=()):
     """The settings the game played with: the file its log names (host/options_path.c: in the user folder, every build's), else
     the game folder's, where a build from before kept them"""
     for line in reversed(list(log)):
-        m = re.search(r"options: the settings file is (.+?longshot_options\.ini)\s*$", line)
+        m = re.search(r"options: the settings file is (.+?(?:wonder|longshot)_options\.ini)\s*$", line)
         if m:
             return m.group(1)
-    return os.path.join(folder, "longshot_options.ini")
+    for name in OPTIONS_FILES:
+        if os.path.isfile(os.path.join(folder, name)):
+            return os.path.join(folder, name)
+    return os.path.join(folder, OPTIONS_FILES[0])
 
 
 def read_ini(folder, log=()):
@@ -195,29 +205,33 @@ def mods_text(names):
 
 
 def _log_lines(folder):
-    for d in (os.path.join(folder, "logs"), folder, os.path.join(folder, "bin")):   # (logs/: host/game_layout.c; the others before it)
-        try:
-            with open(os.path.join(d, "longshot_log.txt"), encoding="utf-8", errors="replace") as f:
-                return f.read(4 << 20).splitlines()
-        except OSError:
-            continue
+    """The last run's log: wondershot.log in logs/ (host/game_layout.h), else the newest of the names older builds wrote"""
+    for name in (LOG_NAMES[0], LEGACY_LOG_NAMES[0]):
+        for d in (os.path.join(folder, "logs"), folder, os.path.join(folder, "bin")):   # (logs/: host/game_layout.c; the others before it)
+            try:
+                with open(os.path.join(d, name), encoding="utf-8", errors="replace") as f:
+                    return f.read(4 << 20).splitlines()
+            except OSError:
+                continue
     return []
 
 
 def version_text(folder, log=None):
-    """The version the game's last run said (its log's first line: the version and its source), else longshot_version.txt's"""
+    """The version the game's last run said (its log's first line: "wondershot <version>", "longshot <version>" before; the
+    version and its source), else the version stamp's (wondershot_version.txt, else longshot_version.txt)"""
     log = _log_lines(folder) if log is None else log
     for line in log[:5]:
-        m = re.search(r"\blongshot (\S+(?: \(source [0-9a-f]+\))?)", line)
+        m = re.search(r"\b(?:wondershot|longshot) (\S+(?: \(source [0-9a-f]+\))?)", line)
         if m:
             return m.group(1)
-    try:
-        with open(os.path.join(folder, "longshot_version.txt"), encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("version="):
-                    return line[8:].strip()
-    except OSError:
-        pass
+    for name in VERSION_FILES:
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("version="):
+                        return line[8:].strip()
+        except OSError:
+            pass
     return ""
 
 
@@ -320,18 +334,45 @@ def downloads_dir():
     return d if os.path.isdir(d) else home
 
 
+def list_paths(folder):
+    """The game folder's pipeline lists, the one to read first first: in its cache/ (host/game_layout.c, gpu/vk/vk_draw.cpp
+    state_list_path) under this build's name, then under the name builds up to v0.1.1-alpha.99 wrote, then loose in the folder
+    (a build before cache/). The ones that are there; [the first name] when none is"""
+    found = [p for p in (os.path.join(folder, "cache", LIST), os.path.join(folder, "cache", LEGACY_LIST),
+                         os.path.join(folder, LIST), os.path.join(folder, LEGACY_LIST)) if os.path.isfile(p)]
+    return found or [os.path.join(folder, "cache", LIST)]
+
+
 def list_path(folder):
-    """The game folder's pipeline list: in its cache/ (host/game_layout.c, gpu/vk/vk_draw.cpp state_list_path), or loose in the
-    folder from a build before cache/"""
-    cached = os.path.join(folder, "cache", LIST)
-    return cached if os.path.isfile(cached) else os.path.join(folder, LIST)
+    """The list read first (list_paths)"""
+    return list_paths(folder)[0]
+
+
+def read_lists(folder):
+    """(the bytes to zip, the records): the game folder's list (read_list). With both names in its cache/ (an older Wondershot's
+    list the game has not merged yet: gpu/vk/vk_draw.cpp state_list_adopt) the records of both, each once, the new list's first,
+    as the list the game merges them into would hold them. A legacy list that is not one to share is left out then"""
+    paths = list_paths(folder)
+    data, recs = read_list(paths[0])
+    cached = [p for p in paths if os.path.dirname(p) == os.path.join(folder, "cache")]
+    if len(cached) < 2 or len(recs[0]) != pipeline_states.SIZE2:
+        return data, recs
+    try:
+        _, more = read_list(cached[1])
+    except ShareError:
+        return data, recs
+    if len(more[0]) != pipeline_states.SIZE2:
+        return data, recs
+    merged = list(dict.fromkeys(recs + more))
+    if len(merged) == len(recs):
+        return data, recs
+    return pipeline_states.pack(merged), merged
 
 
 def make_zip(folder, out_dir=None, day=None):
     """The zip, from the game folder: (its path, the filled template, the number of pipelines). ShareError when the
     list is missing or not one to share (nothing written then)"""
-    path = list_path(folder)
-    data, recs = read_list(path)   # (read once: the bytes checked are the bytes zipped)
+    data, recs = read_lists(folder)   # (read once: the bytes checked are the bytes zipped)
     text = template(details(folder, recs))
     out_dir = out_dir or downloads_dir()
     os.makedirs(out_dir, exist_ok=True)
