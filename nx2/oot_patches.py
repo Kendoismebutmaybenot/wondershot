@@ -601,6 +601,43 @@ def patch_wonder_seed(s):
     return s
 
 
+# Switch 2 EnemyTossinGroup. Its sole factory (81008a70) constructs vtable
+# 836c99a8. Slots +f0/+f8 update history and consume it for follower poses.
+def patch_wonder_bulrush(s):
+    for addr in ("80e1db40", "80e1e7a0", "80e1e4d0", "80e1ef10", "80e1f620"):
+        head = "void f_" + addr + "(Ctx *__restrict A64_NOESC c) {\n"
+        start = s.find(head)
+        if start < 0:
+            continue
+        end = s.find("\nvoid f_", start + len(head))
+        if end < 0:
+            end = len(s)
+        body = s[start:end]
+        if "/* Bulrush */" in body:
+            continue
+        if addr == "80e1ef10":
+            site = "    recomp_store32(c,c->x[19] + 160,c->x[8]);"
+            guard = "c->x[10]=recomp_load32(c,c->x[19] + 160);"
+            hook = ("    { /* Bulrush */ extern uint32_t hos_wonder_trail_tick(uint64_t, uint32_t);\n"
+                    "      c->x[8] += hos_wonder_trail_tick(c->x[19], (uint32_t)c->vreg[0][0]); }\n")
+        elif addr == "80e1f620":
+            # At 80e1f904 only, use 60/1 for slots/sec. The native -100
+            # origin and +300 wrap then work unchanged. Never edit the array.
+            site = ("L_80e1f8e4:;\n"
+                    "    { { uint64_t _v=recomp_load32(c,(c->x[19]+184ULL)); a64_vset64(c->vreg[2],_v); } }")
+            guard = "c->x[9]=recomp_load64(c,c->x[19] + 720);"
+            hook = ("\n    /* Bulrush */ if (c->vreg[2][0] > 0 && c->vreg[2][0] < 0x3f800000U)\n"
+                    "        a64_vset64(c->vreg[2], 0x3f800000U);")
+        else:
+            site = guard = head
+            hook = "    { /* Bulrush */ extern void hos_wonder_trail_reset(uint64_t); hos_wonder_trail_reset(c->x[0]); }\n"
+        if body.count(site) != 1 or guard not in body:
+            raise RuntimeError("Unexpected Switch 2 Bulrush layout in " + addr)
+        replacement = hook + site if addr == "80e1ef10" else site + hook
+        s = s[:start] + body.replace(site, replacement) + s[end:]
+    return s
+
+
 # Normalize the native vertical scroll camera in both directions. This replaces the older
 # follow-band patches, which must not run in addition to the native scroll correction.
 def patch_wonder_camera_follow(s):
@@ -2220,6 +2257,10 @@ def patch_file(s, name, protect_hearts=False):
     if seed != out:
         lines.append("oot_patches: Wonder Seed landing guard in " + name)
         out = seed
+    trail = patch_wonder_bulrush(out)
+    if trail != out:
+        lines.append("oot_patches: Wonder Bulrush trail in " + name)
+        out = trail
     camera = patch_wonder_camera_follow(out)
     if camera != out:
         lines.append("oot_patches: Wonder vertical camera follow in " + name)

@@ -671,6 +671,59 @@ void hos_wonder_seed_contact(Ctx *c, uint64_t node) {
     }
     ReleaseSRWLockExclusive(&wonder_seed_lock);
 }
+/* EnemyTossinGroup. Keep phase outside the guest object. The native constructor,
+   history reset and teardown all discard it, including reuse at the same address. */
+typedef struct WonderTrail {
+    struct WonderTrail *next;
+    uint64_t component;
+    double phase;
+} WonderTrail;
+static WonderTrail *wonder_trails;
+static SRWLOCK wonder_trail_lock = SRWLOCK_INIT;
+
+void hos_wonder_trail_reset(uint64_t component) {
+    AcquireSRWLockExclusive(&wonder_trail_lock);
+    WonderTrail **link = &wonder_trails;
+    while (*link && (*link)->component != component) link = &(*link)->next;
+    if (*link) {
+        WonderTrail *old = *link;
+        *link = old->next;
+        free(old);
+    }
+    ReleaseSRWLockExclusive(&wonder_trail_lock);
+}
+
+/* Called only after the native inactive/paused exits. Leave the original
+   conversion, wrap flag, sample write and all other uses of step intact. */
+uint32_t hos_wonder_trail_tick(uint64_t component, uint32_t bits) {
+    float step;
+    memcpy(&step, &bits, sizeof step);
+    if (!(step > 0 && step < 1)) {
+        if (step >= 1) hos_wonder_trail_reset(component);
+        return 0;
+    }
+    AcquireSRWLockExclusive(&wonder_trail_lock);
+    WonderTrail *trail = wonder_trails;
+    while (trail && trail->component != component) trail = trail->next;
+    if (!trail) {
+        trail = calloc(1, sizeof *trail);
+        if (trail) {
+            trail->component = component;
+            trail->next = wonder_trails;
+            wonder_trails = trail;
+        }
+    }
+    uint32_t tick = 0;
+    if (trail) {
+        trail->phase += step;
+        /* Allow for the float representation of 60/137 at tick boundaries. */
+        tick = trail->phase >= 1.0 - 1e-5;
+        trail->phase -= tick;
+    }
+    ReleaseSRWLockExclusive(&wonder_trail_lock);
+    return tick;
+}
+
 /* Switch 2 Wonder's vertical course camera updates in units of 60 Hz frames. */
 static float wonder_camera_load_float(Ctx *c, uint64_t at) {
     uint32_t bits = recomp_load32(c, at);
