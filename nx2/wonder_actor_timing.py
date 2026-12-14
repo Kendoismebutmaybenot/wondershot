@@ -4,12 +4,15 @@ import whole_write
 import wonder_shadow_ticks
 import wonder_lockon_ticks
 import wonder_balloon
+import wonder_climb
 
 BUILD_ID = "ec47e6f8846d2a7b6892e2682845c7255f7117ae"
 ADDRESSES = set(wonder_shadow_ticks.ADDRESSES) | wonder_lockon_ticks.ADDRESSES
 ADDRESSES.update(wonder_balloon.ADDRESSES)
+ADDRESSES.update(wonder_climb.ADDRESSES)
 
 PATCHES = (
+    ("802ce620", wonder_climb.patch, wonder_climb.MARK),
     ("814bc290", wonder_balloon.patch, wonder_balloon.MARK),
     ("815dd710", wonder_lockon_ticks.patch, wonder_lockon_ticks.MARK),
     ("815ddea0", wonder_shadow_ticks.patch, "WONDER_SHADOW_TICK_CARRY"),
@@ -30,4 +33,4 @@ def apply(gen):
             whole_write.write_whole(str(path), out, newline="")
     if counts != [1] * len(PATCHES):
         raise RuntimeError(f"Wonder fractional actor timer patches incomplete: {counts}")
-    print("Wonder fractional actor timing: Balloon Mario, Shadow Mario, lock-on recorder", flush=True)
+    print("Wonder fractional actor timing: Balloon Mario, Shadow Mario, lock-on recorder, climb cooldown", flush=True)
