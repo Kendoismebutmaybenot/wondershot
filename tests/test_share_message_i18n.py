@@ -1,7 +1,7 @@
 """The Insert menu's Save my pipeline list message in the menu's language. vk_menu.cpp puts the help box's line together from
-pieces (the zip's name, its pipelines, its folder, what the worker did), and ui::para looks the whole line up once, which no
-table has: so each piece is looked up as it is put in, from the pieces menu_i18n.h's tables carry (" pipelines) in ",
-"your home folder", "The report is in the zip. " ...). Compiles the menu's lookup (vk_menu_i18n.cpp: its tables, tr_text,
+pieces (the zip's name, its pipelines, its folder, that it stays on this PC), and ui::para looks the whole line up once, which
+no table has: so each piece is looked up as it is put in, from the pieces menu_i18n.h's tables carry (" pipelines) in ",
+"your home folder", "It stays on this PC: nothing was uploaded." ...). Compiles the menu's lookup (vk_menu_i18n.cpp: its tables, tr_text,
 tr) and the line's functions (vk_menu.cpp share_folder_name, share_saved_line, share_done_line, share_not_written_line),
 builds the lines in each language and compares them with the tables' pieces: English as it was, every other language
 translated, and the whole line drawn as it was made. No game.
@@ -22,12 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from srccut import block  # noqa: E402
 from test_menu_i18n import tables  # noqa: E402
 
-NAME, PIPELINES, DIR = "longshot-pipelines-2026-11-16.zip", 1234, "C:\\Users\\someone\\Downloads\\"
+NAME, PIPELINES, DIR = "wondershot-pipelines-2026-11-16.zip", 1234, "C:\\Users\\someone\\Downloads\\"
 WHERE = ("", "your home folder", "the game folder")   # (share_downloads' words: none for the Downloads folder)
-REPORT = ("The report is in the zip. ", "The report is copied. ")
-ISSUE = ("Open git.magicbean.dev/MagicBeanDev/Longshot/issues/14 and attach", "Issue 14 is open in your browser: attach")
-TAIL = " the zip to a comment, then paste the report and say where you played."
-PIECES = ("Saved ", " pipelines) in ", "The zip could not be written in ", TAIL) + WHERE[1:] + REPORT + ISSUE
+DONE = "It stays on this PC: nothing was uploaded."   # (share_done_line: the same whatever the worker did)
+PIECES = ("Saved ", " pipelines) in ", "The zip could not be written in ", DONE) + WHERE[1:]
 
 FIXTURE = r"""#include <algorithm>
 #include <cstdio>
@@ -78,9 +76,7 @@ def expected(table, where, kind):
     folder = tr(WHERE[where]) if WHERE[where] else "Downloads"
     if kind == "not written":
         return tr("The zip could not be written in ") + folder + "."
-    r = int(kind[-1])
-    return (tr("Saved ") + NAME + " (" + str(PIPELINES) + tr(" pipelines) in ") + folder + ". " + tr(REPORT[r & 1]) +
-            tr(ISSUE[r >> 1 & 1]) + tr(TAIL))
+    return tr("Saved ") + NAME + " (" + str(PIPELINES) + tr(" pipelines) in ") + folder + ". " + tr(DONE)
 
 
 def main():
