@@ -29,7 +29,8 @@ def main():
     fsr = (a.source / "gpu/vk/vk_fsr3_inputs.cpp").read_text(encoding="utf-8")
     fixture = (ROOT / "tests/temporal_history_test.cpp").read_text(encoding="utf-8")
     assert "engine.e->evaluate(cmd, f)" in chain, "the shared frame must reach the selected engine"
-    chain_sink = re.search(r"f\.reset = [^;]+;", chain).group()
+    # (draw_engine's own: Wonder's resolve, earlier in the file, sets its own frame's reset)
+    chain_sink = re.search(r"f\.reset = [^;]+;", chain[chain.index("bool draw_engine("):]).group()
     dlss_sink = re.search(r"ep\.InReset = [^;]+;", dlss).group()
     fsr4_sink = re.search(r"d\.reset = [^;]+;", fsr4).group()
     xess_sink = re.search(r"p\.resetHistory = [^;]+;", xess).group()

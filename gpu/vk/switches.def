@@ -249,6 +249,7 @@ SW(HOS_WONDER_DRAWN_CROP, kill, bool, "on: use live drawn extent when adjusting 
 SW(HOS_WONDER_EAGER_WINDOW_ZERO, attempt, bool, "clear the initial 64 KiB at once", "Clear the full enlarged window region immediately.")
 SW(HOS_WONDER_HDR_BUILD, diag, bool, "normal runtime log behavior", "Marks the Builder's HDR preparation run so normal runtime logging need not start.")
 SW(HOS_WONDER_KEEP_WINDOW_COUNT, attempt, bool, "on: use the window's texture count during rebuild", "=0 uses the guest owner's texture count.")
+SW(HOS_WONDER_LOAD_SETTLE_FPS, diag, int, "360 FPS while a course loads (the menu's lower cap wins)", "The frame rate held while a course loads and settles, 180-600; other values keep 360.")
 SW(HOS_WONDER_SCREEN_LOG, diag, bool, "off", "Logs the draw and target information for Wonder screen passes.")
 SW(HOS_WONDER_SEED_TRACE, diag, bool, "off", "Logs Wonder pipeline seeding progress.")
 SW(HOS_WONDER_TIER_PROBE, diag, string, "off", "Reads the current diagnostic tier phase from the named file.")
