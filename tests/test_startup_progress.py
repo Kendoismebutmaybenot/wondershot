@@ -46,6 +46,13 @@ int main() {
     CHECK(version_text("nightly-46-434712bb-dirty") == "Nightly 46 \xc2\xb7 434712bb dev");
     CHECK(version_text("nightly-46-xyz") == "nightly-46-xyz");
     CHECK(version_text("v3.0") == "v3.0");
+    // (Wondershot's pre-releases as their tags, a build between them as "dev": never "v0.1.1 dev" for a release)
+    CHECK(version_text("v0.1.1-alpha.99 (source 1a2b3c4d)") == "v0.1.1-alpha.99");
+    CHECK(version_text("v0.1.1-alpha.99-dirty") == "v0.1.1-alpha.99 dev");
+    CHECK(version_text("v0.1.1-alpha.99-3-gabc1234") == "v0.1.1-alpha.99 dev");
+    CHECK(version_text("v0.1.0-alpha12") == "v0.1.0-alpha12");
+    CHECK(version_text("v0.2.0-beta.1") == "v0.2.0-beta.1");
+    CHECK(version_text("v0.1.1-alpha.") == "v0.1.1 dev");
     CHECK(version_text("unknown") == "unknown");
     CHECK(percent_text(0, 0).empty());
     CHECK(percent_text(12345, 38809) == "31%");

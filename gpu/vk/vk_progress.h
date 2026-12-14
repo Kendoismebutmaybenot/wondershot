@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <string>
 
@@ -78,7 +79,7 @@ inline std::string left_text(double secs) {
 /// The version as players see it, from the build's name (nx2/version.py: "<release> (source 1a2b3c4d)"), without the source
 /// fingerprint (the log's first line and bug reports keep it): a release as its tag, "v3.0.0" or "v3.0.0-rc.1"; a nightly
 /// ("nightly-46-434712bb") as the launcher names it, "Nightly 46 · 434712bb"; a build between tags ("v3.0.0-rc.1-2-g619c897-dirty",
-/// git describe) as its tag and "dev"; anything else as it is
+/// git describe) as its tag and "dev"; a Wondershot pre-release ("v0.1.1-alpha.99") as its tag; anything else as it is
 inline std::string version_text(std::string name) {
     if (const size_t at = name.find(" ("); at != std::string::npos) name.resize(at);
     const auto digits = [&](size_t i) { size_t j = i; while (j < name.size() && name[j] >= '0' && name[j] <= '9') j++; return j; };
@@ -102,6 +103,14 @@ inline std::string version_text(std::string name) {
             i = part < 2 ? j + 1 : j;
         }
         if (name.compare(i, 4, "-rc.") == 0 && digits(i + 4) > i + 4) i = digits(i + 4);
+        // (Wondershot's pre-releases, as their tags: -alpha.N, and the older -alphaN; -beta.N the same)
+        for (const char* pre : {"-alpha.", "-beta.", "-alpha"}) {
+            const size_t n = strlen(pre);
+            if (name.compare(i, n, pre) == 0 && digits(i + n) > i + n) {
+                i = digits(i + n);
+                break;
+            }
+        }
         if (i == name.size()) return name;
         if (name[i] == '-') return name.substr(0, i) + " dev";
     }
