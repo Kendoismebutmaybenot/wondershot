@@ -6,7 +6,8 @@
                                  [--game-files link|copy]
     python -I nx2/make_wonder.py --check-update                      (is there a newer Wondershot release on GitHub?)
     python -I nx2/make_wonder.py --update-builder <tag>              (install and report the new Builder app's path)
-    ... --update-to <tag> --update-url <url>                         (with a build: the release's sources first, then what changed)
+    ... --update-to <tag> --update-url <url>                         (with a build: the release's sources are installed, then a new
+                                 Python runs their own make_wonder.py for the build, with the same arguments and no update ones)
     python -I nx2/make_wonder.py --hdr-only --out <folder>            (only the HDR shaders, for a folder built already)
     python -I nx2/make_wonder.py --relink --out <folder> [--game <.nup>]  (a direct-read folder whose .nup moved: the .nup it was
                                  built from, given or found inside the folder, is named again; nothing is built or unpacked)
@@ -913,11 +914,9 @@ def provision_dlss(tools):
     return folder
 
 
-def build(game, out, work, tools, jobs, update=None, files="link", dlss=False):
+def build(game, out, work, tools, jobs, files="link", dlss=False):
     t0 = time.time()
     GAME_PATH[0] = game
-    if update:
-        apply_update(tools, *update)
     stage("tools", "Getting the build tools")
     ensure_tools(tools)
     sdk = provision_dlss(tools) if dlss else None
@@ -988,6 +987,7 @@ def build(game, out, work, tools, jobs, update=None, files="link", dlss=False):
     make_wide_ui(out)
     make_hdr(out, tools)
     make_shaders(out)
+    write_stamp(out, tools, files, layered, direct, sdk)
     if prepare_title is None:
         stage("finish", "All set")
         say("@@progress", "1")
@@ -1302,14 +1302,20 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
         say("the button icons' font could not be made (%s): the game shows ? for its buttons" % (r.stderr.strip().splitlines() or ["?"])[-1])
     for folder in ("cache", "logs", "user", "shader_overrides"):
         os.makedirs(os.path.join(out, folder), exist_ok=True)
-    # what the builder app reads to say this folder is Wondershot, which release built it, and which game to build again from
-    with open(os.path.join(out, "wondershot_version.txt"), "w", encoding="utf-8") as f:
+
+
+def write_stamp(out, tools, files, layered, direct, builder_sdk):
+    """What the builder app reads to say this folder is Wondershot, which release built it, and which game to build again from.
+    Written last, once the whole build went through: a build that stops keeps the release it had (and is offered again)."""
+    path = os.path.join(out, "wondershot_version.txt")
+    with open(path + ".part", "w", encoding="utf-8") as f:
         f.write("version=%s\nbuilt=%s\ngame=%s\nfiles=%s\n" % (installed_version(tools), time.strftime("%Y-%m-%d %H:%M"),
                                                                  direct.stored_path(out) if direct else GAME_PATH[0], files))
         if builder_sdk:
             f.write("dlss=1\n")
         if layered:
             f.write("romfs=layered\n")
+    os.replace(path + ".part", path)
 
 
 # ---- HDR: the game's tone mapper and final copy, edited on the player's PC (scripts/renodx_wonder_sw2.py) ----
@@ -1792,10 +1798,51 @@ def main():
     if not a.out:
         fail("--out is missing.")
     jobs = a.jobs or max(1, (os.cpu_count() or 4) - 1)
-    update = (a.update_to, a.update_url) if a.update_to and a.update_url else None
-    build(game, os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools), jobs, update, a.game_files, a.accept_nvidia_license)
-    keep_alpha62_marker(os.path.abspath(a.out), a.portable)
+    out, work, tools = os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools)
+    if a.update_to and a.update_url and os.environ.get(HANDOFF_ENV):
+        say("(the update was installed by the process that started this one: it is not downloaded again)")
+    elif a.update_to and a.update_url:
+        if installed_version(tools) == a.update_to and os.path.isfile(os.path.join(tools, "nx2", "make_wonder.py")):
+            # (a rebuild that stopped after the sources went in: they are not downloaded again)
+            say("Wondershot %s's sources are in place already" % a.update_to)
+        else:
+            apply_update(tools, a.update_to, a.update_url)
+        build_args = ["--game", game, "--out", out, "--work", work, "--tools", tools, "--jobs", str(jobs), "--game-files", a.game_files]
+        if a.accept_nvidia_license:
+            build_args.append("--accept-nvidia-license")
+        if a.portable is not None:
+            build_args.append("--portable" if a.portable else "--no-portable")
+        return hand_off(tools, a.update_to, build_args)
+    build(game, out, work, tools, jobs, a.game_files, a.accept_nvidia_license)
+    keep_alpha62_marker(out, a.portable)
     return 0
+
+
+HANDOFF_ENV = "WONDERSHOT_UPDATED_TO"   # (set for the build an update hands over to: the release it installed)
+
+
+def hand_off(tools, tag, build_args):
+    """The build, by the make_wonder.py the update just put in place, in a Python of its own: this process loaded the old
+    sources' modules (nup_dump and the rest) before they were replaced, so it builds nothing itself. The new process writes to
+    the same output (the app's progress, log and Cancel see it as this build), and its exit code is this one's."""
+    script = os.path.join(tools, "nx2", "make_wonder.py")
+    if not os.path.isfile(script):
+        fail("Wondershot %s's sources are incomplete (no nx2/make_wonder.py). Update again." % tag)
+    say("building with Wondershot %s's own build script" % tag)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    env = dict(os.environ)
+    env[HANDOFF_ENV] = tag
+    try:
+        p = subprocess.Popen(PY + [script] + build_args, cwd=tools, env=env, stdin=subprocess.DEVNULL, stdout=sys.stdout,
+                             stderr=sys.stderr, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as error:
+        fail("Wondershot %s's build could not be started (%s). Build again: the update is installed already." % (tag, error))
+    try:
+        return p.wait()
+    except KeyboardInterrupt:
+        p.kill()
+        raise
 
 
 def guarded():
