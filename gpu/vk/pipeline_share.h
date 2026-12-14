@@ -1,10 +1,12 @@
-/* (longshot) Save my pipeline list (the Insert menu's Debug tab, vk_menu.cpp): the zip a player attaches to the "Submit your
-   pipelines" issue (#14), as plain functions. No Vulkan, no menu, no files: tests/test_pipeline_share.py compiles this header.
-   The builders make the same zip with nx2/pipeline_share.py: the same two files, the same checks of the list (nx2/pipeline_states.py
-   --check), the same template lines.
+/* (longshot) Save my pipeline list (the Insert menu's Debug tab, vk_menu.cpp): the zip it saves in the player's Downloads folder,
+   as plain functions. No Vulkan, no menu, no files: tests/test_pipeline_share.py compiles this header.
+   nx2/pipeline_share.py makes the same zip from the command line: the same two files, the same checks of the list
+   (nx2/pipeline_states.py --check), the same report lines.
 
-   The zip holds longshot_pipeline_states.bin as the game wrote it and longshot_pipeline_report.txt (the issue's template filled
-   in), nothing else. Nothing is uploaded: the player attaches the zip to the issue and pastes the template. */
+   (Wondershot) The zip, wondershot-pipelines-<date>.zip, holds the game folder's cache/longshot_pipeline_states.bin as the game
+   wrote it, named wondershot_pipeline_states.bin, and wondershot_pipeline_report.txt (this PC's details), nothing else. It stays on
+   the PC: nothing is uploaded, and no issue or page is opened. (Longshot's version opened Longshot's "Submit your pipelines" issue,
+   which is for another game's list.) */
 #pragma once
 
 #include <cstdint>
@@ -15,13 +17,13 @@
 
 namespace mkwvk::pipeline_share {
 
-constexpr const char* kIssueUrl = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/14";
-constexpr const char* kListName = "longshot_pipeline_states.bin";
-constexpr const char* kReportName = "longshot_pipeline_report.txt";
-// (the issue's template, its lines in its order: nx2/pipeline_share.py FIELDS, the same)
-constexpr const char* kFields[] = {"Longshot version", "OS, GPU and driver", "Output resolution", "Upscaler + render resolution",
-                                   "Frame generation / HDR", "Mods or texture packs",
-                                   "Where you played (areas, dungeons, age, night/rain, ...)", "Pipelines"};
+constexpr const char* kListName = "longshot_pipeline_states.bin";       // (the file in the game folder's cache/)
+constexpr const char* kZipListName = "wondershot_pipeline_states.bin";  // (its name in the zip)
+constexpr const char* kReportName = "wondershot_pipeline_report.txt";
+// (the report's lines in their order: nx2/pipeline_share.py FIELDS, the same)
+constexpr const char* kFields[] = {"Wondershot version", "OS, GPU and driver", "Output resolution", "Upscaler + render resolution",
+                                   "Frame generation / HDR", "Mods or texture packs", "Where you played (worlds, courses, ...)",
+                                   "Pipelines"};
 constexpr int kFieldCount = sizeof kFields / sizeof kFields[0];
 constexpr int kWhere = 6;   // (left for the player to fill in)
 
@@ -47,7 +49,7 @@ inline long long check_list(const std::string& bytes, bool present, std::string*
     return n;
 }
 
-/// The issue's template, filled in: "- <field>: <value>" a line (an empty value: "- <field>:", for the player)
+/// The report's lines, filled in: "- <field>: <value>" a line (an empty value: "- <field>:", for the player)
 inline std::string template_lines(const std::vector<std::string>& values) {
     std::string out;
     for (int i = 0; i < kFieldCount; i++) {
@@ -56,10 +58,10 @@ inline std::string template_lines(const std::vector<std::string>& values) {
     }
     return out;
 }
-/// longshot_pipeline_report.txt: a note on what to do with the zip, then the template
+/// wondershot_pipeline_report.txt: what the zip is, then the lines
 inline std::string report_text(const std::string& lines) {
-    return std::string("Attach this zip to a comment on ") + kIssueUrl +
-           " and paste the lines below into it, with where you played filled in.\nThe zip holds only " + kListName +
+    return std::string("Wondershot's pipeline list from this PC, saved by Save my pipeline list. Nothing was uploaded.\nThe zip holds "
+                       "only ") + kZipListName +
            " (shader hashes, formats and draw state, and the hashes of the compute programs your play ran: no game code, game data or "
            "personal info) and this text.\n\n" + lines;
 }
@@ -92,10 +94,10 @@ inline std::string output_text(unsigned w, unsigned h, bool handheld, bool game_
     if (ultrawide && !handheld) extra += std::string(extra.empty() ? "" : ", ") + "Ultrawide on";
     return std::to_string(w) + "x" + std::to_string(h) + (extra.empty() ? "" : " (" + extra + ")");
 }
-/// longshot-pipelines-<date>.zip
+/// wondershot-pipelines-<date>.zip
 inline std::string zip_name(int year, int month, int day) {
     char b[48];
-    snprintf(b, sizeof b, "longshot-pipelines-%04d-%02d-%02d.zip", year, month, day);
+    snprintf(b, sizeof b, "wondershot-pipelines-%04d-%02d-%02d.zip", year, month, day);
     return b;
 }
 
@@ -144,7 +146,7 @@ inline std::string zip(const std::vector<Entry>& entries, uint16_t dos_date, uin
 }
 /// The zip to share: exactly the list and the report
 inline std::string share_zip(const std::string& list, const std::string& lines, uint16_t dos_date, uint16_t dos_time) {
-    return zip({{kListName, list}, {kReportName, report_text(lines)}}, dos_date, dos_time);
+    return zip({{kZipListName, list}, {kReportName, report_text(lines)}}, dos_date, dos_time);
 }
 
 /// The Downloads folder named in user-dirs.dirs' text (XDG_DOWNLOAD_DIR="$HOME/Downloads"), with $HOME as home; "" when it names

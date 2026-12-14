@@ -1538,24 +1538,50 @@ void window_size(uint32_t* w, uint32_t* h) {
     if (width > 0 && height > 0) *w = (uint32_t)width, *h = (uint32_t)height;
 #endif
 }
+/// (Wondershot) A start of a build without LONGSHOT_RELEASE, as Wonder's are (precompile_wanted: off): no preparation of the seed
+/// here (the Builder's --prepare-shaders run did it, and a seed it did not prepare is translated in play as before), but the
+/// pipelines the notes name built into this process's pipeline cache before the title, and the loads at the programs' create
+/// calls set up (precompile_run). On NVIDIA the cache the --prepare-shaders process wrote does not answer this one (vk_draw.cpp
+/// precompile_built_write), so without this the shipped list's pipelines were all compiled again in the first course, their
+/// draws left out. Bounded: the warm stops at RX_VK_START_WARM_S seconds (default 90; 0: no bound) and the next start goes on
+/// from what the cache holds. RX_VK_START_WARM=0 or RX_VK_PRECOMPILE=0: off. Only where programs load at create (the default
+/// with mesh shaders): elsewhere precompile_run would keep every noted pipeline alive, the memory load at create saves
+bool start_warm_wanted() {
+    if (const char* e = getenv("RX_VK_START_WARM")) return atoi(e) != 0 && programs_load_at_create();
+    if (const char* e = getenv("RX_VK_PRECOMPILE")) if (atoi(e) == 0) return false;
+    return programs_load_at_create();
+}
+static bool prep_warm_only = false;   // (prepare_with_screen: start_warm_wanted's start, not a release build's)
+/// (the shipped list taken in when it is not the one the notes were made from, then the warm's bound from now)
+static void start_warm_ready() {
+    if (!shipped_list_imported()) {
+        logf("vk: start-up: the shipped pipeline list is not the one the notes were made from: taken in now");
+        state_list_run();
+    }
+    double secs = 90;
+    if (const char* e = getenv("RX_VK_START_WARM_S")) secs = atof(e);
+    start_warm_budget(secs);
+}
 void prepare_with_screen() {
     prep_ended = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     prep_running.store(true);
     std::thread worker([] {
-        const bool update = prepare_is_update();   // (an update, RX_VK_PREPARE_BACKGROUND=1: what the notes name now, the rest in play)
+        const bool warm_only = prep_warm_only;
+        // (an update, RX_VK_PREPARE_BACKGROUND=1: what the notes name now, the rest in play)
+        const bool update = !warm_only && prepare_is_update();
         {
             size_t guess[3];
             prepare_guess(guess);
             for (int k = 0; k < 3; k++) prep_guess[k].store(guess[k]);
         }
-        if (update) prep_skip[0].store(true), prep_skip[1].store(true);
+        if (update || warm_only) prep_skip[0].store(true), prep_skip[1].store(true);
         // (Compile shaders on Most, the default: no prediction runs, and its guess, half again the programs, is not in the total
         // while the programs are prepared. Left in, it shrank their share of the bar, and the bar jumped once they were done)
         if (!compile_all()) prep_skip[1].store(true);
-        const bool prepared = !update && prepare_run(prep_progress, false);
+        const bool prepared = !update && !warm_only && prepare_run(prep_progress, false);
         if (!prepared) prep_skip[0].store(true);
         // (a first start, or one after a start that did not finish them: the pipelines the notes predict, into the driver's cache)
-        if ((prepared || (!update && predict_pending())) && compile_all() && !prepare_stopped()) {
+        if (!warm_only && (prepared || (!update && predict_pending())) && compile_all() && !prepare_stopped()) {
             prep_done.store(0), prep_total.store(0);
             prep_stage.store(1);
             predict_run(prep_progress);
@@ -1564,12 +1590,14 @@ void prepare_with_screen() {
         }
         if (!prepare_stopped()) {
             if (update) state_list_run();   // (the shipped list's pipelines, as a start with no screen makes them)
+            if (warm_only) start_warm_ready();
             prep_done.store(0), prep_total.store(0);
             prep_stage.store(2);
             precompile_run(prep_progress);
         }
         if (prepare_stopped()) pipeline_cache_save(true);   // (the driver's part built so far, for the next start)
         else if (update) prepare_background();
+        start_warm_budget(0);   // (the bound is the start's alone)
         prep_finished.store(true, std::memory_order_release);
         SetEvent(prep_ended);
     });
@@ -1721,6 +1749,20 @@ bool started_up() {
     if (FILE* f = fopen(skipped_path().c_str(), "rb")) {
         fclose(f);
         logf("vk: the shaders' preparation was skipped at the build: left to when each is first drawn");
+        return true;
+    }
+    if (!precompile_wanted() && start_warm_wanted()) {   // (Wondershot: the noted pipelines warmed before the title, bounded)
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!dev.offscreen) {
+            prep_warm_only = true;
+            prepare_with_screen();
+            prep_warm_only = false;
+        } else {
+            start_warm_ready();
+            precompile_run(nullptr);
+            start_warm_budget(0);
+        }
+        logf("vk: start-up warm: %.1f s (RX_VK_START_WARM=0: off)", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         return true;
     }
     if (precompile_wanted()) {   // (a release build, before the game: nothing to build during play)

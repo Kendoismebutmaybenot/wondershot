@@ -1,8 +1,9 @@
 // The Insert menu's Save my pipeline list (#1633), first in the Debug tab's Developer section: the pipelines this play built
-// (shader hashes and draw state, no game data: longshot_pipeline_states.bin) with the "Submit your pipelines" issue's template
-// filled in from this run (pipeline_share.h; the builders do the same with nx2/pipeline_share.py), zipped into the Downloads
-// folder; then the report on the clipboard, the folder shown and the issue opened in the browser, on a worker so the present
-// is not held (vk_menu.cpp's menu_tick finishes it: menu/pipeline_list.h). Fenced from a layout-only build (MENU_LAYOUT_ONLY).
+// (shader hashes and draw state, no game data: longshot_pipeline_states.bin) with a report filled in from this run
+// (pipeline_share.h; nx2/pipeline_share.py does the same), zipped into the Downloads folder; then the zip shown in its folder,
+// on a worker so the present is not held (vk_menu.cpp's menu_tick finishes it: menu/pipeline_list.h). (Wondershot) It stays
+// on the PC: no issue is opened, nothing goes on the clipboard, nothing is uploaded. Fenced from a layout-only build
+// (MENU_LAYOUT_ONLY).
 #include "menu_module.h"
 
 #include "menu/pipeline_list.h"
@@ -49,12 +50,11 @@ HWND app_window();   // (vk_main.cpp: the game's window)
 namespace ps = pipeline_share;
 std::string share_said;    // (the help box's line after a save: where the zip went and what to do, or why there is none)
 std::string share_value;   // (the row's value after a save: Saved, or Not saved)
-constexpr const char* kShareSaidLongest = "Saved longshot-pipelines-2026-12-31.zip (123456 pipelines) in Downloads. The report "
-    "is in the zip. Open git.magicbean.dev/MagicBeanDev/Longshot/issues/14 and attach the zip to a comment, then paste the report and say "
-    "where you played.";   // (measure_help: the help box's room)
+constexpr const char* kShareSaidLongest = "Saved wondershot-pipelines-2026-12-31.zip (123456 pipelines) in Downloads. It stays "
+    "on this PC: nothing was uploaded.";   // (measure_help: the help box's room)
 std::string share_saved;   // (the first sentence: the zip's name, its pipelines and its folder)
-std::atomic<bool> share_busy{false};   // (the worker is copying and opening: presses wait for it)
-std::atomic<int> share_result{-1};     // (the worker's answer: 1 copied, 2 the issue opened; -1 none waiting)
+std::atomic<bool> share_busy{false};   // (the worker is showing the folder: presses wait for it)
+std::atomic<int> share_result{-1};     // (the worker's answer: 0 done; -1 none waiting)
 /// (menu_tick, each frame) the worker's answer into the help box's line
 /// How the help box names the zip's folder: share_downloads' words for it, in the menu's language, else the folder's own name
 /// alone (no user name on screen). (The help box's lines are put together from pieces, each looked up as it goes in: ui::para
@@ -68,12 +68,8 @@ std::string share_folder_name(std::string dir, const std::string& where) {
 std::string share_saved_line(const std::string& name, long long n, const std::string& folder) {
     return i18n::tr("Saved ") + name + " (" + std::to_string(n) + i18n::tr(" pipelines) in ") + folder + ". ";
 }
-/// The rest of it, once the worker has answered (share_result: 1 copied, 2 the issue opened)
-std::string share_done_line(int r) {
-    return std::string(i18n::tr((r & 1) ? "The report is copied. " : "The report is in the zip. ")) +
-           i18n::tr((r & 2) ? "Issue 14 is open in your browser: attach" : "Open git.magicbean.dev/MagicBeanDev/Longshot/issues/14 and attach") +
-           i18n::tr(" the zip to a comment, then paste the report and say where you played.");
-}
+/// The rest of it, once the worker has answered (share_result)
+std::string share_done_line(int) { return i18n::tr("It stays on this PC: nothing was uploaded."); }
 /// The help box's line when the zip could not be written in that folder (share_folder_name)
 std::string share_not_written_line(const std::string& folder) { return i18n::tr("The zip could not be written in ") + folder + "."; }
 void share_finish() {
@@ -253,31 +249,6 @@ bool share_spawn(std::vector<std::string> argv, const std::string* input = nullp
     return wrote && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 #endif
-bool share_clipboard(const std::string& text) {
-#ifdef _WIN32
-    const int n = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
-    bool open = false;   // (another program can hold the clipboard a moment: a few tries)
-    for (int i = 0; n > 0 && !open && i < 5; i++) open = OpenClipboard(app_window()) || (Sleep(20), false);
-    if (!open) return false;
-    EmptyClipboard();
-    bool ok = false;
-    if (HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (size_t)n * sizeof(wchar_t))) {
-        if (auto* w = (wchar_t*)GlobalLock(g)) {
-            MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, w, n);
-            GlobalUnlock(g);
-            ok = SetClipboardData(CF_UNICODETEXT, g) != nullptr;
-        }
-        if (!ok) GlobalFree(g);
-    }
-    CloseClipboard();
-    return ok;
-#else
-    const char* wl = getenv("WAYLAND_DISPLAY");
-    const char* x = getenv("DISPLAY");
-    if (wl && *wl && share_spawn({"wl-copy"}, &text)) return true;
-    return x && *x && (share_spawn({"xclip", "-selection", "clipboard"}, &text) || share_spawn({"xsel", "-ib"}, &text));
-#endif
-}
 bool share_open(const std::string& what, bool select = false) {
 #ifdef _WIN32
     std::wstring w(MultiByteToWideChar(CP_UTF8, 0, what.c_str(), -1, nullptr, 0), L'\0');
@@ -359,7 +330,7 @@ std::vector<std::string> share_values(long long pipelines, bool v2, long long co
     v[7] = ps::pipelines_text(pipelines, v2, computes);
     return v;
 }
-/// Save my pipeline list: the zip, then the clipboard, the folder and the issue (share_said says what happened)
+/// Save my pipeline list: the zip, then its folder shown (share_said says what happened)
 void share_pipeline_list() {
     if (share_busy.load()) return;   // (the last press is still opening things)
     bool present = false;
@@ -400,17 +371,17 @@ void share_pipeline_list() {
     share_saved = share_saved_line(name, n, folder);
     logf("menu: Save my pipeline list: %s, %lld pipelines, in %s", name.c_str(), n,
          (where.empty() ? folder : where).c_str());   // (the log in English: where's own words, not the help box's)
-    if (env_on("HOS_HEADLESS")) {   // (a run without a window: nothing to show the browser or the folder on)
+    if (env_on("HOS_HEADLESS")) {   // (a run without a window: nothing to show the folder on)
         share_result.store(0);
         share_finish();
         return;
     }
-    // (the clipboard, the folder and the browser on a worker of their own: ShellExecuteW and xdg-open can take hundreds of ms, and
-    // this is the present thread. Presses are ignored until it is done: share_busy)
+    // (the folder on a worker of its own: ShellExecuteW and xdg-open can take hundreds of ms, and this is the present thread.
+    // Presses are ignored until it is done: share_busy)
     share_busy.store(true);
-    share_said = share_saved + i18n::tr("Opening the issue...");
+    share_said = share_saved + share_done_line(0);
     try {
-        std::thread([lines, path, dir] {
+        std::thread([path, dir] {
 #ifdef _WIN32
             using CoInitFn = HRESULT(WINAPI*)(void*, DWORD);
             using CoUninitFn = void(WINAPI*)();
@@ -419,18 +390,16 @@ void share_pipeline_list() {
             // (ShellExecute wants COM on its thread: apartment-threaded, no OLE1 DDE)
             const bool com = co_init && co_uninit && SUCCEEDED(co_init(nullptr, 0x2 /*COINIT_APARTMENTTHREADED*/ | 0x4 /*COINIT_DISABLE_OLE1DDE*/));
 #endif
-            const bool copied = share_clipboard(lines);
 #ifdef _WIN32
             share_open(path, true);
 #else
             (void)path;
             share_open(dir);
 #endif
-            const bool opened = share_open(ps::kIssueUrl);
 #ifdef _WIN32
             if (com) co_uninit();
 #endif
-            share_result.store((copied ? 1 : 0) | (opened ? 2 : 0));
+            share_result.store(0);
         }).detach();
     } catch (const std::system_error&) {   // (no thread to be had: the zip is saved; say so, and the next press works)
         share_result.store(0);
@@ -457,9 +426,8 @@ MENU_MODULE(pipeline_share) {
         .section("developer")   // (the core's Developer heading: this row its first)
         .row({.key = "save_pipeline_list",
               .label = "Save my pipeline list",
-              .help = "Helps remove first-load stutter for everyone: saves the pipelines your play built (shader hashes and draw state, no "
-                      "game data) with a filled-in report as a zip in Downloads, copies the report and opens the \"Submit your "
-                      "pipelines\" issue. Attach the zip there and paste the report. Nothing is uploaded for you.",
+              .help = "Saves the pipelines your play built (shader hashes and draw state, no game data) with a short report as a zip "
+                      "in Downloads and shows it in its folder. It stays on this PC: nothing is uploaded.",
               .kind = menu::Kind::Action,
               .choices = {"Save", "Saved", "Not saved"},   // (its cell's texts: the Debug tab's cell as wide as the widest)
               .text = MENU_HOOK([](int) { return share_value.empty() ? std::string("Save") : share_value; }),

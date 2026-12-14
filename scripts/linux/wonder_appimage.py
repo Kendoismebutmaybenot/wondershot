@@ -87,7 +87,7 @@ def pack(tar, deps, version):
     put(T + "version.txt", (version + "\n").encode())
     pack_renhdrum(put, deps)
     paths = subprocess.check_output(["git", "ls-files", "-z", "--", "nx2", "gpu", "host", "third_party",
-                                     "assets/profiles", "scripts", "tools.lock", "LICENSE", "README.md",
+                                     "assets/profiles", "assets/pipeline_states/wondershot", "scripts", "tools.lock", "LICENSE", "README.md",
                                      "requirements.txt", "builder/linux/linux_tools.py"], cwd=ROOT).decode().split("\0")
     art = {"builder/art/" + name for name in ("game.png", "tools.png", "build.png", "play.png", "runner.png", "castle.png", "victory-flag.png")}
     for p in sorted(set(paths) | art | {"builder/linux/wondershot.py", "builder/linux/wonder_gui.py",

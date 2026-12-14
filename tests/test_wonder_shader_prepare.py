@@ -34,6 +34,8 @@ class ShaderPrepareTests(unittest.TestCase):
                     Path(cmd[-1]).write_bytes(b"synthetic shader seed")
                 return 0
             self.assertEqual(cmd[1:], ["--prepare-shaders", "--compile-shaders", "most"])
+            # (Wonder's own pipeline list is beside the game before the preparation reads it)
+            self.assertEqual((self.out / "wondershot_pipeline_states_shipped.bin").read_bytes()[:8], b"HKSTATE2")
             self.assertEqual(kwargs["env"]["LONGSHOT_NO_UPDATE_CHECK"], "1")
             if renderer_stamp:
                 stamp = self.out / "cache/longshot_prepared.bin"

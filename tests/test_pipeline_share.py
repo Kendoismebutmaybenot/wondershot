@@ -1,9 +1,10 @@
-"""Save my pipeline list: the zip a player attaches to the "Submit your pipelines" issue (#14), made by the game's menu
+"""Save my pipeline list: the zip saved on the player's PC (nothing uploaded, no issue opened), made by the game's menu
 (gpu/vk/pipeline_share.h, vk_menu.cpp) and nx2/pipeline_share.py. Synthetic data only, no game:
 
-  - the zip holds exactly longshot_pipeline_states.bin (the bytes as the game wrote them) and longshot_pipeline_report.txt, and
+  - the zip holds exactly wondershot_pipeline_states.bin (cache/longshot_pipeline_states.bin's bytes as the game wrote them) and
+    wondershot_pipeline_report.txt, and
     nothing else from the game folder (saves, caches, the options file and the log stay out), from both the C++ and the Python;
-  - the report is the issue's template filled in: every field in order, the version, the OS, the GPU and its driver from the
+  - the report is filled in: every field in order, the version, the OS, the GPU and its driver from the
     game's log, the output, the upscaler and the 3D's size, frame generation and HDR from longshot_options.ini, the mods the game
     loads (host/mods.c's rule), "where you played" left empty, and no path of the player's;
   - a list that is missing, not a list, cut short or empty is refused with the reason, and no zip is written;
@@ -52,7 +53,7 @@ int main(int argc, char** argv) {
     const std::string mode = argv[1];
     if (mode == "fields") {
         for (const char* f : kFields) printf("%s\n", f);
-        printf("%s\n%s\n%s\n", kIssueUrl, kListName, kReportName);
+        printf("%s\n%s\n%s\n", kListName, kZipListName, kReportName);
         return 0;
     }
     std::string bytes;
@@ -128,17 +129,18 @@ def check_python(tmp):
     g = game_folder(t, data)
     out = t / "out"
     path, text, n = share.make_zip(str(g), str(out), day=share.datetime.date(2026, 11, 11))
-    assert n == 3 and Path(path).name == "longshot-pipelines-2026-11-11.zip", (path, n)
+    assert n == 3 and Path(path).name == "wondershot-pipelines-2026-11-11.zip", (path, n)
     with zipfile.ZipFile(path) as z:
-        assert z.namelist() == [share.LIST, share.REPORT], "the zip holds %s, not exactly the list and the report" % z.namelist()
+        assert z.namelist() == [share.ZIP_LIST, share.REPORT], "the zip holds %s, not exactly the list and the report" % z.namelist()
         assert z.testzip() is None
-        assert z.read(share.LIST) == data, "the list is not as the game wrote it"
+        assert z.read(share.ZIP_LIST) == data, "the list is not as the game wrote it"
         report = z.read(share.REPORT).decode("utf-8")
-    assert report.endswith(text) and share.ISSUE_URL in report
+    assert report.endswith(text) and "Nothing was uploaded" in report
+    assert not any(w in report.lower() for w in ("issue", "magicbean", "attach", "longshot")), report
     lines = text.splitlines()
     assert [l.split(":")[0] for l in lines] == ["- " + f for f in share.FIELDS], lines
     want = {
-        "Longshot version": "v2.2.0-rc.1-5-gabcdef1 (source 0123abcd)",
+        "Wondershot version": "v2.2.0-rc.1-5-gabcdef1 (source 0123abcd)",
         "Output resolution": "2560x1440",
         "Upscaler + render resolution": "NVIDIA DLSS, Quality 67% (1707x960)",
         "Frame generation / HDR": "2x / Off",
@@ -158,7 +160,7 @@ def check_python(tmp):
     (g / share.LIST).write_bytes(both)
     path2, text2, n2 = share.make_zip(str(g), str(t / "out-computes"), day=share.datetime.date(2026, 11, 11))
     with zipfile.ZipFile(path2) as z:
-        assert z.namelist() == [share.LIST, share.REPORT] and z.read(share.LIST) == both, "the compute records are not sent as written"
+        assert z.namelist() == [share.ZIP_LIST, share.REPORT] and z.read(share.ZIP_LIST) == both, "the compute records are not sent as written"
         assert "compute programs your play ran" in z.read(share.REPORT).decode("utf-8")
     assert n2 == 5 and "- Pipelines: 5 (version 2, 3 of them compute programs)" in text2.splitlines(), text2
     assert share.pipeline_states.compute_keys(share.pipeline_states.read_sent(str(g / share.LIST))) == [0x1111, 0x2222, 0x3333]
@@ -213,7 +215,7 @@ def check_python(tmp):
     r = subprocess.run([sys.executable, "-I", str(ROOT / "nx2" / "pipeline_share.py"), str(g), "--out-dir", str(t / "cli"), "--json"],
                        capture_output=True, text=True)
     j = json.loads(r.stdout)
-    assert r.returncode == 0 and j["ok"] and j["pipelines"] == 3 and j["url"] == share.ISSUE_URL and j["template"].startswith("- "), r
+    assert r.returncode == 0 and j["ok"] and j["pipelines"] == 3 and "url" not in j and j["template"].startswith("- "), r
     (g / share.LIST).unlink()
     r = subprocess.run([sys.executable, "-I", str(ROOT / "nx2" / "pipeline_share.py"), str(g), "--out-dir", str(t / "cli2"), "--json"],
                        capture_output=True, text=True)
@@ -244,7 +246,7 @@ def check_cxx(cxx, tmp):
     run = lambda *a: subprocess.run([str(exe)] + [str(x) for x in a], capture_output=True, text=True)
     fields = run("fields").stdout.splitlines()
     assert fields[:-3] == list(share.FIELDS), "the C++ template's fields are not the Python's: %s" % fields
-    assert fields[-3:] == [share.ISSUE_URL, share.LIST, share.REPORT], fields[-3:]
+    assert fields[-3:] == [share.LIST, share.ZIP_LIST, share.REPORT], fields[-3:]
     # the same checks as the Python's (nx2/pipeline_states.py --check)
     cases = {"good": v2_list(4), "v1": share.pipeline_states.MAGIC + struct.pack("<I", share.pipeline_states.SIZE) +
              record(0, share.pipeline_states.SIZE), "not a list": b"HKSTATE2" + struct.pack("<I", 528) + bytes(528),
@@ -267,23 +269,23 @@ def check_cxx(cxx, tmp):
     data = v2_list(5)
     (t / "good.bin").write_bytes(data)
     r = run("zip", t / "good.bin", t / "c.zip")
-    assert r.returncode == 0 and r.stdout.strip() == "longshot-pipelines-2026-11-11.zip", r
+    assert r.returncode == 0 and r.stdout.strip() == "wondershot-pipelines-2026-11-11.zip", r
     with zipfile.ZipFile(t / "c.zip") as z:
-        assert z.namelist() == [share.LIST, share.REPORT], z.namelist()
+        assert z.namelist() == [share.ZIP_LIST, share.REPORT], z.namelist()
         assert z.testzip() is None, "a CRC does not match"
-        assert z.read(share.LIST) == data
+        assert z.read(share.ZIP_LIST) == data
         report = z.read(share.REPORT).decode("utf-8")
-        assert z.getinfo(share.LIST).date_time[:3] == (2026, 11, 11)
+        assert z.getinfo(share.ZIP_LIST).date_time[:3] == (2026, 11, 11)
     lines = report.split("\n\n", 1)[1].splitlines()
     assert [l.split(":")[0] for l in lines] == ["- " + f for f in share.FIELDS], lines
     assert "- %s:" % share.WHERE in lines and "- Mods or texture packs: a, deep/b" in lines and "- Pipelines: 5 (version 2)" in lines
-    assert share.ISSUE_URL in report
+    assert report.startswith(share.NOTE) and not any(w in report.lower() for w in ("issue", "magicbean", "attach")), report
     # a list with compute records: the same bytes in the zip, the same Pipelines line as the Python's
     both = with_computes(2, (0x1111, 0x2222, 0x3333))
     (t / "both.bin").write_bytes(both)
     assert run("zip", t / "both.bin", t / "both.zip").returncode == 0
     with zipfile.ZipFile(t / "both.zip") as z:
-        assert z.read(share.LIST) == both, "the game's zip does not hold the compute records as written"
+        assert z.read(share.ZIP_LIST) == both, "the game's zip does not hold the compute records as written"
         report = z.read(share.REPORT).decode("utf-8")
     assert "- Pipelines: 5 (version 2, 3 of them compute programs)" in report.splitlines(), report
     assert "- Pipelines: %s" % share.pipelines_text(share.pipeline_states.parse(both, "both", strict=True)) in report.splitlines()
@@ -352,8 +354,13 @@ def check_sources():
     assert body.split("\n", 1)[1].lstrip().startswith("if (share_busy.load()) return;"), "a second press runs again"
     worker = body[body.find("std::thread(["):]
     assert body.find("std::thread([") > body.find('env_on("HOS_HEADLESS")'), "the opens are not on the worker"
-    for call in ("share_clipboard(", "share_open(ps::kIssueUrl)", '"CoInitializeEx"', "co_uninit()", "share_result.store("):
+    for call in ("share_open(path, true)", '"CoInitializeEx"', "co_uninit()", "share_result.store("):
         assert call in worker, "the worker lacks " + call
+    # (Wondershot: the zip stays on the PC. No issue or page is opened and nothing goes on the clipboard)
+    for gone in ("kIssueUrl", "share_clipboard(", "https://", "magicbean", "issue"):
+        assert gone not in body.lower() and gone.lower() not in worker.lower(), \
+            "Save my pipeline list still points at an issue or page (%s)" % gone
+    assert "kIssueUrl" not in (ROOT / "gpu" / "vk" / "pipeline_share.h").read_text(encoding="utf-8")
     assert "catch (const std::system_error&)" in body and "share_finish();" in body.split("catch (const std::system_error&)")[1], \
         "a thread that cannot start leaves the row busy for good"
     dl = body_of(menu, "std::string share_downloads(")
@@ -443,7 +450,7 @@ def check_game_layout(tmp):
     path, text, n = share.make_zip(str(g), str(t / "out"), day=share.datetime.date(2026, 11, 14))
     assert n == 2 and "Output resolution: 2560x1440" in text and "v2.2.0-rc.1-5-gabcdef1" in text, text
     with zipfile.ZipFile(path) as z:
-        assert z.read(share.LIST) == data
+        assert z.read(share.ZIP_LIST) == data
 
 
 def main():

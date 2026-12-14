@@ -601,6 +601,9 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
 bool prepare_is_update();
 void prepare_background();
 void state_list_run();                        // (an update: the state list's pipelines noted before precompile_run)
+bool shipped_list_imported();                 // (vk_draw.cpp: the shipped list beside the game is the one the notes were made from)
+void start_warm_budget(double seconds);       // (vk_draw.cpp: precompile_warm stops this long from now; 0: no bound)
+bool start_warm_cut();                        // (and has stopped for it)
 /// (longshot) A prediction a start began and did not finish (closed, or ended in it): the next start runs it again
 bool predict_pending();   // vk_draw.cpp
 void predict_run(void (*progress)(size_t done, size_t total));   // (after a prepare_run that prepared: the notes' predictions)

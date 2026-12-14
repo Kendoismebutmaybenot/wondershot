@@ -1,18 +1,18 @@
-"""Save my pipeline list: the zip a player attaches to the "Submit your pipelines" issue (#14), so that the pipelines their play
-built go into the list the next release builds before the game (nx2/pipeline_states.py, assets/pipeline_states/README.md).
+"""Save my pipeline list: a zip of the pipelines this game folder's play built, saved on this PC (the Downloads folder). Nothing is
+uploaded and no issue or page is opened. (Wondershot: Longshot's version pointed at its "Submit your pipelines" issue, which is
+for another game's list; Wonder's own list is assets/pipeline_states/wondershot/.)
 
-The zip holds two files and nothing else: the game folder's longshot_pipeline_states.bin (in its cache/; checked first as
-nx2/pipeline_states.py --check checks a list: whole, of a format this build reads, holding pipelines) and
-longshot_pipeline_report.txt, the issue's template filled in from the game folder: the version, the OS, the GPU and its driver
+The zip holds two files and nothing else: the game folder's cache/longshot_pipeline_states.bin (checked first as
+nx2/pipeline_states.py --check checks a list: whole, of a format this build reads, holding pipelines), named
+wondershot_pipeline_states.bin in it, and wondershot_pipeline_report.txt, filled in from the game folder: the version, the OS, the GPU and its driver
 (from the game's last log), the output and render resolution, the upscaler, frame generation and HDR (from
-longshot_options.ini, the one the log names in the user folder, else the game folder's) and the mods found in its mods folder. Where the player played is left for them to fill in. Nothing is
-uploaded: the player attaches the zip to the issue and pastes the template themselves.
+longshot_options.ini, the one the log names in the user folder, else the game folder's) and the mods found in its mods folder. Where the player played is left for them to fill in.
 
 The game's Insert menu does the same in C++ (Debug tab, Save my pipeline list: gpu/vk/pipeline_share.h, vk_menu.cpp); this
 file is the command line's (--json for a program that runs it).
 
     python -I nx2/pipeline_share.py <game folder> [--out-dir <folder>] [--json]
-        the zip, longshot-pipelines-<date>.zip, in --out-dir (default: the Downloads folder); prints its path and the template
+        the zip, wondershot-pipelines-<date>.zip, in --out-dir (default: the Downloads folder); prints its path and the report
         (--json: one line, {"ok": true, "zip": ..., "template": ..., "pipelines": n} or {"ok": false, "error": ...})
 """
 import argparse
@@ -28,18 +28,17 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pipeline_states  # noqa: E402  (the list's checks: parse, strict)
 
-ISSUE = 14
-ISSUE_URL = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/%d" % ISSUE
-LIST = "longshot_pipeline_states.bin"
-REPORT = "longshot_pipeline_report.txt"
-# (the issue's template, its lines in its order; gpu/vk/pipeline_share.h writes the same: tests/test_pipeline_share.py)
-FIELDS = ("Longshot version", "OS, GPU and driver", "Output resolution", "Upscaler + render resolution", "Frame generation / HDR",
-          "Mods or texture packs", "Where you played (areas, dungeons, age, night/rain, ...)", "Pipelines")
+LIST = "longshot_pipeline_states.bin"        # (the file in the game folder's cache/)
+ZIP_LIST = "wondershot_pipeline_states.bin"   # (its name in the zip)
+REPORT = "wondershot_pipeline_report.txt"
+# (the report's lines in their order; gpu/vk/pipeline_share.h writes the same: tests/test_pipeline_share.py)
+FIELDS = ("Wondershot version", "OS, GPU and driver", "Output resolution", "Upscaler + render resolution", "Frame generation / HDR",
+          "Mods or texture packs", "Where you played (worlds, courses, ...)", "Pipelines")
 WHERE = FIELDS[6]
-NOTE = ("Attach this zip to a comment on %s and paste the lines below into it, with where you played filled in.\n"
+NOTE = ("Wondershot's pipeline list from this PC, saved by Save my pipeline list. Nothing was uploaded.\n"
         "The zip holds only %s (shader hashes, formats and draw state, and the hashes of the compute programs your play ran: no game "
         "code, game data or personal info) and this text.\n"
-        % (ISSUE_URL, LIST))
+        % ZIP_LIST)
 
 # (longshot_options.ini's values as the menu names them: gpu/vk/vk_menu.cpp tx_upscaler, tx_framegen, tx_hdr, and
 # gpu/vk/upscaler_rows.h kPercent)
@@ -294,12 +293,12 @@ def pipelines_text(recs):
 
 
 def template(values):
-    """The issue's template, filled in: "- <field>: <value>" a line"""
+    """The report's lines, filled in: "- <field>: <value>" a line"""
     return "".join("- %s: %s\n" % (k, v) if v else "- %s:\n" % k for k, v in zip(FIELDS, values))
 
 
 def zip_name(day=None):
-    return "longshot-pipelines-%s.zip" % (day or datetime.date.today()).isoformat()
+    return "wondershot-pipelines-%s.zip" % (day or datetime.date.today()).isoformat()
 
 
 def downloads_dir():
@@ -329,7 +328,7 @@ def list_path(folder):
 
 
 def make_zip(folder, out_dir=None, day=None):
-    """The zip for the issue, from the game folder: (its path, the filled template, the number of pipelines). ShareError when the
+    """The zip, from the game folder: (its path, the filled template, the number of pipelines). ShareError when the
     list is missing or not one to share (nothing written then)"""
     path = list_path(folder)
     data, recs = read_list(path)   # (read once: the bytes checked are the bytes zipped)
@@ -345,7 +344,7 @@ def make_zip(folder, out_dir=None, day=None):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         with os.fdopen(os.open(part, flags, 0o644), "wb") as f, zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr(LIST, data)
+            z.writestr(ZIP_LIST, data)
             z.writestr(REPORT, NOTE + "\n" + text)
         os.replace(part, out)
     except BaseException:
@@ -370,9 +369,9 @@ def main(argv=None):
         print(json.dumps({"ok": False, "error": message}) if a.json else message)
         return 1
     if a.json:
-        print(json.dumps({"ok": True, "zip": out, "template": text, "pipelines": n, "url": ISSUE_URL}))
+        print(json.dumps({"ok": True, "zip": out, "template": text, "pipelines": n}))
     else:
-        print("%s: %d pipelines\n\nAttach it to %s and paste:\n\n%s" % (out, n, ISSUE_URL, text))
+        print("%s: %d pipelines, saved on this PC (nothing was uploaded)\n\n%s" % (out, n, text))
     return 0
 
 

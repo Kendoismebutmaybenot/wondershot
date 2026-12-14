@@ -26,6 +26,11 @@ sources always merge into the same bytes.
     python -I nx2/pipeline_states.py --check <list>...                    each list exactly a list, as add takes one (a list
                                                                           someone sent: read_sent), and what it holds
 
+    python -I nx2/pipeline_states.py wonder <list>... [--out <file>]       Wondershot's own seed (assets/pipeline_states/wondershot/
+                                                                          wondershot.bin.xz): the lists, each exactly a list of
+                                                                          version 2, each pipeline once. Not merged with Longshot's
+    python -I nx2/pipeline_states.py wonder --check [--out <file>]         that seed whole, version 2, each record once
+
 add, tour, merge and check take --dir <sources folder> (default: the repository's assets/pipeline_states).
 
 A list may be xz-compressed (read by its magic; written so when its name ends in .xz, with fixed settings, so the same records
@@ -409,6 +414,66 @@ def merged(d, strict=True):
     return unique(lists)
 
 
+# ---- Wondershot's own list: Super Mario Bros. Wonder's pipelines, kept apart from Longshot's (assets/pipeline_states/ is Ocarina of
+# Time's: 11 of 1,518 records from a Wonder session were in it). One file, made whole from lists the game wrote in play, and staged by
+# nx2/make_wonder.py as the game folder's wondershot_pipeline_states_shipped.bin before the Builder's shader preparation ----
+# (inside the folder every Builder's updater already copies, make_wonder.py UPDATE_DIRS, so an existing install gets it on update.
+# Longshot's merge reads only tour.bin.xz and contrib/ there: sources())
+WONDER_SOURCES = ("assets", "pipeline_states", "wondershot")
+WONDER_SEED = "wondershot.bin.xz"
+WONDER_SHIPPED = "wondershot_pipeline_states_shipped.bin"   # (beside the game: what gpu/vk/vk_draw.cpp shipped_list_path reads first)
+
+
+def wonder_seed_path(root=None):
+    return os.path.join(root or ROOT, *WONDER_SOURCES, WONDER_SEED)
+
+
+def wonder_records(path):
+    """Wondershot's seed, checked as a list someone sent (read_sent: size, magic, whole records, known kinds) and of version 2
+    only, each record once. Stops with the reason"""
+    recs = read_sent(path)
+    if len(recs[0]) != SIZE2:
+        raise SystemExit("%s: a version 1 list: Wondershot's seed is version 2 (make it again with `wonder`)" % path)
+    if len(set(recs)) != len(recs):
+        raise SystemExit("%s: holds a record more than once" % path)
+    return recs
+
+
+def wonder_make(lists, out):
+    """Wondershot's seed from lists the game wrote (each read_sent, version 2): every record once, in the order first seen.
+    Returns the records"""
+    got = []
+    for path in lists:
+        recs = read_sent(path)
+        if len(recs[0]) != SIZE2:
+            raise SystemExit("%s: a version 1 list; Wondershot's seed takes version 2 lists only" % path)
+        print("%s: %s" % (path, describe(recs)))
+        got.append(recs)
+    recs = unique(got)
+    write(out, recs)
+    print("%s: %s" % (out, describe(recs)))
+    return recs
+
+
+def wonder_stage(out, root=None):
+    """The seed written into the game folder out as WONDER_SHIPPED, unpacked (the game's own reader takes it as it is), through a
+    .part file. Returns (records, changed). The seed missing or not a list: a SystemExit with the reason, and the folder as it
+    was (the game then prepares and plays without it)"""
+    recs = wonder_records(wonder_seed_path(root))
+    data = pack(recs)
+    dst = os.path.join(out, WONDER_SHIPPED)
+    try:
+        with open(dst, "rb") as f:
+            if f.read() == data:
+                return recs, False
+    except OSError:
+        pass
+    with open(dst + ".part", "wb") as f:
+        f.write(data)
+    os.replace(dst + ".part", dst)
+    return recs, True
+
+
 def read_note(path):
     fields = {}
     try:
@@ -534,6 +599,19 @@ def tour(d, lists, fields):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "wonder":
+        p = argparse.ArgumentParser(prog="pipeline_states.py wonder")
+        p.add_argument("lists", nargs="*")
+        p.add_argument("--out", default=wonder_seed_path())
+        p.add_argument("--check", action="store_true", help="only check the seed (--out)")
+        a = p.parse_args(argv[1:])
+        if a.check:
+            print("%s: %s" % (a.out, describe(wonder_records(a.out))))
+        elif not a.lists:
+            p.error("name the lists to make the seed from, or --check")
+        else:
+            wonder_make(a.lists, a.out)
+        return 0
     if argv and argv[0] in ("add", "tour", "merge", "check"):
         p = argparse.ArgumentParser(prog="pipeline_states.py " + argv[0])
         p.add_argument("--dir", default=sources_dir())

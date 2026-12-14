@@ -1202,6 +1202,9 @@ std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (the re
 std::mutex kept_ready_mu;
 std::unordered_map<uint64_t, VkPipeline> kept_ready;
 std::atomic<size_t> kept_ready_n{0};
+/// (Wondershot) every note is in the pipeline cache (precompile_covers_notes, read once by precompile_run): a noted pipeline a draw
+/// meets first is taken from the cache at once (graphics_pipeline), not queued with its draws left out
+std::atomic<bool> notes_in_cache{false};
 int64_t st_draws, st_skipped, st_dispatches, st_passes, st_mesh, st_pending_skips, st_waits;
 // (longshot) skips by the line that made them, reported with the frame statistics (draw_skip_report)
 namespace {
@@ -2107,9 +2110,46 @@ struct StateRec2 {
     static constexpr uint32_t kCompute = 1;   // (code[0]: the compute stage's code key, Program::key; the other fields 0)
 };
 static_assert(sizeof(StateRec2) == 552 && std::is_trivially_copyable_v<StateRec2>, "the state list's record is a file format");
+/// (Wondershot) The shipped list beside the game: Wonder's own, wondershot_pipeline_states_shipped.bin (nx2/make_wonder.py stages it
+/// from assets/pipeline_states/wondershot/), and only without it the name Longshot's builds wrote, longshot_pipeline_states_shipped.bin
+std::string shipped_list_path() {
+    const std::string wonder = game_folder_path() + "wondershot_pipeline_states_shipped.bin";
+    if (FILE* f = fopen(wonder.c_str(), "rb")) {
+        fclose(f);
+        return wonder;
+    }
+    return game_folder_path() + "longshot_pipeline_states_shipped.bin";
+}
 std::string state_list_path(const char* name) {
     // (the shipped list is the build's, beside the game; the ones play adds to are this PC's, in the game folder's cache/)
-    return strstr(name, "_shipped") ? game_folder_path() + name : cache_path(name);
+    return strstr(name, "_shipped") ? shipped_list_path() : cache_path(name);
+}
+/// (Wondershot) What the shipped list was when its pipelines were last noted (state_list_prepare), in the game folder's
+/// cache/wondershot_pipeline_states_shipped.imported: the file's size and FNV-1a hash, 16 bytes (nx2/make_wonder.py
+/// pipeline_list_imported reads it). A start whose list is not the one noted takes it in before it warms (vk_main.cpp
+/// start_warm): a new list cannot pass for warmed because a marker of the old one's notes is there. false: no list
+std::string shipped_import_path() { return cache_path("wondershot_pipeline_states_shipped.imported"); }
+bool shipped_list_id(uint64_t id[2]) {
+    FILE* f = fopen(shipped_list_path().c_str(), "rb");
+    if (!f) return false;
+    uint64_t size = 0, h = 0xCBF29CE484222325ull;
+    uint8_t buf[1 << 16];
+    for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) {
+        size += n;
+        for (size_t i = 0; i < n; i++) h = (h ^ buf[i]) * 1099511628211ull;
+    }
+    fclose(f);
+    id[0] = size, id[1] = h;
+    return true;
+}
+bool shipped_list_current() {
+    uint64_t now[2], had[2] = {0, 0};
+    if (!shipped_list_id(now)) return true;   // (no list: nothing to take in)
+    FILE* f = fopen(shipped_import_path().c_str(), "rb");
+    if (!f) return false;
+    const bool read = fread(had, sizeof had, 1, f) == 1;
+    fclose(f);
+    return read && had[0] == now[0] && had[1] == now[1];
 }
 template <class R>
 uint64_t state_hash(const R& r) {
@@ -2563,6 +2603,16 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
         remove(precompile_built_path().c_str());
         logf("vk: state list: %zu pipelines not noted before: the next start builds them into the pipeline cache", added);
     }
+    // (Wondershot: the shipped list as it is now taken in, shipped_list_imported; written after the notes, and with the marker
+    // above dropped first, so a stamp never stands for notes that are not in the file)
+    uint64_t id[2];
+    if (shipped && shipped_list_id(id))
+        if (FILE* f = fopen(shipped_import_path().c_str(), "wb")) {
+            fwrite(id, sizeof id, 1, f);
+            fclose(f);
+            logf("vk: state list: the shipped list %s taken in (%zu pipelines of it, %zu new notes in all)",
+                 shipped_list_path().c_str(), shipped, added);
+        }
     if (open_seed && !env_on("RX_VK_SEED_CHECK")) seed_close();
 }
 
@@ -2781,6 +2831,28 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
                 return remember(e);
             }
             census.load_pipes_cold++;
+        }
+    }
+    // (Wondershot) a pipeline the notes name, met by a draw before or without its program's load at create (a variant made in
+    // play, a create call with nothing kept for its stages): the start's warm built every note into the cache, so it is asked
+    // for from the cache alone, which answers at once or not at all (build_graphics, cold: no compile in the draw). Measured on
+    // the first play of a fresh install with Wonder's list: 78 of 251 new pipelines were noted ones, each queued and drawn late
+    if (notes_in_cache.load(std::memory_order_relaxed) && dev.vk13.pipelineCreationCacheControl) {
+        bool known = false;
+        {
+            std::lock_guard lk(note_mu);
+            known = noted.count(key) != 0;
+        }
+        if (known) {
+            bool cold = false;
+            const quick_pipe::Raise asking(ask_start_first);
+            if (const VkPipeline pl = build_graphics(p, s, at, topo, -1, &cold)) {
+                e->pipeline = pl;
+                e->ready.store(true, std::memory_order_release);
+                census.noted_from_cache++;
+                return remember(e);
+            }
+            census.noted_not_cached++;
         }
     }
     use_counters.pipes_new++, census.play_pipes_new++;
@@ -11293,6 +11365,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
 void state_list_run() {
     state_list_prepare(nullptr, true);
 }
+bool shipped_list_imported() { return shipped_list_current(); }
 void prepare_background() {
     std::thread([] {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
@@ -11402,8 +11475,28 @@ std::vector<NoteRef> start_note_refs(bool take) {
 /// again at the next one (the close puts the file back as the start found it, crash_markers.h), and after two that crashed in it
 /// (or were killed), the notes are taken as they are (what a cache then lacks is made at its first draw, as on an install that
 /// was never prepared)
+namespace {
+std::atomic<int64_t> start_warm_until{0};   // (steady_clock nanoseconds; 0: no bound)
+std::atomic<bool> start_warm_was_cut{false};
+}
+void start_warm_budget(double seconds) {
+    start_warm_was_cut.store(false);
+    start_warm_until.store(seconds > 0 ? (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                             std::chrono::steady_clock::now().time_since_epoch()).count() + (int64_t)(seconds * 1e9)
+                                       : 0);
+}
+bool start_warm_cut() {
+    if (start_warm_was_cut.load(std::memory_order_relaxed)) return true;
+    const int64_t until = start_warm_until.load(std::memory_order_relaxed);
+    if (!until || std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() < until)
+        return false;
+    start_warm_was_cut.store(true);
+    return true;
+}
 void precompile_warm(void (*progress)(size_t done, size_t total)) {
     const auto t0 = std::chrono::steady_clock::now();
+    // (a window closed, or the start's bound reached: start_warm_budget, vk_main.cpp start_warm_wanted)
+    const auto stop = [] { return prepare_stopped() || start_warm_cut(); };
     const std::string warming = precompile_built_path() + ".warming";
     int ended_inside = 0;
     if (FILE* f = fopen(warming.c_str(), "rb")) {
@@ -11455,7 +11548,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         program_cache_borrow(progs[i], [&](Program& p) {
             ensure_layout(p);
             for (const NoteRef* r : list) {
-                if (r->variant != p.variant || prepare_stopped() || !pipe_note_at(in, r->at, note.get())) continue;
+                if (r->variant != p.variant || stop() || !pipe_note_at(in, r->at, note.get())) continue;
                 found++;
                 const VkPipeline made = build_graphics(p, note->s, note_targets(*note), (VkPrimitiveTopology)note->topo);
                 if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (it is in the cache now: that is all it was built for)
@@ -11464,7 +11557,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         });
         no_program += list.size() - std::min(found, list.size());
         done += list.size();
-    }, [] { return prepare_stopped(); }, [&](size_t) {
+    }, stop, [&](size_t) {
         if (progress) progress(done.load(), all_n);
         prepare_progress_log("noted pipelines", done.load(), total, t0, log_at);
         warm_save_tick(save_at);
@@ -11472,11 +11565,11 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
     // Build the selected compute pipelines into the cache after the graphics notes.
     std::atomic<size_t> computes_done{0}, computes_built{0}, computes_failed{0};
     const auto c0 = std::chrono::steady_clock::now();
-    warm_bounded::run(done == total && !prepare_stopped() ? computes.size() : 0, threads, [&](size_t i) {
+    warm_bounded::run(done == total && !stop() ? computes.size() : 0, threads, [&](size_t i) {
         static thread_local bool off = (ub_thread_off(), true);
         (void)off;
         program_cache_borrow(computes[i], [&](Program& p) {
-            if (!p.compute || p.failed || p.stages.empty() || !p.stages[0].module || prepare_stopped() || taau_key(p.key)) return;
+            if (!p.compute || p.failed || p.stages.empty() || !p.stages[0].module || stop() || taau_key(p.key)) return;
             ensure_layout(p);
             VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (as a dispatch and a load ask for it)
             precompile_compute_quick(ci);
@@ -11489,13 +11582,20 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
             }
         });
         computes_done++;
-    }, [] { return prepare_stopped(); }, [&](size_t) {
+    }, stop, [&](size_t) {
         if (progress) progress(total + computes_done.load(), all_n);
         prepare_progress_log("compute pipelines", computes_done.load(), computes.size(), c0, log_at);
         warm_save_tick(save_at);
     });
     const bool all = done == total && computes_done == computes.size();
     static const bool prepare_only = env_on("LONGSHOT_PREPARE_ONLY");   // (a --prepare-shaders run: vk_main.cpp)
+    if (!all && !prepare_stopped() && start_warm_cut()) {
+        // (the start's bound, not a crash: the marker ended, what was built written for the next start, which goes on)
+        pipeline_cache_save(true);
+        crash_markers::end(warming);
+        logf("vk: precompile: the start-up warm reached its bound (RX_VK_START_WARM_S) at %zu of %zu noted pipelines: the game "
+             "starts, and the next start goes on", done.load(), total);
+    }
     if (all && !prepare_stopped()) {
         // (the whole cache written, a GB and more, with every pipeline counted: the start-up screen says so, not "a few seconds
         // left")
@@ -11516,7 +11616,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
          computes_built.load(), computes.size(), failed.load(), computes_failed.load(), no_program.load(), threads,
          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
          std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count(), start_note_refs_kept.walks,
-         !all || prepare_stopped() ? "; stopped before the end: the next start goes on"
+         !all || stop() ? "; stopped before the end: the next start goes on"
          : prepare_only ? "; the preparation's own process: the first start of the game builds them again, from the driver's "
                           "cache, into the cache it then loads from" : "");
 }
@@ -11753,6 +11853,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         start_steps::begin(progress, then, then ? program_cache_fallback_steps() : 0);
         if (warms) precompile_warm(progress ? start_steps::warm : nullptr);
         if (precompile_covers_notes()) {
+            notes_in_cache.store(!env_on("LONGSHOT_PREPARE_ONLY"), std::memory_order_relaxed);
             precompile_at_create(progress ? start_steps::create : nullptr);
             return start_steps::end();
         }
@@ -11760,7 +11861,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         start_note_refs_kept = StartNoteRefs{};
         // (the window was closed in it; or this is the preparation's own process, which leaves no marker: its warm filled
         // the driver's cache, the first start of the game warms again and loads at create calls from then on)
-        if (prepare_stopped() || env_on("LONGSHOT_PREPARE_ONLY")) return;
+        if (prepare_stopped() || start_warm_cut() || env_on("LONGSHOT_PREPARE_ONLY")) return;
     }
     const auto t0 = std::chrono::steady_clock::now();
     // (a start that dies in here would die in here every time, the notes being what it builds from: a player saw the console reach

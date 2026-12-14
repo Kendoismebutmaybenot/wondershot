@@ -1508,6 +1508,47 @@ def make_hdr(out, tools):
     progress("hdr", 1.0)
 
 
+PIPELINES_BUILT = os.path.join("cache", "longshot_pipelines.bin.built")   # (gpu/vk/vk_draw.cpp precompile_built_path)
+
+
+def stage_pipeline_list(out):
+    """Wonder's own pipeline state list (assets/pipeline_states/wondershot/, nx2/pipeline_states.py wonder) written beside the
+    game as wondershot_pipeline_states_shipped.bin, for the shader preparation that follows to translate and note. Hashes and
+    draw state only, no game code. A new or changed list also drops the marker that every noted pipeline is in the pipeline
+    cache, so no start takes the old marker as covering it. The list missing or unreadable: a line, and the folder as it was
+    (the game prepares and plays without it). Returns its record count, or None"""
+    sys.path.insert(0, HERE)
+    import pipeline_states
+    try:
+        recs, changed = pipeline_states.wonder_stage(out, ROOT)
+    except (SystemExit, OSError) as why:
+        say("Wonder's pipeline list was left out (%s); shaders are prepared without it." % why)
+        return None
+    if changed:
+        try:
+            os.remove(os.path.join(out, PIPELINES_BUILT))
+        except FileNotFoundError:
+            pass
+    say("Wonder's pipeline list: %d pipelines%s" % (len(recs), " (new for this folder)" if changed else ""))
+    return len(recs)
+
+
+def pipeline_list_imported(out):
+    """Whether the game's shader preparation took in the staged list as it is now: gpu/vk/vk_draw.cpp writes
+    cache/wondershot_pipeline_states_shipped.imported (the list's size and FNV-1a hash) once it noted the list's pipelines"""
+    try:
+        with open(os.path.join(out, "wondershot_pipeline_states_shipped.bin"), "rb") as f:
+            data = f.read()
+        with open(os.path.join(out, "cache", "wondershot_pipeline_states_shipped.imported"), "rb") as f:
+            stamp = f.read()
+    except OSError:
+        return False
+    h = 0xCBF29CE484222325
+    for b in data:
+        h = ((h ^ b) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return stamp == len(data).to_bytes(8, "little") + h.to_bytes(8, "little")
+
+
 def make_shaders(out):
     """Generate a local seed from the installed dump, then prepare it on this PC without opening the game."""
     from pathlib import Path
@@ -1549,6 +1590,7 @@ def make_shaders(out):
                 say("Shader precompile skipped: could not read the game's shader programs.")
                 return False
             pending.replace(seed)
+        listed = stage_pipeline_list(out)
         stage("shaders", "Preparing shaders for this GPU")
         code, done = invoke([str(exe), "--prepare-shaders", "--compile-shaders", "most"],
                             "shaders", {"LONGSHOT_NO_UPDATE_CHECK": "1"})
@@ -1559,6 +1601,8 @@ def make_shaders(out):
                 stamp.stat().st_mtime_ns < seed.stat().st_mtime_ns):
             say("Shader precompile did not finish on this GPU; the game can still compile shaders when it runs.")
             return False
+        if listed and not pipeline_list_imported(out):
+            say("Wonder's pipeline list was not taken in by the preparation; the game's first start takes it in.")
         progress("shaders", 1.0)
         return True
     except OSError as error:

@@ -32,6 +32,7 @@ what is on this page.
 | `nx2/make_wonder.py` | The Builder's backend: tools, dump, lift, compile, assemble, HDR shaders. `--check`, `--check-update`, `--hdr-only` |
 | `scripts/wonder_builder_package.py` | Makes the Builder's release folder and zip |
 | `scripts/renodx_wonder_sw2.py` | Edits the game's own tone mapper and final copy into the HDR overrides, on the player's PC |
+| `assets/pipeline_states/wondershot/` | Wonder's own pipeline state list (`nx2/pipeline_states.py wonder`), staged beside the game as `wondershot_pipeline_states_shipped.bin` before shader prep. The rest of `assets/pipeline_states/` is Longshot's list for another game |
 | `nx2/oot_patches.py` | Patches applied to the lifted game (frame step, event hold). Keyed to the Switch 2 Edition's main module |
 | `host/`, `gpu/vk/` | The Horizon OS side and the Vulkan renderer. `gpu/vk/menu_model.cpp` lists the menu rows hidden in Wonder |
 
