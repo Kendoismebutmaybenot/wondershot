@@ -136,8 +136,12 @@ uint64_t hos_pcm_rows(Ctx *c, uint64_t screen) {
    page: no yellow highlight on it (the cursor goes on to the row under it) */
 int hos_pcm_heading_part(Ctx *c, uint64_t screen, uint64_t part) {
     if (!hos_pcm_custom || !part || !pcm_is_options(c, screen)) return 0;
-    const int option = (int)recomp_load32(c, part + 0x248);
     MkwVkPcItem it;
+    /* (a page just shown, the cursor not yet put on its row by pcm_cursor: the game's own focus is on the page's first row,
+       whose part still has the option of the page before (bound again later), so a heading there was not seen as one and
+       flashed yellow, High FPS and latency on Performance) */
+    if (pcm_focus_want >= 0 && rx_pc_menu_item(pcm_page, 0, &it) && it.kind == MKWVK_PCM_HEADING) return 1;
+    const int option = (int)recomp_load32(c, part + 0x248);
     return option >= PCM_ID && rx_pc_menu_item(pcm_page, option - PCM_ID, &it) && it.kind == MKWVK_PCM_HEADING;
 }
 /* (hos_pcm_key) Whether the focused row is the list's last: 1 yes, 0 no, -1 the list as the game made it. Down there gives the
@@ -547,26 +551,38 @@ static void pcm_switch(Ctx *c, uint64_t screen) {
         pcm_rebind_rows(c, screen);
         pcm_go_top = -1, pcm_focus_top = top, pcm_focus_step = 1, pcm_rebind_at_cursor = 1;
     } else {
-        if (returning) {
+        /* (a page shown fresh whose first rows are headings: its first other row asked of the list's update as a row returned
+           to is, in this frame. Through state 4 and pcm_cursor a few frames later, the part the cursor was on, given to the
+           heading, kept its yellow until then: High FPS and latency on Performance) */
+        int go = returning, at = pcm_go_pos;
+        if (!returning && hos_pcm_custom && pcm_page != PCM_STOCK && pcm_go_pos == 0) {
+            MkwVkPcItem h;
+            int first = 0;
+            while (first < pcm_count && rx_pc_menu_item(pcm_page, first, &h) && h.kind == MKWVK_PCM_HEADING) first++;
+            if (first > 0 && first < pcm_count) go = 1, at = first, pcm_go_top = -1, pcm_fresh_page = 0;
+        }
+        if (go) {
             const uint64_t list = recomp_load64(c, screen + 0x690);
             const int rows = list ? (int)recomp_load32(c, list + 0x98) : 0;
-            const int want = pcm_go_pos < rows ? pcm_go_pos : rows - 1;
-            const int kept = pcm_go_top >= 0 && want >= pcm_go_top && want < pcm_go_top + 5;   /* (as it was: not clamped) */
-            int top = kept ? pcm_go_top : want - 2;
-            if (!kept && top > rows - 5) top = rows - 5;
-            if (top < 0) top = 0;
+            const int want = at < rows ? at : rows - 1;
+            /* (the list's +0x9c is the row it centres on, kept by the game between its least (+0x50) and greatest: the one
+               it had, as it was, while it still shows the row; else, by f_80572130's mode 1 (f_823e8b70), the centre for
+               the row two above it at the top, which the game keeps in those bounds. Taken for the top row, Graphics (row 1)
+               below a centre of 2 went to a centre of 0: two empty rows above Display) */
+            const int kept = pcm_go_top >= 0 && want >= pcm_go_top - 2 && want <= pcm_go_top + 2;
+            const int top = kept ? pcm_go_top : want > 2 ? want - 2 : 0;
             if (list && want >= 0) {
                 /* (as state 4 does, f_81450b40: the pages given up for rebinding (f_8039aa80) and the list scrolled, but to the
                    row's own scroll; then the row asked of the list's update as its pending focus (+0xc0, f_8039b7a0: once the
                    pages are laid out for the scroll, the row's node focused). No state 4, whose focus restore gave the cursor
                    back to the node focused before, the page's first row, for a frame) */
                 pcm_call(c, PCM_F_INVALIDATE, list, 0, 0, 0, 0);
-                pcm_call(c, PCM_F_SCROLL, list, (uint64_t)top, 0, 0, 1);
+                pcm_call(c, PCM_F_SCROLL, list, (uint64_t)top, 0, kept ? 0 : 1, 1);
                 recomp_store32(c, list + 0xc0, (uint32_t)want);
                 pcm_focus_want = -1, pcm_hold_row = want, pcm_hold_frames = 30;
             }
         }
-        if (!returning) recomp_store32(c, screen + 0x760, PCM_STATE_TOP);
+        if (!go) recomp_store32(c, screen + 0x760, PCM_STATE_TOP);
     }
 }
 static volatile int pcm_focus_calls;   /* (the screen's focus callbacks so far: pcm_cursor's heading skip waits for one) */
@@ -596,19 +612,21 @@ static void pcm_cursor(Ctx *c, uint64_t screen) {
         if (pcm_focus_top >= 0 && (int)recomp_load32(c, list + 0x9c) != pcm_focus_top && ++pcm_focus_tries <= 30) return;   /* (still scrolling) */
         pcm_focus_top = -1;
         if (pcm_rebind_at_cursor) pcm_rebind_at_cursor = 0, pcm_rebind_rows(c, screen);   /* (the scroll settled: its pages' rows) */
-        if (pcm_fresh_page) {
-            /* (another page shown: the focus cursor's current entry forgotten. The focus controller (the layer's +0x20 +0x40,
-               vt+0x30 f_80962970) puts the entry asked for in its cursor's +0x60; the cursor takes it as a move, with the
-               screen's focus callback and its select animation (the yellow highlight), only when it is not the entry it has at
-               +0x58 (the one before goes to +0x68). A page's first row is on the node the cursor was on, PC Settings' row then
-               Display, so no move and no highlight. Not for the same page shown again) */
-            const uint64_t layer = recomp_load64(c, recomp_load64(c, list + 0x20) + 0x80);
-            const uint64_t ctl = pcm_ptr_ok(layer) ? recomp_load64(c, recomp_load64(c, layer + 0x20) + 0x40) : 0;
-            const uint64_t cur = pcm_ptr_ok(ctl) ? recomp_load64(c, ctl + 0x28) : 0;
-            if (pcm_ptr_ok(cur)) recomp_store64(c, cur + 0x58, 0);
-            pcm_fresh_page = 0;
-        }
         if (pcm_call(c, PCM_F_FOCUS, list, (uint64_t)want, 0, 0, 0) & 1) {
+            if (pcm_fresh_page) {
+                /* (another page shown, the row asked for the one the focus cursor has: forgotten. The focus controller (the
+                   layer's +0x20 +0x40, vt+0x30 f_80962970) puts the entry asked for in its cursor's +0x60; the cursor takes
+                   it as a move, with the screen's focus callback and its select animation (the yellow highlight), only when it
+                   is not the entry it has at +0x58 (the one before goes to +0x68). A page's first row can be on the node the
+                   cursor was on, PC Settings' row then Display: no move, no highlight. Only then: on another entry, a heading
+                   at the page's top, the move away from it is what takes its highlight off. Not for the same page shown again) */
+                const uint64_t layer = recomp_load64(c, recomp_load64(c, list + 0x20) + 0x80);
+                const uint64_t ctl = pcm_ptr_ok(layer) ? recomp_load64(c, recomp_load64(c, layer + 0x20) + 0x40) : 0;
+                const uint64_t cur = pcm_ptr_ok(ctl) ? recomp_load64(c, ctl + 0x28) : 0;
+                if (pcm_ptr_ok(cur) && recomp_load64(c, cur + 0x60) == recomp_load64(c, cur + 0x58))
+                    recomp_store64(c, cur + 0x58, 0);
+                pcm_fresh_page = 0;
+            }
             pcm_focus_want = -1;
             pcm_skip_dir = 0;
             pcm_focus_tries = 0;
