@@ -34,7 +34,7 @@ def record(i):
 class SeedTests(unittest.TestCase):
     def test_seed_is_whole_version_2_and_unique(self):
         recs = ps.wonder_records(ps.wonder_seed_path())
-        self.assertEqual(len(recs), 14357)
+        self.assertEqual(len(recs), 16133)
         self.assertTrue(all(len(r) == ps.SIZE2 for r in recs))
         self.assertEqual(len(ps.compute_keys(recs)), 33)
         self.assertLessEqual(len(ps.compute_keys(recs)), ps.COMPUTE_MOST)
@@ -138,7 +138,7 @@ class StageTests(unittest.TestCase):
         self.built.write_bytes(b"old marker")
 
     def test_stages_unpacked_beside_the_game_and_drops_a_stale_marker(self):
-        self.assertEqual(wonder.stage_pipeline_list(str(self.out)), 14357)
+        self.assertEqual(wonder.stage_pipeline_list(str(self.out)), 16133)
         shipped = self.out / ps.WONDER_SHIPPED
         self.assertEqual(shipped.read_bytes()[:8], ps.MAGIC2)
         self.assertEqual(ps.read(str(shipped), strict=True), ps.wonder_records(ps.wonder_seed_path()))
@@ -148,7 +148,7 @@ class StageTests(unittest.TestCase):
     def test_the_same_list_again_keeps_the_marker(self):
         wonder.stage_pipeline_list(str(self.out))
         self.built.write_bytes(b"built by the warm of this list")
-        self.assertEqual(wonder.stage_pipeline_list(str(self.out)), 14357)
+        self.assertEqual(wonder.stage_pipeline_list(str(self.out)), 16133)
         self.assertTrue(self.built.exists())
 
     def test_missing_or_damaged_seed_leaves_the_folder_and_says_so(self):
