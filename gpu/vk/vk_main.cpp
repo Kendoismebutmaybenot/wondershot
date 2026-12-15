@@ -1607,7 +1607,8 @@ void prepare_with_screen() {
     const auto t0 = clock::now();
     static std::atomic<bool> paint_stop{false};
     HANDLE painted = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-    std::thread painter([t0, painted] {
+    const bool branded = opts.show_startup_splash != 0;
+    std::thread painter([t0, painted, branded] {
         ProgressClock eta;   // (over the whole bar: its units, PrepareBar)
         PrepareBar bar;
         double next_log = 10;
@@ -1635,6 +1636,7 @@ void prepare_with_screen() {
             }
             if (stage == 0 && total) prepared = true;
             StartupState st;
+            st.branded = branded;
             st.stage = stage, st.done = done, st.total = total, st.left = left, st.secs = secs;
             st.prepared = prepared, st.finished = finished, st.stopping = prepare_stopped();
             st.saving = prepare_saving();
@@ -1654,7 +1656,7 @@ void prepare_with_screen() {
         // (the end: a fade to black over 0.4 s, so the game's first frame comes out of black, not cut in over the screen; none
         // after a screen of under 1.5 s, a blink, or when the window is not shown (paint_stop: its presents wait))
         const double shown = std::chrono::duration<double>(clock::now() - t0).count();
-        if (shown >= 1.5 && !paint_stop.load()) {
+        if (branded && shown >= 1.5 && !paint_stop.load()) {
             const auto f0 = clock::now();
             for (;;) {
                 const double f = std::chrono::duration<double>(clock::now() - f0).count() / 0.4;

@@ -140,6 +140,7 @@ struct StartupView {
     std::string left, right;        // (under the bar: "12,345 / 38,809 shaders", "about 40 s left")
     std::string hint;
     double fraction = -1;           // (the bar, 0 to 1; negative: none)
+    bool branded = false;
     bool operator==(const StartupView&) const = default;
 };
 
@@ -152,6 +153,7 @@ struct StartupState {
     double left = -1, secs = 0;
     bool prepared = false, finished = false, stopping = false;
     bool saving = false;   // (the pipeline cache written out, every pipeline counted: prepare_saving)
+    bool branded = false;
     double whole = -1;   // (the bar over every part, PrepareBar::fraction; negative: the bar is this part's done of total)
 };
 
@@ -240,16 +242,17 @@ struct PrepareWork {
     }
 };
 
-/// The screen for a state. The first second shows the wordmark alone: a start with next to nothing to prepare is over by then
+/// Fast starts show no progress text. The optional wordmark can appear before there is anything to report.
 inline StartupView startup_view(const StartupState& s) {
     StartupView v;
+    v.branded = s.branded;
     if (s.stopping) {
         v.title = "Closing";
         v.left = "Keeping what is prepared for the next start";
         return v;
     }
     if (s.finished) {
-        if (s.secs >= 1.0) v.title = "Starting the game";
+        if (s.branded && s.secs >= 1.0) v.title = "Starting the game";
         return v;
     }
     if (s.secs < 1.0) return v;

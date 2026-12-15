@@ -63,7 +63,9 @@ int main() {
     {
         StartupState st;
         st.secs = 0.5, st.prepared = true, st.total = 100;
-        CHECK(startup_view(st).title.empty());
+        CHECK(startup_view(st).title.empty() && !startup_view(st).branded);
+        st.branded = true;
+        CHECK(startup_view(st).title.empty() && startup_view(st).branded);
         st.secs = 30, st.done = 12345, st.total = 38809, st.left = 38;
         StartupView v = startup_view(st);
         CHECK(v.step == "STEP 1 OF 2" && v.title == "Preparing shaders" && v.pct == "31%");
@@ -90,7 +92,9 @@ int main() {
         warm.saving = false, warm.done = 100, warm.left = 4;
         CHECK(startup_view(warm).right == "a few seconds left");
         warm.finished = true;
-        CHECK(startup_view(warm).title == "Starting the game");
+        CHECK(startup_view(warm).title.empty() && !startup_view(warm).branded);
+        warm.branded = true;
+        CHECK(startup_view(warm).title == "Starting the game" && startup_view(warm).branded);
         warm.secs = 0.4;   // (over before the first second: the wordmark alone, no flash of text)
         CHECK(startup_view(warm).title.empty());
         st.stopping = true;

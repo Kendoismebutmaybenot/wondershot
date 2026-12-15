@@ -3863,6 +3863,17 @@ void draw_startup(ui::Ctx& c) {
         v = startup;
     }
     const float s = c.s, w = c.w, h = c.h, cx = w * 0.5f, k = s * 0.86f;   // (k: the scale of what is under the logo)
+    if (!v.branded) {
+        c.d->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), ui::rgba(0, 0, 0));
+        if (!v.title.empty()) {
+            const std::string status = v.pct.empty() ? v.title : v.title + " " + v.pct;
+            ui::text_mid_centre(c, c.f.body, 18 * k, cx, h * 0.5f, ui::kInkBright, status.c_str());
+            if (!v.right.empty() || !v.left.empty())
+                ui::text_mid_centre(c, c.f.body, 14 * k, cx, h * 0.5f + 26 * k, ui::kSoft,
+                                    v.right.empty() ? v.left.c_str() : v.right.c_str());
+        }
+        return;
+    }
     // (Wondershot: the blue of its flower logo, builder/setup/wonder.ico, lighter at the top as the logo is)
     const ImU32 sky = ui::rgba(30, 158, 240), deep = ui::rgba(15, 98, 221);
     c.d->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(w, h), sky, sky, deep, deep);

@@ -8,6 +8,13 @@ namespace mkwvk {
 
 MENU_MODULE(session) {
     menu::tab("gameplay")
+        .row({.key = "show_startup_splash",
+              .label = "Show startup splash",
+              .help = "Shows the Wondershot splash the next time you launch the game.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.show_startup_splash,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true}, menu::before("restart").order(140))
         .row({.key = "restart",
               .label = "Restart",
               .help = "Starts the game again. Save your progress first. Press Enter or A twice to restart. Esc or B cancels.",
