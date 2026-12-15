@@ -27,7 +27,7 @@ DRIVER = r'''#include <atomic>
 static int fails;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
 static std::string calls;
-static bool is_update, stopped;
+static bool is_update, stopped, prep_warm_only;
 typedef void (*Progress)(size_t, size_t);
 static bool prepare_is_update() { return is_update; }
 static void prepare_guess(size_t* g) { g[0] = g[1] = g[2] = 0; }
@@ -41,6 +41,8 @@ static void precompile_run(Progress) { calls += "precompile "; }
 static void pipeline_cache_save(bool) { calls += "save "; }
 static void prepare_background() { calls += "background "; }
 static void SetEvent(void*) {}
+static void start_warm_ready() { calls += "warm_ready "; }
+static void start_warm_budget(int) {}
 static void* prep_ended;
 static std::atomic<size_t> prep_guess[3], prep_done, prep_total;
 static std::atomic<bool> prep_skip[2], prep_finished;
@@ -75,6 +77,11 @@ int main() {
     }
     const std::string s = run(screen, true, true);
     CHECK(s.find("state_list") == std::string::npos && s.find("precompile") == std::string::npos);
+    prep_warm_only = true;
+    const std::string warm = run(screen, true, false);
+    CHECK(warm.find("warm_ready precompile ") != std::string::npos);
+    CHECK(warm.find("state_list") == std::string::npos && warm.find("background") == std::string::npos &&
+          warm.find("predict ") == std::string::npos && warm.find("prepare ") == std::string::npos);
     return fails ? 1 : 0;
 }
 '''
@@ -92,7 +99,7 @@ def main():
     a = p.parse_args()
     src = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
     worker = src[src.index("void prepare_with_screen() {"):]
-    screen = between(worker, "const bool update = prepare_is_update();", "SetEvent(prep_ended);")
+    screen = between(worker, "const bool warm_only = prep_warm_only;", "SetEvent(prep_ended);")
     console = between(src[src.index("bool started_up() {"):], "const bool update = prepare_is_update();",
                       "if (update) prepare_background();")
     code = DRIVER.replace("/* SCREEN */", screen).replace("/* CONSOLE */", console)

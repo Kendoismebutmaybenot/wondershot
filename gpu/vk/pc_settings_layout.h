@@ -41,7 +41,7 @@ PCS_LINES(kControls, {"controls_player"}, {"keyboard_player"}, {"player_controll
           {"compact_menu_key"});
 PCS_LINES(kSystem, {"game_language"}, {"menu_language"}, {"menu_size"}, {"#pcs_online"},
           {"wonder_online_enabled"}, {"wonder_online_name"}, {"wonder_online_direct"}, {"wonder_online_status"},
-          {"#pcs_nfc"}, {"nfc_tag"}, {"tap_tag"}, {"remove_tag"}, {"scan_tag"}, {"#pcs_session"}, {"show_startup_splash"}, {"restart"}, {"quit"});
+          {"#pcs_nfc"}, {"nfc_choose_folder"}, {"nfc_reset_folder"}, {"nfc_tag"}, {"tap_tag"}, {"remove_tag"}, {"scan_tag"}, {"#pcs_session"}, {"show_startup_splash"}, {"restart"}, {"quit"});
 PCS_LINES(kCheats, {"yoshi_nabbit_damage"}, {"#yoshi_green"}, {"yoshi_green_on"}, {"yoshi_green_preset"}, {"yoshi_green_hex"},
           {"yoshi_green_hue"}, {"yoshi_green_saturation"}, {"yoshi_green_brightness"}, {"yoshi_green_reset"},
           {"#yoshi_red"}, {"yoshi_red_on"}, {"yoshi_red_preset"}, {"yoshi_red_hex"}, {"yoshi_red_hue"}, {"yoshi_red_saturation"},

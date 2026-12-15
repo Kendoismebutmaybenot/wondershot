@@ -42,7 +42,7 @@ const char* hn_nfc(int, int variant) {
     static int said_for = -1;   // (what a tap said stays until another tag is chosen)
     if (said_for != nfc_choice) said_for = nfc_choice, nfc_said.clear();
     if (!nfc_said.empty()) return nfc_said.c_str();
-    if (!nfc_listed) return "Add tag files on the Longshot Launcher's NFC page, or put them in the folder yourself.";
+    if (!nfc_listed) return "Choose an amiibo folder or put your tag dumps in user/nfc.";
     if (st & 8) return "The game has read the NFC tag.";
     if (st & 2) return waiting;
     if (st & 4) return "An NFC tag is at the reader: the game reads it when it next asks for one.";
@@ -59,7 +59,7 @@ const char* nfc_scan_says(int variant) {
     switch (host->nfc_scan(0)) {
     case 1: return looking;
     case 2:
-        snprintf(b, sizeof b, "Saved as \"%s\": it is in the NFC tag row's list now. The launcher's NFC page renames it.",
+        snprintf(b, sizeof b, "Saved as \"%s\": it is in the NFC tag row's list now.",
                  host->nfc_scan_name ? host->nfc_scan_name() : "");
         return b;
     case 3: return "No tag was found in ten seconds. Hold it flat on the controller's logo and scan again.";
@@ -70,7 +70,7 @@ const char* nfc_scan_says(int variant) {
     }
 }
 /// The NFC tags listed again (the menu opened): the row's range is theirs, the choice kept by its name
-void refresh_nfc() {
+void refresh_nfc(bool clear_status) {
     if (!can_nfc()) return;
     const std::string was = nfc_listed ? host->nfc_name(std::clamp(nfc_choice, 0, nfc_listed - 1)) : "";
     nfc_listed = std::min(host->nfc_count(), kMaxNfc);
@@ -78,7 +78,7 @@ void refresh_nfc() {
     for (int i = 0; i < nfc_listed && !was.empty(); i++)
         if (was == host->nfc_name(i)) nfc_choice = i;
     menu_row_top(&nfc_choice, std::max(0, nfc_listed - 1));
-    nfc_said.clear();
+    if (clear_status) nfc_said.clear();
 }
 /// A line naming a tag: the format translated first, so the tag's own name is never looked up
 void nfc_said_of(const char* format, const char* tag) {
@@ -92,7 +92,7 @@ void nfc_press(bool tap) {
         host->nfc_tap(-1);
         nfc_said = "The NFC tag is off the reader.";
     } else if (!nfc_listed) {
-        nfc_said = "There is no tag to tap: add one on the Longshot Launcher's NFC page.";
+        nfc_said = "Choose an amiibo folder or put your tag dumps in user/nfc.";
     } else if (!host->nfc_tap(nfc_choice)) {
         nfc_said_of("\"%s\" is not an NFC tag's dump.", host->nfc_name(nfc_choice));
     } else {
@@ -117,6 +117,13 @@ namespace {
 #ifndef MENU_LAYOUT_ONLY
 /// (Tap tag's and Remove tag's line: what the last press did, until another tag is chosen)
 const char* hn_nfc_said(int, int variant) { return variant < 0 && !nfc_said.empty() ? nfc_said.c_str() : nullptr; }
+bool nfc_can_choose_folder() { return can_nfc() && host->nfc_choose_folder; }
+void nfc_pick_folder(int reset) {
+    if (!nfc_can_choose_folder()) return;
+    const int result = host->nfc_choose_folder(reset);
+    if (result > 0) refresh_nfc();
+    if (result) nfc_said = result > 0 ? "Amiibo folder updated." : "Could not use that folder.";
+}
 void nfc_scan_start() {
     if (host && host->nfc_scan) host->nfc_scan(1);
 }
@@ -125,10 +132,23 @@ void nfc_scan_start() {
 
 MENU_MODULE(nfc) {
     menu::tab("nfc")
+        .row({.key = "nfc_choose_folder",
+              .label = "Choose amiibo folder",
+              .help = "Choose the folder with your own .bin or .nfc tag dumps.",
+              .kind = menu::Kind::Action,
+              .shown = MENU_HOOK(nfc_can_choose_folder),
+              .hint = MENU_HOOK(hn_nfc_said),
+              .on_activate = MENU_HOOK([] { nfc_pick_folder(0); })})
+        .row({.key = "nfc_reset_folder",
+              .label = "Use default amiibo folder",
+              .help = "Choose an amiibo folder or put your tag dumps in user/nfc.",
+              .kind = menu::Kind::Action,
+              .shown = MENU_HOOK(nfc_can_choose_folder),
+              .hint = MENU_HOOK(hn_nfc_said),
+              .on_activate = MENU_HOOK([] { nfc_pick_folder(1); })})
         .row({.key = "nfc_tag",
               .label = "NFC tag",
-              .help = "Which of your NFC tags to use: the files of your NFC folder, by their names. The Longshot Launcher's NFC page "
-                      "adds and removes them; dumps of your own figures (.bin, or a Flipper Zero's .nfc).",
+              .help = "Choose one of your amiibo dumps (.bin or .nfc).",
               .value = &nfc_choice,
               .lo = 0, .hi = 0,
               .preset_exempt = true,

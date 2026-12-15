@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 49
+#define MKWVK_API_VERSION 50
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -438,6 +438,8 @@ typedef struct MkwVkHost {
     size_t (*log_read)(uint64_t *pos, char *out, size_t cap);
     /* Version 48: offline injured gameplay models, bits 0..4 for character types 7..11. */
     uint32_t (*wonder_bandages)(void);
+    /* Version 50: select and persist the NFC folder, or reset it to the default. */
+    int (*nfc_choose_folder)(int reset);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

@@ -74,6 +74,7 @@ Main settings are listed in menu order, followed by selected Debug and Cheats op
 |  | Output resolution | Sizes that match the chosen aspect ratio (some changes require a restart) | Automatic |
 |  | Custom output size | A size of your own, typed as `<width>x<height>` (most changes apply after a restart) | None |
 |  | Profile | Docked or Handheld (after a restart) | Docked |
+|  | Anti-aliasing | Off or SMAA | Off |
 |  | Sharpness | 0% to 100%, in steps of 10 (when supported by the scaler) | 0% |
 |  | Game frame rate cap | 30, 60 (the console's), 90, 120, 144, 165, 240, Uncapped (changes at once) | 60 |
 |  | NVIDIA Reflex | Off, On, On + Boost (shown only on NVIDIA GPUs with `VK_NV_low_latency2`) | Off |
@@ -106,8 +107,8 @@ Main settings are listed in menu order, followed by selected Debug and Cheats op
 |  | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
 |  | FPS counter size | Auto, Small, Medium, Large | Auto |
 |  | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the footer's CPU and GPU lines and its render lines: the resolution the 3D is drawn at and what upscales it (Off, On; On each) | Version and hardware off, every line on |
+|  | Show startup splash | Off or On (applies the next time you launch the game) | Off |
 |  | Menu size | Small, Medium, Large | Medium |
-|  | Game speed | Per frame, Real time | Real time |
 |  | Game language | Game text and voice language | English (US) if no language was saved |
 |  | Menu language | Separate language for the Insert menu, or follow the game language | Auto |
 | Controls | Controller in background | Off, On | Off |
@@ -125,7 +126,9 @@ Main settings are listed in menu order, followed by selected Debug and Cheats op
 |  | Controller | Auto or a connected controller, for the selected player | Auto |
 |  | Layout preset | Nintendo (Def), Xbox / PC, Swap Face, Switch 2 Pro; Custom once you bind a button yourself (on the Controls page) | Nintendo (Def) |
 |  | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
-| NFC | NFC tag | The tag files of your NFC folder, by their names | The first |
+| NFC | Choose amiibo folder | Select a folder containing your own .bin or .nfc tag dumps |  |
+|  | Use default amiibo folder | Stop using the custom folder and return to the default |  |
+|  | NFC tag | The tag files of your NFC folder, by their names | The first |
 |  | Tap tag | Holds the chosen tag to the game's reader |  |
 |  | Remove tag | Takes it off the reader |  |
 |  | Scan tag on controller | Reads a tag you own with a Switch 2 Pro Controller (USB) and saves it in your NFC folder |  |

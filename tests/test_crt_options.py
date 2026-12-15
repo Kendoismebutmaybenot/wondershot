@@ -188,7 +188,7 @@ bool load_options() {
     opts = Options{};
     mic_want.clear();
     bool has_options = false, has_output = false;
-    [[maybe_unused]] bool has_low_end_mode = false, old_weak_laptop_mip_trim = false;
+    [[maybe_unused]] bool legacy_dlaa = false, has_low_end_mode = false, old_weak_laptop_mip_trim = false;
 /* LOAD_OPTIONS */
     (void)has_output;
     return has_options;

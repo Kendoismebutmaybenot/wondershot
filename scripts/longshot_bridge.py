@@ -748,15 +748,20 @@ def relaunched_game(session, process, birth):
         info = session.info()
         ticket = info.get("relaunch") or {}
         mine = ticket.get("from") == {"pid": process.pid, "process_start": birth}
-        if not mine or info.get("stop_request") or ticket.get("state") not in ("asked", "followed"):
+        if not mine or ticket.get("state") not in ("asked", "followed"):
             return None
         if ticket["state"] == "followed":
+            # A stop can be queued just after the client follows the new
+            # process, but before this supervisor notices the old one exited.
+            # Adopt first; the supervisor checks the stop's process identity.
             if not WINDOWS or ticket["to"]["pid"] == process.pid:
                 return None
             try:
                 return Adopted(info["pid"], info["process_start"])
             except Failed:
                 return None
+        if info.get("stop_request"):
+            return None
         if time.time() >= relaunch_deadline(ticket, since):
             with run_lock(session.folder):
                 info = session._read()

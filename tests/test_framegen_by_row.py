@@ -111,6 +111,7 @@ void load(const char* text) {   // (one line of longshot_options.ini, through th
     std::snprintf(line, sizeof line, "%s", text);
     char* eq = std::strchr(line, '=');
     *eq = 0;
+    [[maybe_unused]] bool legacy_dlaa = false;
 /* LOOP */
 }
 int failures = 0;
@@ -130,17 +131,17 @@ int main() {
         }
     reset_run();
     // (an options file from before: 0 was Auto, the default)
-    struct Load { const char* line; int unavailable; int value; const char* text; bool asked; } loads[] = {
-        {"frame_generation_by=0", FG_SKIP_NONE, 0, "DLSS FG", true},              // (Auto from before: DLSS FG where it runs)
-        {"frame_generation_by=0", FG_SKIP_DEVICE, 0, "FSR 3.1 FG", true},         // (an AMD or Intel GPU: FSR 3.1 FG; kept)
-        {"frame_generation_by=0", FG_SKIP_START, 0, "FSR 3.1 FG", true},          // (an RTX 30, no runtime: the same)
-        {"frame_generation_by=0", FG_SKIP_NOT_BUILT, 0, "FSR 3.1 FG", true},      // (a build without NVIDIA's SDK)
-        {"frame_generation_by=1", FG_SKIP_NONE, 1, "Built-in FG", false},         // (Built-in FG chosen: kept)
-        {"frame_generation_by=1", FG_SKIP_DEVICE, 1, "Built-in FG", false},
-        {"frame_generation_by=2", FG_SKIP_NONE, 2, "FSR 3.1 FG", false},          // (FSR 3.1 FG chosen: no DLSS-G)
-        {"frame_generation_by=2", FG_SKIP_DEVICE, 2, "FSR 3.1 FG", false},
-        {"frame_generation_by=3", FG_SKIP_NONE, 2, "FSR 3.1 FG", false},          // (hand-edited past the last: clamped)
-        {"frame_generation_by=-1", FG_SKIP_NONE, 0, "DLSS FG", true},
+    struct Load { const char* line; int unavailable; int value; const char* text; } loads[] = {
+        {"frame_generation_by=0", FG_SKIP_NONE, 0, "DLSS FG"},              // (Auto from before: DLSS FG where it runs)
+        {"frame_generation_by=0", FG_SKIP_DEVICE, 0, "FSR 3.1 FG"},         // (an AMD or Intel GPU: FSR 3.1 FG; kept)
+        {"frame_generation_by=0", FG_SKIP_START, 0, "FSR 3.1 FG"},          // (an RTX 30, no runtime: the same)
+        {"frame_generation_by=0", FG_SKIP_NOT_BUILT, 0, "FSR 3.1 FG"},      // (a build without NVIDIA's SDK)
+        {"frame_generation_by=1", FG_SKIP_NONE, 1, "Built-in FG"},         // (Built-in FG chosen: kept)
+        {"frame_generation_by=1", FG_SKIP_DEVICE, 1, "Built-in FG"},
+        {"frame_generation_by=2", FG_SKIP_NONE, 2, "FSR 3.1 FG"},          // (FSR 3.1 FG chosen: no DLSS-G)
+        {"frame_generation_by=2", FG_SKIP_DEVICE, 2, "FSR 3.1 FG"},
+        {"frame_generation_by=3", FG_SKIP_NONE, 2, "FSR 3.1 FG"},          // (hand-edited past the last: clamped)
+        {"frame_generation_by=-1", FG_SKIP_NONE, 0, "DLSS FG"},
     };
     for (const Load& l : loads) {
         opts = Options{};
@@ -149,7 +150,7 @@ int main() {
         load(l.line);
         CHECK(opts.framegen_by == l.value, l.line);
         CHECK(std::strcmp(r.text(opts.framegen_by), l.text) == 0, l.line);
-        CHECK(fg_asked() == l.asked, l.line);   // (vk_dlss.cpp: DLSS-G asked for at DLSS FG)
+        CHECK(!fg_asked(), "Wondershot must not enable DLSS-G from an old setting");
     }
     reset_run();
     // (its line, and every one it can show among the variants measure_help makes room for)
@@ -212,27 +213,26 @@ int main() {
                 CHECK(starts(line(v), v == 1 && !f ? "The renderer's own" : c.text), c.text);
                 CHECK(std::strcmp(r.text(v), v == 1 ? "Built-in FG" : "FSR 3.1 FG") == 0, c.text);
             }
-    // (the sets are the game's alone: at DLSS FG, on a temporal Upscaler, for a set without its picture)
+    // Wonder must not hold frames for DLSS-G, including on a temporal upscaler with no scene.
     reset_run();
-    struct Hold { int by; bool temporal; bool scene; int skip; bool held; } holds[] = {
-        {0, true, false, FG_SKIP_INPUTS, true},      // (the game's own menus: no 3D scene asked for)
-        {0, false, false, FG_SKIP_INPUTS, false},    // (the game's own upscaler or Off: the built-in one, as before)
-        {0, true, true, FG_SKIP_INPUTS, false},      // (in play, the Upscaler drew nothing: failed, refused; the built-in one)
-        {1, true, false, FG_SKIP_INPUTS, false},     // (Built-in FG chosen)
-        {2, true, false, FG_SKIP_INPUTS, false},     // (FSR 3.1 FG chosen)
-        {0, true, false, FG_SKIP_TOO_MANY, false},   // (more frames than its runtime makes: the built-in one)
-        {0, true, false, FG_SKIP_REFUSED, false},
-        {0, true, false, FG_SKIP_DEVICE, false},
-        {0, true, false, FG_SKIP_NONE, false},
+    struct Hold { int by; bool temporal; bool scene; int skip; } holds[] = {
+        {0, true, false, FG_SKIP_INPUTS},      // (the game's own menus: no 3D scene asked for)
+        {0, false, false, FG_SKIP_INPUTS},    // (the game's own upscaler or Off: the built-in one, as before)
+        {0, true, true, FG_SKIP_INPUTS},      // (in play, the Upscaler drew nothing: failed, refused; the built-in one)
+        {1, true, false, FG_SKIP_INPUTS},     // (Built-in FG chosen)
+        {2, true, false, FG_SKIP_INPUTS},     // (FSR 3.1 FG chosen)
+        {0, true, false, FG_SKIP_TOO_MANY},   // (more frames than its runtime makes: the built-in one)
+        {0, true, false, FG_SKIP_REFUSED},
+        {0, true, false, FG_SKIP_DEVICE},
+        {0, true, false, FG_SKIP_NONE},
     };
     for (const Hold& h : holds) {
         opts.framegen_by = h.by, temporal_on = h.temporal, scene_now = h.scene, fg_skip = h.skip;
-        CHECK(dlss_fg_holds() == h.held, "dlss_fg_holds: the game's frames alone in the wrong case");
+        CHECK(!dlss_fg_holds(), "Wondershot held a frame for disabled DLSS-G");
     }
     scene_now = false;
     if (failures) return 1;
-    std::puts("PASS: Frame generation by: DLSS FG, FSR 3.1 FG or Built-in FG, an old Auto as the default, DLSS FG paused in the "
-              "game's menus, why when not DLSS FG");
+    std::puts("PASS: Saved frame-generation choices load without enabling DLSS-G in Wonder");
 }
 """
 
@@ -327,6 +327,7 @@ def main():
                        str(exe)]
         subprocess.run(command, cwd=tmp, check=True)
         subprocess.run([str(exe)], cwd=tmp, env=env, check=True, timeout=60)
+        subprocess.run([str(exe)], cwd=tmp, env=dict(env, RX_VK_DLSS_FG="1"), check=True, timeout=60)
 
 
 if __name__ == "__main__":

@@ -435,6 +435,18 @@ class Sessions(unittest.TestCase):
         self.assertTrue(stopped["process_exited"])
         self.assertFalse(self.m.same_process(after["pid"], after["process_start"]))
 
+    def test_relaunch_adopts_before_servicing_a_stop(self):
+        old = {"pid": 11, "process_start": {"ticks": 100}}
+        new = {"pid": 22, "process_start": {"ticks": 200}}
+        receipt = {"from": old, "to": new, "state": "followed"}
+        session = types.SimpleNamespace(info=lambda: dict(new, relaunch=receipt, stop_request=new))
+        with mock.patch.object(self.m, "WINDOWS", True), mock.patch.object(self.m, "Adopted") as adopt:
+            self.assertIs(self.m.relaunched_game(session, types.SimpleNamespace(pid=11), old["process_start"]),
+                          adopt.return_value)
+            adopt.assert_called_once_with(new["pid"], new["process_start"])
+            receipt["state"] = "asked"
+            self.assertIsNone(self.m.relaunched_game(session, types.SimpleNamespace(pid=11), old["process_start"]))
+
     def test_a_relaunch_that_does_not_come_back_ends_the_run(self):
         """the client's ticket says failed when the game does not answer again, and the supervisor ends the run once it
         stops waiting for the relaunch, as for any exit"""

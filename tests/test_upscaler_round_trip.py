@@ -179,6 +179,7 @@ void restart() {
     auto_tuning = {};
     // The hardware stand-ins (auto_choice and auto_fp) describe the same PC after a restart.
     bool has_options = false, has_output = false;
+    [[maybe_unused]] bool legacy_dlaa = false;
     bool has_low_end_mode = false, old_weak_laptop_mip_trim = false;
     /* LOAD */
     if (!has_low_end_mode && old_weak_laptop_mip_trim) opts.low_end_mode = 1;

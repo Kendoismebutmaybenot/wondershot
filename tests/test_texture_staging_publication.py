@@ -32,7 +32,7 @@ def main():
     # The actual gather, publication and command-buffer request. Decoder shaders are outside this cache fixture.
     stop = astc.index("    const uint64_t limit =", astc.index("    const uint64_t staged ="))
     actual += "\n" + astc[:stop] + "    consume(cmd); return true;\n}\n"
-    cpu = block(tex, "bool upload_inner(Texture& tex, const Ranges* dirty) {")
+    cpu = block(tex, "bool upload_inner(Texture& tex, const Ranges* dirty, bool bandage) {")
     start = cpu.index("                    if (!some) continue;")
     start = cpu.index("\n", start) + 1
     assert cpu[start:].startswith("                }")

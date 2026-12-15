@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "g++", "--headers", "{vulkan_headers}"]   # (draw_key.h includes Vulkan's, for its types)
+RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]   # (draw_key.h includes Vulkan's, for its types)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,7 +63,7 @@ def main():
     p.add_argument("--headers", type=Path, help="the Vulkan headers, where the compiler does not find them itself")
     a = p.parse_args()
     src = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
-    build = block(src, "void build_descriptors(const NvnState& s, const Program& p) {")
+    build = block(src, "void build_descriptors(const NvnState& s, const Program& p,")
     for needle, why in (
         ("if (kept != ~0ull) {", "the kept word is used only when the program has one"),
         ("p.ready.load(std::memory_order_acquire)", "the counts are kept only for a program that is ready"),
@@ -87,7 +87,7 @@ def main():
     fixture = FIXTURE
     with tempfile.TemporaryDirectory(prefix="desc-counts-") as tmp:
         c = Path(tmp) / "fixture.cpp"
-        exe = Path(tmp) / "fixture"
+        exe = Path(tmp) / "fixture.exe"
         c.write_text(fixture, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk"),
                         *(["-I", str(a.headers)] if a.headers else []), str(c), "-o", str(exe)], check=True)

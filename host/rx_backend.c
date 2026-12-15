@@ -77,6 +77,7 @@ int hos_nfc_state(void);
 const char *hos_nfc_dir(void);
 int hos_nfc_scan(int start);
 const char *hos_nfc_scan_name(void);
+int hos_nfc_choose_folder(int reset);
 void hos_bind(int set, int button, int slot, int code);
 uint32_t hos_pad_raw_player(int player);   /* nn_hid.c (Wondershot) */
 uint32_t hos_players(void);   /* nn_hid.c (Wondershot) */
@@ -523,6 +524,7 @@ static const MkwVkHost vk_host = {
     host_romfs_file, hos_lang_installed,   /* (version 46) */
     hos_console_state, hos_console_set, hos_log_read,   /* (version 47, Wondershot: Debug > Show console, host/hos_console.c) */
     hos_wonder_bandages,   /* (version 48, Wondershot) */
+    hos_nfc_choose_folder,   /* (version 50, Wondershot) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

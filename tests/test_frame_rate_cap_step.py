@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from menu_model_fixture import menu_text  # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
@@ -62,6 +62,9 @@ FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 typedef void Ctx;
 /* No guest named-event manager in this timing fixture. */
 static uint64_t recomp_load64(Ctx *ctx, uint64_t addr) { (void)ctx; (void)addr; return 0; }
+/* No gateway info or renderer present in these frame-timing fixtures. */
+static int hos_mem_region(uint64_t addr, uint64_t size) { (void)addr; (void)size; return 0; }
+static uint32_t recomp_load32(Ctx *ctx, uint64_t addr) { (void)ctx; (void)addr; return 0; }
 static volatile int wonder_online_hold;
 void rx_option_set(int id, int value) { (void)id; (void)value; }
 
@@ -98,6 +101,9 @@ volatile uint32_t hos_frame_seconds_bits;
 /* (the host clock the extracted cap code reads for the movie pacing; movie_seen_at itself comes with the
    extracted block, which starts at the cap's enum) */
 static int64_t hos_now_ns(void) { return now; }
+int rx_control_frame_info(int64_t *frame, int64_t *draws, int *width, int *height) {
+    (void)frame; (void)draws; (void)width; (void)height; return 0;
+}
 @HOST@
 static uint64_t a64_fpx_div32_div32(void *c, uint64_t a, uint64_t b) {
     float x, y; uint32_t w;
@@ -275,7 +281,7 @@ def main():
     fps = vi[vi.index("enum { FPS_UNCAPPED"):]   # (the cap's values and fps_of, fps_refresh, fps_max)
     fps = fps[:fps.index(block(vi, "static int fps_max(void) {")) + len(block(vi, "static int fps_max(void) {"))]
     host = "\n".join([block(vi, "static float text_scale("), block(vi, "static float camera_scale("), fps] +
-                     [block(vi, m) for m in ("int hos_vi_native_interval(", "static int realtime_rate(", "static void realtime_step(")])
+                     [block(vi, m) for m in ("int hos_vi_native_interval(", "static int wonder_transition_render_ready(", "static int realtime_rate(", "static void realtime_step(")])
     # (the option ids realtime_step names: vk_api.h's HOS_OPT_* enums)
     opts = "\n".join(re.findall(r"enum \{ HOS_OPT_[^}]*\};", (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")))
     fixture = FIXTURE.replace("@OPTS@", opts).replace("@HOST@", host).replace(

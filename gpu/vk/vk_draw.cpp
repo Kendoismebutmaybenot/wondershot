@@ -11798,7 +11798,9 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
     static const bool prepare_only = env_on("LONGSHOT_PREPARE_ONLY");   // (a --prepare-shaders run: vk_main.cpp)
     if (!all && !prepare_stopped() && start_warm_cut()) {
         // (the start's bound, not a crash: the marker ended, what was built written for the next start, which goes on)
+        prepare_saving_now.store(true, std::memory_order_relaxed);
         pipeline_cache_save(true);
+        prepare_saving_now.store(false, std::memory_order_relaxed);
         crash_markers::end(warming);
         logf("vk: precompile: the start-up warm reached its bound (RX_VK_START_WARM_S) at %zu of %zu noted pipelines: the game "
              "starts, and the next start goes on", done.load(), total);

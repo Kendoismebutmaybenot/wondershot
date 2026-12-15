@@ -32,8 +32,10 @@ def check_source():
     if "const size_t all_n = total + computes.size();" not in warm or "progress(done.load(), all_n);" not in warm or \
             "progress(total + computes_done.load(), all_n);" not in warm or "progress(total, total)" in warm:
         raise SystemExit("precompile_warm leaves its compute pipelines out of the progress: the screen sits at 100% meanwhile")
-    if warm.index("prepare_saving_now.store(true") > warm.index("pipeline_cache_save(true);") or \
-            warm.index("prepare_saving_now.store(false") < warm.index("pipeline_cache_save(true);"):
+    saves = warm.split("pipeline_cache_save(true);")
+    if len(saves) != 3 or any("prepare_saving_now.store(true" not in left or
+                              "prepare_saving_now.store(false" not in right
+                              for left, right in zip(saves, saves[1:])):
         raise SystemExit("precompile_warm writes the pipeline cache out without the start-up screen saying so")
     if warm.index("build_graphics(") > warm.index("vkDestroyPipeline(dev.device, made, nullptr);"):
         raise SystemExit("precompile_warm does not destroy the pipeline it has just built")
@@ -45,7 +47,7 @@ def check_source():
     # at create calls or to the keep-everything precompile; and a start that dropped the pipeline cache's files drops the marker)
     if warm.count("precompile_built_write(") != 2 or warm.index("pipeline_cache_save(true);") > warm.index("warm_bounded::leaves_marker("):
         raise SystemExit("precompile_warm writes the marker by another way than warm_bounded::leaves_marker, or before the cache is saved")
-    if 'if (prepare_stopped() || env_on("LONGSHOT_PREPARE_ONLY")) return;' not in run:
+    if 'if (prepare_stopped() || start_warm_cut() || env_on("LONGSHOT_PREPARE_ONLY")) return;' not in run:
         raise SystemExit("a --prepare-shaders run goes on after its warm")
     # (dropped as another translator's, or refused as another driver's: pcache_init reads the file before the marker is judged)
     if "if (pcache_drop_stale() || pcache_file_rejected) remove(precompile_built_path().c_str());" not in run or \
@@ -60,7 +62,7 @@ def main():
     args = parser.parse_args()
     check_source()
     with tempfile.TemporaryDirectory(prefix="warm-bounded-") as tmp:
-        exe = Path(tmp) / "warm-bounded"
+        exe = Path(tmp) / "warm-bounded.exe"
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-pthread",
                         str(ROOT / "tests/warm_bounded_test.cpp"), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True, timeout=120)

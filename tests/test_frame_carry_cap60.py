@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 
@@ -46,6 +46,9 @@ static int fails;
 typedef void Ctx;
 /* No guest named-event manager in this timing fixture. */
 static uint64_t recomp_load64(Ctx *ctx, uint64_t addr) { (void)ctx; (void)addr; return 0; }
+/* No gateway info or renderer present in these frame-timing fixtures. */
+static int hos_mem_region(uint64_t addr, uint64_t size) { (void)addr; (void)size; return 0; }
+static uint32_t recomp_load32(Ctx *ctx, uint64_t addr) { (void)ctx; (void)addr; return 0; }
 static volatile int wonder_online_hold;
 void rx_option_set(int id, int value) { (void)id; (void)value; }
 
@@ -74,6 +77,9 @@ volatile uint64_t hos_step_probe = 0x2000, hos_res_module;
 volatile uint64_t hos_wonder_step_probe;
 volatile uint32_t hos_frame_seconds_bits;
 static int64_t hos_now_ns(void) { return now; }
+int rx_control_frame_info(int64_t *frame, int64_t *draws, int *width, int *height) {
+    (void)frame; (void)draws; (void)width; (void)height; return 0;
+}
 @HOST@
 static uint32_t bits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
 static float real(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
@@ -191,7 +197,7 @@ def main():
     movie = block(vi, "uint32_t hos_movie_frames(")
     carries = vi[vi.index(movie) + len(movie):vi.index("volatile uint64_t hos_res_module")]   # (frame_whole, loop_step and theirs)
     host = "\n".join([block(vi, "static float text_scale("), block(vi, "static float camera_scale("), fps, carries] +
-                     [block(vi, m) for m in ("static int realtime_rate(", "static void realtime_step(")])
+                     [block(vi, m) for m in ("static int wonder_transition_render_ready(", "static int realtime_rate(", "static void realtime_step(")])
     opts = "\n".join(re.findall(r"enum \{ HOS_OPT_[^}]*\};", (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")))
     fixture = FIXTURE.replace("@OPTS@", opts).replace("@HOST@", host)
     with tempfile.TemporaryDirectory(prefix="frame-carry-") as tmp:

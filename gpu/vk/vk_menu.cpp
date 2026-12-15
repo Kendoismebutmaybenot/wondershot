@@ -4847,6 +4847,7 @@ int pc_menu_item(int page, int index, MkwVkPcItem* out) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
     restart_init();
+    if (index == 0 && page >= 0 && page < pcs::kCategoryCount && !strcmp(pcs::kCategories[page].id, "system")) refresh_nfc(false);
     const std::vector<PcsLine> lines = pcs_lines(page);
     if (index < 0 || index >= (int)lines.size()) return 0;
     pcs_fill(lines[(size_t)index], out);

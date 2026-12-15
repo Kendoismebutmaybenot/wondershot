@@ -56,6 +56,11 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define GP(a) ((void *)(uintptr_t)(a))
 #define G64(a) (*(uint64_t *)GP(a))
 #define HOS_FS_PATH 1024
+@MORPH_CONSTANTS@
+typedef struct { int64_t QuadPart; } LARGE_INTEGER;
+typedef struct { int unused; } OVERLAPPED;
+static int GetFileSizeEx(HANDLE, LARGE_INTEGER*) { abort(); }  // No morph asset in this fixture.
+static int ReadFile(HANDLE, void*, DWORD, DWORD*, OVERLAPPED*) { abort(); }
 #define R_PATH_NOT_FOUND 0x202
 static int hos_trace;
 void hos_wonder_scene_open(const char *) {}
@@ -86,6 +91,9 @@ static HANDLE CreateFileA(const char *p, DWORD a, DWORD s, void *sa, DWORD d, DW
 }
 /* a direct-read game's open (host/romfs.h): a compressed file of the .nup is decoded in it */
 typedef struct HosRomfsFile HosRomfsFile;
+static uint64_t hos_romfs_file_size(HosRomfsFile*) { abort(); }
+static int64_t hos_romfs_file_read(HosRomfsFile*, uint64_t, void*, size_t) { abort(); }
+uint8_t *hos_wonder_morph_frame(const char*, const void*, size_t, size_t*) { abort(); }
 static int indexed_path, held_in_rom;
 static int hos_romfs_indexed(const char *p) { (void)p; return indexed_path; }
 static HosRomfsFile *hos_romfs_open(const char *p) {
@@ -94,7 +102,7 @@ static HosRomfsFile *hos_romfs_open(const char *p) {
     return create_ok ? (HosRomfsFile *)(intptr_t)0x5678 : NULL;
 }
 struct SaveWrite;
-typedef struct { HosRomfsFile *rom; HANDLE h; int writable; char path[HOS_FS_PATH]; SaveWrite *save; } Handle;
+typedef struct { HosRomfsFile *rom; HANDLE h; int writable; char path[HOS_FS_PATH]; SaveWrite *save; uint8_t *morph; size_t morph_size; } Handle;
 #ifndef _WIN32
 static int save_writes_open;
 // This fixture only opens ROM files. Staging a save here would be a regression.
@@ -104,7 +112,12 @@ static void CloseHandle(HANDLE) { abort(); }
 static uint64_t new_handle(Handle *h) { free(h); return 7; }
 static int writes_open;
 
+// The copied host implementation is C; malloc in this C++ harness
+// has the byte-buffer result type it is assigned to in the host code.
+static uint8_t *fixture_malloc(size_t n) { return (uint8_t *)malloc(n); }
+#define malloc fixture_malloc
 @OPEN@
+#undef malloc
 
 static int bad;
 static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); bad = 1; } }
@@ -179,7 +192,10 @@ def main():
     parser.add_argument("--source", type=Path, default=ROOT / "host/nn_fs.c")
     args = parser.parse_args()
     src = args.source.read_text(encoding="utf-8")
-    fixture = HARNESS.replace("@OPEN@", block(src, "HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {"))
+    fixture = HARNESS.replace("@MORPH_CONSTANTS@", "\n".join(
+        line for line in (ROOT / "host/wonder_palette.h").read_text(encoding="utf-8").splitlines()
+        if line.startswith(("#define WONDER_MORPH_PATH ", "#define WONDER_MORPH_INPUT_LIMIT "))
+    )).replace("@OPEN@", block(src, "HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {"))
     compiler = shutil.which(args.cxx)
     if not compiler:
         raise SystemExit("C++ compiler not found: " + args.cxx)
@@ -187,7 +203,7 @@ def main():
         folder = Path(temporary)
         (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
-        subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w", str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
+        subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w", "-I", str(ROOT / "host"), str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
                        timeout=120)
         result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
         print(result.stdout, end="")

@@ -125,6 +125,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "shadow_resolution": "&opts.shadow_res",
     "sharpness": "&opts.sharpness",
     "show_console": "&opts.show_console",
+    "show_startup_splash": "&opts.show_startup_splash",
     "skip_opening": "&opts.skip_opening",
     "skip_title_screen": "&opts.skip_title",
     "sprint": "&opts.sprint",
@@ -144,6 +145,9 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "vsync": "&opts.vsync",
     "walk_mode": "&opts.walk_mode",
     "walk_speed": "&opts.walk_speed",
+    "wonder_model": "&opts.wonder_model",
+    "wonder_quality": "&opts.wonder_quality",
+    "wonder_renderer": "&opts.wonder_renderer",
     "write-backs_line": "&opts.fps_dev_show[10]",
     "yoshi_nabbit_damage": "&opts.player_damage",
 }
@@ -156,7 +160,8 @@ def fail(message):
 
 # Page navigation and palette controls aren't saved as settings. Yoshi's colours
 # are stored by yoshi_save() as hex values, not as the derived sliders/preset.
-TRANSIENT_VALUES = {"&opts.ctl_player", "&sliders[V][0]", "&sliders[V][1]", "&sliders[V][2]", "&preset[V]"}
+TRANSIENT_VALUES = {"&opts.ctl_player", "&opts.wonder_motion", "&enabled[V]",
+                    "&sliders[V][0]", "&sliders[V][1]", "&sliders[V][2]", "&preset[V]"}
 
 
 def module_saved():

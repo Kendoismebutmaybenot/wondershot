@@ -84,7 +84,8 @@ class SettingsTableTests(unittest.TestCase):
             with self.subTest(option=cells[1]):
                 self.assertEqual(len(cells), 4)
                 self.assertTrue(cells[2])
-                self.assertTrue(cells[3] or cells[1] in ("Controls", "Tap tag", "Remove tag", "Scan tag on controller"))
+                self.assertTrue(cells[3] or cells[1] in ("Controls", "Tap tag", "Remove tag", "Scan tag on controller",
+                                                       "Choose amiibo folder", "Use default amiibo folder"))
 
 
 if __name__ == "__main__":

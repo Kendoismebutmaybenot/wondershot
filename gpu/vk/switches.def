@@ -698,6 +698,8 @@ SW(RX_VK_STAGING_BURST_S, tune, int, "2 s", "Sets how long recently used staging
 SW(RX_VK_STAGING_IDLE_S, tune, int, "30 s (5 s while Linux memory pressure is on)", "Sets how many seconds a staging arena may go unused before it counts as stale and is freed; 0 keeps them.")
 SW(RX_VK_STAGING_KEEP_MB, hw, int, "128 MB when the driver allows 6.5 GB or less, 256 MB elsewhere", "Sets how many MB of idle staging arenas are kept instead of freed.")
 SW(RX_VK_START_DELAY, diag, int, "no delay", "Sleeps that many seconds before the replay starts, to imitate a long first start.")
+SW(RX_VK_START_WARM, kill, bool, "on with load-at-create", "Disables the bounded startup pipeline warm-up when set to 0.")
+SW(RX_VK_START_WARM_S, tune, float, "90 seconds; 0: no bound", "Time budget in seconds for the startup pipeline warm-up; unfinished work resumes at the next launch.")
 SW(RX_VK_STREAM_MB, tune, int, "1 MB", "Size in MB of each recording's first stream buffer.")
 SW(RX_VK_SUBMIT_DELAY_US, diag, int, "0: no delay", "Spins for that many microseconds before each submit is replayed, to test for data arriving late.")
 SW(RX_VK_SYNC_PIPELINES, attempt, bool, "off (a new pipeline is queued for a worker)", "1 builds each new graphics pipeline in the draw that needs it, not on a worker.")

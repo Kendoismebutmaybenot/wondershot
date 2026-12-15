@@ -58,10 +58,21 @@ class ShaderListSkipTests(unittest.TestCase):
 
     def test_the_census_reads_what_the_key_names(self):
         """CENSUS_READS follows shader_census.py: its archives() folders and the dictionary file"""
-        census = (ROOT / "nx2" / "shader_census.py").read_text(encoding="utf-8")
-        self.assertIn('for folder in ("Shader", "Layout2Shader", "Lib", "Movie", "Effect"):', census)
-        self.assertIn('os.path.join(romfs, "Pack", "ZsDic.pack.zs")', census)
-        self.assertEqual(make_game.CENSUS_READS[:5], ("Shader", "Layout2Shader", "Lib", "Movie", "Effect"))
+        spec = importlib.util.spec_from_file_location("shader_census_under_test", ROOT / "nx2" / "shader_census.py")
+        census = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(census)
+        self.assertEqual(make_game.CENSUS_READS, census.SHADER_DIRS + (os.path.join("Pack", "ZsDic.pack.zs"),))
+        for path in census.WONDER_PACKS:
+            self.assertTrue(census.archive_name(path, True))
+            self.assertFalse(census.archive_name(path, False))
+        self.assertFalse(census.archive_name("Shader/Model.Nin_NX_NVN.bfsha.zs", True))
+
+        seen = []
+        def read(path):
+            seen.append(path)
+            raise FileNotFoundError(path)
+        self.assertEqual(census.dictionaries(read, None), [])
+        self.assertEqual(seen, ["Pack/ZsDic.pack.zs"])
 
 
 if __name__ == "__main__":

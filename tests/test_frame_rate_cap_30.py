@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 def block(text, marker):
@@ -35,6 +35,9 @@ def main():
 typedef void Ctx;
 /* No guest named-event manager in this timing fixture. */
 static uint64_t recomp_load64(Ctx *ctx, uint64_t addr) { (void)ctx; (void)addr; return 0; }
+/* No gateway info or renderer present in these frame-timing fixtures. */
+static int hos_mem_region(uint64_t addr, uint64_t size) { (void)addr; (void)size; return 0; }
+static uint32_t recomp_load32(Ctx *ctx, uint64_t addr) { (void)ctx; (void)addr; return 0; }
 static volatile int wonder_online_hold;
 void rx_option_set(int id, int value) { (void)id; (void)value; }
 

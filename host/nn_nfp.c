@@ -2,7 +2,7 @@
  *
  * The game asks for an NFC tag with StartDetection, polls GetDeviceState until a tag is found, mounts it and reads what it
  * wants (GetTagInfo, GetModelInfo, the application area), then StopDetection. Here the reader is a pretended one: the tags
- * are files in the player's NFC folder (hos_nfc_dir: put there by the Longshot Launcher's NFC page, or by hand), and the
+ * are files in the player's NFC folder (hos_nfc_dir: selected in Wondershot or placed under user/nfc), and the
  * Insert menu's NFC tab holds one of them to the reader (hos_nfc_tap), as tapping a figure on the controller does.
  *
  * A file is a dump of an NTAG215 tag: 540 bytes as they are on the tag (".bin", as most tools write them; 532 and 572 byte
@@ -18,15 +18,24 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "hos_paths.h"
+#include "hos_atomic_file.h"
+#include "options_path.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <shlobj.h>
+#else
 #include <dirent.h>
 #include <sys/stat.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
 #endif
+extern const char *hos_user_dir;
 
 void hos_event_init(uint64_t guest_event, int signaled, int clear_mode);   /* nn_os_sync.c */
 
@@ -46,7 +55,7 @@ enum { ST_INIT = 0, ST_SEARCHING = 1, ST_FOUND = 2, ST_REMOVED = 3, ST_MOUNTED =
 
 typedef struct {
     char name[128];   /* (the file's name without its ending, UTF-8: what the menu and the launcher show) */
-    char path[600];
+    char path[1024];
 } NfcFile;
 
 static SRWLOCK nfc_lk = SRWLOCK_INIT;
@@ -61,34 +70,184 @@ static uint8_t area[AREA_SIZE];
 static uint32_t area_id;
 static int area_there, area_open;
 
-/* The NFC tag folder: LONGSHOT_NFC_DIR; else %LOCALAPPDATA%\Longshot\nfc (Windows), $XDG_DATA_HOME/longshot/nfc
-   (Linux, ~/.local/share by default): every build of the game and the launcher share it */
-const char *hos_nfc_dir(void) {
-    static char dir[520];
-    if (dir[0]) return dir;
-    const char *e = getenv("LONGSHOT_NFC_DIR");
-    if (e && *e) {
-        snprintf(dir, sizeof dir, "%s", e);
-        return dir;
-    }
+#define NFC_DIR_CAP 520
+static SRWLOCK nfc_dir_lk = SRWLOCK_INIT;
+static int nfc_dir_loaded;
+static char nfc_folder[NFC_DIR_CAP];
+static FILE *open_utf8(const char *path, const char *mode);
+
+static int folder_valid(const char *path) {
+    if (!path || !*path || strlen(path) >= NFC_DIR_CAP || strpbrk(path, "\r\n")) return 0;
 #ifdef _WIN32
-    wchar_t w[MAX_PATH];
-    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", w, MAX_PATH);
-    char base[400] = "";
-    if (n && n < MAX_PATH) WideCharToMultiByte(CP_UTF8, 0, w, -1, base, sizeof base, NULL, NULL);
-    snprintf(dir, sizeof dir, "%s\\Longshot\\nfc", base[0] ? base : ".");
+    wchar_t wide[NFC_DIR_CAP];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, NFC_DIR_CAP)) return 0;
+    const DWORD flags = GetFileAttributesW(wide);
+    return flags != INVALID_FILE_ATTRIBUTES && (flags & FILE_ATTRIBUTE_DIRECTORY) != 0;
 #else
-    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    if (xdg && *xdg) snprintf(dir, sizeof dir, "%s/longshot/nfc", xdg);
-    else snprintf(dir, sizeof dir, "%s/.local/share/longshot/nfc", home && *home ? home : ".");
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 #endif
+}
+static int folder_setting_path(char *out, size_t cap) {
+    const char *opts = hos_options_file();
+    return opts && *opts && hos_af_name(out, cap, opts, ".amiibo-folder");
+}
+/* A saved choice belongs to the active settings profile, not the build or its ROMFS mount. */
+static void folder_load(void) {
+    if (nfc_dir_loaded) return;
+    nfc_dir_loaded = 1;
+    char setting[HOS_AF_PATH], path[NFC_DIR_CAP];
+    if (!folder_setting_path(setting, sizeof setting)) return;
+    FILE *f = open_utf8(setting, "rb");
+    if (!f) return;
+    const size_t n = fread(path, 1, sizeof path, f);
+    fclose(f);
+    if (n && n < sizeof path && !memchr(path, 0, n)) {
+        path[n] = 0;
+        if (folder_valid(path)) memcpy(nfc_folder, path, n + 1);
+    }
+}
+static void folder_default(char *dir, size_t cap) {
+    const char *e = getenv("WONDERSHOT_NFC_DIR");
+    if (!e || !*e) e = getenv("LONGSHOT_NFC_DIR");   /* older launcher profiles */
+    if (folder_valid(e)) {
+        snprintf(dir, cap, "%s", e);
+        return;
+    }
+    if (snprintf(dir, cap, "%s/nfc", hos_user_dir && *hos_user_dir ? hos_user_dir : "user") >= (int)cap)
+        snprintf(dir, cap, "user/nfc");
+}
+const char *hos_nfc_dir(void) {
+    static _Thread_local char dir[NFC_DIR_CAP];
+    AcquireSRWLockExclusive(&nfc_dir_lk);
+    folder_load();
+    if (*nfc_folder && folder_valid(nfc_folder)) snprintf(dir, sizeof dir, "%s", nfc_folder);
+    else folder_default(dir, sizeof dir);
+    ReleaseSRWLockExclusive(&nfc_dir_lk);
     return dir;
+}
+static int folder_save(const char *path) {
+    char setting[HOS_AF_PATH];
+    if ((*path && !folder_valid(path)) || !folder_setting_path(setting, sizeof setting)) return 0;
+    AcquireSRWLockExclusive(&nfc_dir_lk);
+    const int written = hos_atomic_write(setting, path, strlen(path));
+    if (written) {
+        nfc_dir_loaded = 1;
+        snprintf(nfc_folder, sizeof nfc_folder, "%s", path);
+    }
+    ReleaseSRWLockExclusive(&nfc_dir_lk);
+    if (written) {
+        AcquireSRWLockExclusive(&nfc_lk);
+        nfc_listed_ns = 0;   /* refresh immediately, even if the old folder was read this frame */
+        nfc_n = 0;
+        ReleaseSRWLockExclusive(&nfc_lk);
+    }
+    return written;
+}
+
+#ifdef _WIN32
+typedef struct { char result[NFC_DIR_CAP]; int status; } NfcFolderPicker;
+static int CALLBACK nfc_picker_init(HWND hwnd, UINT msg, LPARAM data, LPARAM initial) {
+    (void)data;
+    if (msg == BFFM_INITIALIZED && initial) SendMessageW(hwnd, BFFM_SETSELECTIONW, TRUE, initial);
+    return 0;
+}
+static DWORD WINAPI nfc_picker_thread(void *arg) {
+    NfcFolderPicker *pick = arg;
+    const HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    pick->status = -1;
+    if (FAILED(hr)) return 0;
+    wchar_t path[MAX_PATH], initial[MAX_PATH];
+    const char *current = hos_nfc_dir();
+    BROWSEINFOW info = {0};
+    info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
+    info.lpfn = nfc_picker_init;
+    if (folder_valid(current) && MultiByteToWideChar(CP_UTF8, 0, current, -1, initial, MAX_PATH)) info.lParam = (LPARAM)initial;
+    PIDLIST_ABSOLUTE chosen = SHBrowseForFolderW(&info);
+    if (!chosen) pick->status = 0;
+    else {
+        if (SHGetPathFromIDListW(chosen, path) &&
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, pick->result, sizeof pick->result, NULL, NULL))
+            pick->status = 1;
+        CoTaskMemFree(chosen);
+    }
+    CoUninitialize();
+    return 0;
+}
+static int choose_folder(char out[NFC_DIR_CAP]) {
+    NfcFolderPicker pick = {{0}, -1};
+    HANDLE t = CreateThread(NULL, 0, nfc_picker_thread, &pick, 0, NULL);
+    if (!t) return -1;
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    if (pick.status > 0) memcpy(out, pick.result, sizeof pick.result);
+    return pick.status;
+}
+#else
+/* Use a desktop folder picker without a shell; paths and results are never interpreted as commands. */
+static int run_folder_picker(char *const argv[], char out[NFC_DIR_CAP]) {
+    int pipefd[2];
+    if (pipe(pipefd)) return -1;
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions)) {
+        close(pipefd[0]); close(pipefd[1]); return -1;
+    }
+    int err = posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+    if (!err) err = posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+    if (!err) err = posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+    pid_t pid;
+    if (!err) err = posix_spawnp(&pid, argv[0], &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(pipefd[1]);
+    if (err) { close(pipefd[0]); return err == ENOENT ? -2 : -1; }
+    size_t n = 0;
+    int excess = 0, success = 1;
+    for (;;) {
+        char b[512];
+        ssize_t got = read(pipefd[0], b, sizeof b);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) success = 0;
+        if (got <= 0) break;
+        if ((size_t)got >= NFC_DIR_CAP - n || memchr(b, 0, (size_t)got)) excess = 1;
+        else if (!excess) { memcpy(out + n, b, (size_t)got); n += (size_t)got; }
+    }
+    close(pipefd[0]);
+    int status = 0;
+    pid_t waited;
+    do waited = waitpid(pid, &status, 0); while (waited < 0 && errno == EINTR);
+    if (!success || waited < 0 || !WIFEXITED(status) || excess) return -1;
+    if (WEXITSTATUS(status) == 1) return 0;   /* cancelled */
+    if (WEXITSTATUS(status) != 0) return -1;
+    if (n && out[n - 1] == '\n') --n;
+    out[n] = 0;
+    return n ? 1 : 0;
+}
+static int choose_folder(char out[NFC_DIR_CAP]) {
+    char start[NFC_DIR_CAP + 20];
+    const char *current = hos_nfc_dir();
+    snprintf(start, sizeof start, "--filename=%s/", current);
+    char *zenity[] = {"zenity", "--file-selection", "--directory", start, NULL};
+    const int result = run_folder_picker(zenity, out);
+    if (result != -2) return result;
+    char *kdialog[] = {"kdialog", "--getexistingdirectory", start + 11, NULL};
+    return run_folder_picker(kdialog, out);
+}
+#endif
+
+/* Action from either menu: positive for saved, zero for cancel, negative for failure. */
+int hos_nfc_choose_folder(int reset) {
+    if (reset) return folder_save("") ? 1 : -1;
+    char path[NFC_DIR_CAP];
+    int away = hos_vcore_away();
+    int picked = choose_folder(path);
+    if (away) hos_vcore_back();
+    return picked > 0 ? (folder_save(path) ? 1 : -1) : picked;
 }
 
 static FILE *open_utf8(const char *path, const char *mode) {
 #ifdef _WIN32
-    wchar_t w[700], m[8];
-    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 700) || !MultiByteToWideChar(CP_UTF8, 0, mode, -1, m, 8)) return NULL;
+    wchar_t w[1024], m[8];
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) || !MultiByteToWideChar(CP_UTF8, 0, mode, -1, m, 8)) return NULL;
     return _wfopen(w, m);
 #else
     return fopen(path, mode);
@@ -124,9 +283,9 @@ static void add_file(const char *dir, const char *name) {
     NfcFile file;
     snprintf(file.name, sizeof file.name, "%.*s", stem > 120 ? 120 : stem, name);
 #ifdef _WIN32
-    snprintf(file.path, sizeof file.path, "%s\\%s", dir, name);
+    if (snprintf(file.path, sizeof file.path, "%s\\%s", dir, name) >= (int)sizeof file.path) return;
 #else
-    snprintf(file.path, sizeof file.path, "%s/%s", dir, name);
+    if (snprintf(file.path, sizeof file.path, "%s/%s", dir, name) >= (int)sizeof file.path) return;
 #endif
     if (nfc_n < NFC_MAX) {
         nfc_files[nfc_n++] = file;
@@ -163,7 +322,11 @@ static void list_files(void) {
 #else
     DIR *d = opendir(dir);
     if (!d) return;
-    for (struct dirent *e; (e = readdir(d)) != NULL;) add_file(dir, e->d_name);
+    for (struct dirent *e; (e = readdir(d)) != NULL;) {
+        struct stat st;
+        if (tag_ending(e->d_name) && fstatat(dirfd(d), e->d_name, &st, 0) == 0 && S_ISREG(st.st_mode))
+            add_file(dir, e->d_name);
+    }
     closedir(d);
 #endif
     qsort(nfc_files, (size_t)nfc_n, sizeof nfc_files[0], by_name);
@@ -420,14 +583,22 @@ static void scan_run(void) {
 #else
     snprintf(path, sizeof path, "%s/%s.bin", hos_nfc_dir(), scan_name);
 #endif
-    FILE *f = open_utf8(path, "wb");
-    if (!f || fwrite(read, 1, TAG_SIZE, f) != TAG_SIZE) {
-        if (f) fclose(f);
-        hos_log("nfp: the scanned tag could not be written to %s", path);
+    FILE *f = open_utf8(path, "wbx");   /* a chosen folder may already have dumps; never replace one */
+    int saved = 0;
+    if (f) {
+        saved = fwrite(read, 1, TAG_SIZE, f) == TAG_SIZE;
+        saved = fclose(f) == 0 && saved;
+    } else {
+        uint8_t existing[TAG_SIZE];
+        AcquireSRWLockExclusive(&nfc_lk);   /* load_tag's scratch is shared with Tap tag */
+        saved = load_tag(path, existing) && !memcmp(existing, read, TAG_SIZE);
+        ReleaseSRWLockExclusive(&nfc_lk);
+    }
+    if (!saved) {
+        hos_log("nfp: scanned tag was not saved (the folder is unwritable or a different dump already uses that name)");
         InterlockedExchange(&scan_state, SCAN_FAILED);
         return;
     }
-    fclose(f);
     AcquireSRWLockExclusive(&nfc_lk);
     nfc_listed_ns = 0;   /* (the folder listed again when next asked) */
     ReleaseSRWLockExclusive(&nfc_lk);
@@ -540,7 +711,7 @@ HLE(_ZN2nn3nfp10InitializeEv) {
     if (env_on("HOS_NFP_SEARCH")) dev_state = ST_SEARCHING;
     ReleaseSRWLockExclusive(&nfc_lk);
     reader_start();
-    hos_log("nfp: the game uses NFC tags: the Insert menu's NFC tab holds one of %s's to the reader", hos_nfc_dir());
+    hos_log("nfp: use the NFC menu to choose or tap an amiibo tag");
 }
 HLE(_ZN2nn3nfp8FinalizeEv) {
     AcquireSRWLockExclusive(&nfc_lk);

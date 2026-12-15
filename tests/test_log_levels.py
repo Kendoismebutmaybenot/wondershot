@@ -46,6 +46,7 @@ CODE = r"""
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include "hos_report_prefixes.h"

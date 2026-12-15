@@ -211,8 +211,8 @@ def main():
     draw_body = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     if ("const bool need_writer = p.fallback || native_ui;" not in draw_body
             or "(!need_writer || dw().prog == &p)" not in draw_body
-            or "build_descriptors(s, p)" not in block(draw_body, "if (!same_desc) {")
-            or "out.prog = &p;" not in block(draw, "void build_descriptors(const NvnState& s, const Program& p) {")):
+            or "build_descriptors(s, p," not in block(draw_body, "if (!same_desc) {")
+            or "out.prog = &p;" not in block(draw, "void build_descriptors(const NvnState& s, const Program& p,")):
         raise SystemExit("a fallback draw reusing its descriptors after a dispatch pushes the dispatch's at the compute bind point")
     if "VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT" not in VMA.read_text(encoding="utf-8"):
         raise SystemExit("the allocator does not make the fallback's buffers addressable")

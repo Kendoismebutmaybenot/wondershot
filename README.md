@@ -44,6 +44,9 @@ Open **F1 / Insert → Graphics → Upscaling** on supported hardware. **Off** k
 
 DLSS starts with Preset M. When NVIDIA reports an override, the model row shows the applied preset with the requested one in parentheses. A question mark means NGX did not confirm the hint. Motion vectors run automatically with DLSS and DLAA. **Debug → Show motion vectors** replaces the scene with a diagnostic view for the current session. Neutral grey represents little motion. Switch it off to resume normal rendering. The `Wonder DLSS` and `Wonder DLAA` lines in `logs/wondershot.log` record resolution, model, evaluation and fallback.
 
+### Amiibo
+Choose the folder containing your own .bin or .nfc tag dumps in **Insert / F1 → NFC** or **PC Settings → System**. Select a tag, then choose **Tap tag**. Longshot Launcher isn't required. If a Linux desktop has no Zenity or KDialog folder picker, put the files in the active user profile's nfc folder (normally user/nfc), or set WONDERSHOT_NFC_DIR to the folder before launching.
+
 ## Online play
 
 Online play is experimental and uses **Local Wireless game rooms**. You can play main campaign levels online as well as Bellabel Park activities. Online rooms do not use the shared camera from local co-op. No Nintendo account or port forwarding is required.

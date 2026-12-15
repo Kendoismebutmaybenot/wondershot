@@ -228,7 +228,7 @@ def check_dlss():
             sys.exit("FAIL: draw_engine does not give an engine made for HDR colour the HDR pair: " + want)
     dlss = (VK / "vk_dlss.cpp").read_text(encoding="utf-8")
     prepare = function(dlss, "int prepare(")
-    if "const bool hdr = present_native_pq.load(std::memory_order_relaxed) || temporal_hdr_input();" not in prepare or \
+    if "const bool hdr = wonder || present_native_pq.load(std::memory_order_relaxed) || temporal_hdr_input();" not in prepare or \
             "opts.hdr" in prepare or \
             "s.feature_hdr == hdr" not in prepare or \
             "NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure" not in prepare:

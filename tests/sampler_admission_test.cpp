@@ -358,8 +358,13 @@ void run(const std::string& test) {
         assert(!get() && creates == 1); frame_no++; valid(get()); assert(creates == 2); return;
     }
     if (test == "concurrent") {
+        // Different replay threads can reuse the same sampler, but replay owns
+        // the cache exclusively while recording. Model that production lock.
         std::vector<std::thread> workers;
-        for (int i = 0; i < 4; i++) workers.emplace_back([] { for (int j = 0; j < 50; j++) assert(get()); });
+        for (int i = 0; i < 4; i++) workers.emplace_back([] {
+            std::lock_guard lock(replay_mu);
+            for (int j = 0; j < 50; j++) assert(get());
+        });
         for (auto& worker : workers) worker.join();
         assert(creates == 1 && live.size() == 1); return;
     }

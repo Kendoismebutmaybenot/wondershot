@@ -77,6 +77,8 @@ static bool notes_lost_by_driver() { return false; }
 struct StartNoteRefs {};   // (vk_draw.cpp: the start's kept references of the notes, let go when the load at create is not run)
 static StartNoteRefs start_note_refs_kept;
 static bool prepare_stopped() { return false; }
+static std::atomic<bool> notes_in_cache{false};
+static bool start_warm_cut() { return false; }
 static size_t program_cache_fallback_steps() { return steps_guess; }
 static void precompile_warm(Progress progress) {
     for (size_t d = 0; d <= warm_n; d += 997) if (progress) progress(d, warm_n);

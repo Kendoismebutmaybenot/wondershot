@@ -4,6 +4,6 @@
 
 namespace mkwvk {
 extern int nfc_choice;   // (the NFC tag row's value: saved as any row's)
-void refresh_nfc();      // (the host's NFC tags listed again, the choice kept by its name)
+void refresh_nfc(bool clear_status = true);      // (the host's NFC tags listed again, the choice kept by its name)
 bool nfc_scan_moved();   // (the scan's state changed since the last ask: the tab to be drawn again)
 } // namespace mkwvk

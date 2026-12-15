@@ -1,5 +1,5 @@
 """The start-up screen's end: a fade to black of about 0.4 s before the game's first frame, none after a screen of under
-1.5 s or when the window is not shown. gpu/vk/vk_main.cpp's painter draws the fade itself, so prepare_with_screen must let it
+1.5 s, when the window is not shown, or when the branded splash is off. gpu/vk/vk_main.cpp's painter draws the fade itself, so prepare_with_screen must let it
 finish (paint_stop only after the wait has run out) before it hides the screen; vk_menu.cpp draws the fade over everything and
 puts it back to 0 when the screen goes.
 
@@ -20,7 +20,7 @@ def main():
     main_cpp = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     prep = main_cpp[main_cpp.index("void prepare_with_screen() {"):main_cpp.index("bool started_up() {")]
-    need(prep, r"if \(shown >= 1\.5 && !paint_stop\.load\(\)\)", "the fade is not skipped after a short screen")
+    need(prep, r"if \(branded && shown >= 1\.5 && !paint_stop\.load\(\)\)", "the fade is not limited to a visible branded splash lasting at least 1.5 seconds")
     need(prep, r"/ 0\.4;.*?startup_fade_to\(\(float\)std::min\(f, 1\.0\)\).*?present_image", "the fade does not run 0.4 s and present")
     join = prep[prep.index("worker.join();"):]
     if join.index("paint_stop.store(true)") < join.index("WaitForSingleObject(painted"):

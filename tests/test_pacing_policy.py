@@ -53,6 +53,9 @@ constexpr uint64_t MODULE = 0x1000;
 alignas(8) unsigned char guest[0x4000];
 #define GP(address) (reinterpret_cast<char*>(guest + (address)))
 uint64_t recomp_load64(Ctx*, uint64_t) { return 0; } // No scripted event is active in these rows.
+int hos_mem_region(uint64_t, uint64_t) { return 0; } // The fixture has no gateway record.
+uint32_t recomp_load32(Ctx*, uint64_t) { return 0; }
+int rx_control_frame_info(int64_t*, int64_t*, int*, int*) { return 0; } // No renderer present.
 static int wonder_online_hold;
 static uint64_t hos_wonder_step_probe;
 volatile uint64_t hos_gfx_module = MODULE, hos_res_module, hos_step_probe = 0x2000;
@@ -270,6 +273,7 @@ def source_cuts():
         "}",
         block(host, "static float text_scale("),
         block(host, "static float camera_scale("),
+        block(host, "static int wonder_transition_render_ready("),
         block(host, "static int realtime_rate("),
         block(host, "static void realtime_step("),
         block(host, "HLE(_ZN2nn2vi24QueryDisplayVrrSupported"),
