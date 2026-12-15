@@ -595,7 +595,10 @@ PageBuilder& PageBuilder::row(Setting s, Place p) {
             "dlss", "dlss_model", "dlss_pre_bloom", "resolution",
             // (Wondershot, alpha: no frame generation. DLSS-G needs the temporal upscaler's depth and motion, which Wonder never
             // has, and the game is light enough to run at 120 without made frames. The rows are left out; the value stays 0, off)
-            "frame_generation", "frame_generation_by"};
+            "frame_generation", "frame_generation_by",
+            // (Wondershot, 2026-12-15) Game speed: Per frame lets Wonder's own governor slow the game under load, a choice no player
+            // wants; left out, it stays Real time (host/nn_vi.c realtime_step)
+            "game_speed"};
         if (s.key)
             for (const char* k : not_in_wonder)
                 if (!strcmp(s.key, k)) return *this;

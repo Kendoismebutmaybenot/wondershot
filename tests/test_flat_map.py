@@ -90,6 +90,10 @@ VkImageView texture_view(Texture* tex, const nvn_tex*, const nvn_view* v, VkImag
 }
 uint32_t view_level(const nvn_view* v) { return v->level; }
 uint32_t image_level(Texture*, uint32_t level) { return level + 1; }
+// (Wondershot) The PC Settings pictures' ids sit at the top of the handle range: random handles here never reach them.
+enum { MKWVK_PCM_ICON_TEXTURE = 0xFFFF0 };
+constexpr int kPcIcons = 15;
+VkImageView pc_icon_view(int which) { note("pc_icon", (uint64_t)which); return VK_NULL_HANDLE; }
 '''
 
 MAIN = r'''

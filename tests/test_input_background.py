@@ -139,6 +139,8 @@ static void player_menu_gate(int pl, uint64_t raw, uint64_t* buttons, int32_t st
         block(hid, "static int walk_held("), block(hid, "enum { WALK_SPEED_DEFAULT") + ";",
         block(hid, "static int walk_percent("), block(hid, "static void move_keys_stick("),
         block(hid, "static int flight_jump_shortcut("), read,
+        # (Left and Right held, for PC Settings' sliders: npad_states notes them)
+        "volatile uint32_t hos_hid_lr_held;", block(hid, "static void lr_held_note("),
         block(hid, "static void npad_states(")))
     glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
     actual += "\n" + "\n".join(block(glue, "uint64_t " + name + "(")

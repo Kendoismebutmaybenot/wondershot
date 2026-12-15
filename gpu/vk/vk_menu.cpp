@@ -87,6 +87,7 @@
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
+#include "pc_settings_layout.h"   // (Wondershot: PC Settings, the game's own Options menu's page: pc_menu_*)
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
@@ -4644,6 +4645,381 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     return 1;
 }
 
+// ---- (Wondershot) PC Settings: the game's own Options menu's page of these settings (vk_api.h MkwVkRenderer pc_menu_*,
+// host/wonder_pc_menu.c draws it with the game's layouts; pc_settings_layout.h says what is on each category). Every line is a
+// row of this menu, found by its key, and every change goes through set_row as the Insert menu's own arrows do: the same
+// steps, locks (row_fixed, a row's locked()), Quality preset, restarts and saving. Called from the game's thread: menu_mu ----
+namespace pcs = pc_settings;
+namespace {
+/// A row's key as pc_settings_layout.h names it: its Setting.key, or "@" and its name for this file's rows with no value
+const char* pcs_key(const Row& r) {
+    if (r.setting && r.setting->key) return r.setting->key;
+    if (r.value) return ini_key(r);
+    static thread_local std::string k;
+    k = "@" + std::string(r.name ? r.name : "");
+    return k.c_str();
+}
+/// The row (its index in rows) with that key, -1 none (a row this PC's menu does not have)
+int pcs_row(const char* key) {
+    static std::unordered_map<std::string, int> by_key;   // (the rows are built once: row_table)
+    if (by_key.empty())
+        for (int i = 0; i < (int)std::size(rows); i++)
+            if (!rows[i].heading && rows[i].cheat < 0) by_key.emplace(pcs_key(rows[i]), i);
+    const auto it = by_key.find(key);
+    return it == by_key.end() ? -1 : it->second;
+}
+/// A heading's text id by its section id: the Insert menu's section's, or one of PC Settings' own
+const char* pcs_heading(const char* id) {
+    for (const auto& h : pcs::kOwnHeadings)
+        if (!strcmp(h[0], id)) return h[1];
+    const auto core = core_headings().find(id);
+    if (core != core_headings().end()) return core::rows[core->second].name;
+    for (int t = 0; t <= TAB_PAGE; t++)
+        for (const menu::LayoutItem& it : menu::layout(kTabIds[t]))
+            if (it.heading && it.key && !strcmp(it.key, id)) return it.label;
+    return nullptr;
+}
+enum : int { PCS_FPS_DETAILS = MKWVK_PCM_SUBPAGE, PCS_BINDINGS = MKWVK_PCM_SUBPAGE + 1, PCS_RESET_BINDINGS = -2 };
+// (the Buttons and Keys page: each control's column shown, Left and Right change it; the control waiting for its new input)
+int pcs_col[kControls];
+int pcs_listen_ctl = -1, pcs_listen_col = 0;
+bool pcs_listen_armed = false;
+int64_t pcs_listen_end = 0;
+/// The columns a control has on the Buttons and Keys page, as the Controls grid has them
+bool pcs_col_ok(int i, int col) {
+    using enum menu_hit::CtlColumn;
+    if (keys_only(i)) return col == kCtlKeyboard;
+    if (!ctl_keyboard()) return col == kCtlPrimary || col == kCtlAlternate;
+    return col != kCtlToggle || (i < kControls && has_toggle(controls[i].button));
+}
+int pcs_col_of(int i) {
+    int col = pcs_col[i];
+    for (int k = 0; k < menu_hit::kCtlColumns && !pcs_col_ok(i, col); k++) col = (col + 1) % menu_hit::kCtlColumns;
+    return col;
+}
+/// One line of a page as shown now: a heading (its text id), a row (its index), or a line of PC Settings' own
+struct PcsLine {
+    int kind;            // MKWVK_PCM_*
+    int row = -1;        // (a row's)
+    const char* text = nullptr;
+    int opens = -1;      // (a page line's page)
+};
+std::vector<PcsLine> pcs_lines(int page) {
+    std::vector<PcsLine> out;
+    if (page == MKWVK_PCM_LIST) {
+        for (int c = 0; c < pcs::kCategoryCount; c++) out.push_back({MKWVK_PCM_PAGE, -1, pcs::kCategories[c].label, c});
+        return out;
+    }
+    std::vector<PcsLine> all;
+    if (page == PCS_FPS_DETAILS) {   // (the Insert menu's page of the FPS counter's lines, as it has them)
+        for (int i : row_order(TAB_FPS_DEV))
+            if (!rows[i].heading) all.push_back({MKWVK_PCM_CHOICE, i});
+    } else if (page == PCS_BINDINGS) {   // (the Insert menu's Controls grid, a control a row, then Reset to defaults)
+        if (!can_bind()) return out;
+        for (int i = 0; i < ctl_n(); i++) out.push_back({MKWVK_PCM_BIND, -1, controls[i].name, i});
+        out.push_back({MKWVK_PCM_ACTION, -1, "Reset to defaults", PCS_RESET_BINDINGS});
+        return out;
+    } else if (page >= 0 && page < pcs::kCategoryCount) {
+        const pcs::Category& cat = pcs::kCategories[page];
+        for (int n = 0; n < cat.count; n++) {
+            const char* ref = cat.lines[n].ref;
+            if (ref[0] == '#') {
+                if (const char* text = pcs_heading(ref + 1)) all.push_back({MKWVK_PCM_HEADING, -1, text});
+            } else if (ref[0] == '>') {
+                if (!strcmp(ref + 1, "fps_details")) all.push_back({MKWVK_PCM_PAGE, -1, "FPS counter details", PCS_FPS_DETAILS});
+            } else if (!strcmp(ref, "@bindings")) {
+                if (can_bind()) all.push_back({MKWVK_PCM_BINDINGS, -1, "Buttons and Keys", PCS_BINDINGS});
+            } else {
+                const int i = pcs_row(ref);
+                if (i >= 0) all.push_back({MKWVK_PCM_CHOICE, i});
+            }
+        }
+    }
+    // (rows as the Insert menu shows them on this PC: row_shown; a heading only with a row shown under it, and not when that
+    // row has the heading's own name, as HDR's: the game's page draws a heading as a row, so it would show the name twice)
+    for (size_t n = 0; n < all.size(); n++) {
+        if (all[n].kind == MKWVK_PCM_HEADING) {
+            for (size_t m = n + 1; m < all.size() && all[m].kind != MKWVK_PCM_HEADING; m++)
+                if (all[m].row < 0 || row_shown(all[m].row)) {
+                    if (all[m].row < 0 || !rows[all[m].row].name || strcmp(i18n::tr(rows[all[m].row].name), i18n::tr(all[n].text)))
+                        out.push_back(all[n]);
+                    break;
+                }
+        } else if (all[n].row < 0 || row_shown(all[n].row)) {
+            out.push_back(all[n]);
+        }
+    }
+    return out;
+}
+const Row* pcs_pending = nullptr;   // (Restart or Quit on PC Settings, waiting for its second press)
+/// The default of a row whose value is one of opts' (Options' own initializers), false for any other
+bool pcs_default(const Row& r, int* out) {
+    static const Options defaults{};
+    const char* v = (const char*)r.value;
+    if (!r.value || v < (const char*)&opts || v + sizeof(int) > (const char*)(&opts + 1)) return false;
+    if (r.value == &opts.output_res || r.value == &opts.preset || r.value == &opts.game_lang) return false;   // (sizes of this PC; a choice of choices; language.txt's)
+    memcpy(out, (const char*)&defaults + (v - (const char*)&opts), sizeof(int));
+    return true;
+}
+int pcs_kind(const Row& r) {
+    if (field_row(r)) return MKWVK_PCM_TEXT;
+    if (!r.setting) return r.value ? MKWVK_PCM_CHOICE : MKWVK_PCM_ACTION;
+    switch (r.setting->kind) {
+    case menu::Kind::Toggle: return MKWVK_PCM_TOGGLE;
+    case menu::Kind::Slider: return MKWVK_PCM_SLIDER;
+    case menu::Kind::Action: return MKWVK_PCM_ACTION;
+    case menu::Kind::Page: return MKWVK_PCM_PAGE;
+    case menu::Kind::Line: case menu::Kind::Heading: return MKWVK_PCM_LINE;
+    default: return r.value ? MKWVK_PCM_CHOICE : MKWVK_PCM_LINE;
+    }
+}
+bool pcs_locked(const Row& r) { return (r.value && row_fixed(r.value)) || (r.setting && r.setting->locked && r.setting->locked()); }
+void pcs_copy(char* dst, size_t cap, const std::string& s) { snprintf(dst, cap, "%s", s.c_str()); }
+void pcs_fill(const PcsLine& l, MkwVkPcItem* out) {
+    *out = MkwVkPcItem{};
+    out->kind = l.kind;
+    if (l.kind == MKWVK_PCM_BIND) {   // (a control: its column's input, or the question while it waits for one)
+        using enum menu_hit::CtlColumn;
+        const int i = l.opens, col = pcs_col_of(i);
+        static const char* const titles[kCtlColumns] = {"Input 1", "Input 2", "Keyboard", "Toggle"};
+        const int button = controls[i].button;
+        std::string v = col == kCtlKeyboard ? keys_text(button) : col == kCtlToggle ? std::string(i18n::tr(tx_onoff(toggle_on(button))))
+                                                                               : std::string(i18n::tr(pad_name(host->binding(pad_set(), button, col))));
+        if (pcs_listen_ctl == i) v = i18n::tr(col == kCtlKeyboard ? "Press key" : "Press button");
+        pcs_copy(out->label, sizeof out->label, i18n::tr(l.text));
+        pcs_copy(out->value, sizeof out->value, std::string(i18n::tr(titles[col])) + ": " + v);
+        return;
+    }
+    if (l.row < 0) {   // (a heading, a category, a page of PC Settings' own)
+        pcs_copy(out->label, sizeof out->label, i18n::tr(l.text));
+        if (l.kind == MKWVK_PCM_BINDINGS)
+            if (const int c = pcs_row("@Controls"); c >= 0 && rows[c].help)   // (the Controls row's: what the grid binds)
+                pcs_copy(out->note, sizeof out->note, i18n::tr(rows[c].help));
+        return;
+    }
+    const Row& r = rows[l.row];
+    out->kind = pcs_kind(r);
+    pcs_copy(out->key, sizeof out->key, pcs_key(r));
+    pcs_copy(out->label, sizeof out->label, i18n::tr(r.name));
+    if (r.value) {
+        out->raw = *r.value, out->lo = r.lo, out->hi = r.hi;
+        pcs_copy(out->value, sizeof out->value, i18n::tr(r.text ? r.text(*r.value) : std::to_string(*r.value).c_str()));
+        int def;
+        if (pcs_default(r, &def)) out->flags |= MKWVK_PCM_RESETTABLE | (def == *r.value ? MKWVK_PCM_DEFAULT : 0);
+    } else if (const FieldRow* f = field_row(r)) {
+        const int yoshi = r.setting ? yoshi_hex_row(r.setting->key) : -1;
+        if (yoshi >= 0) {   // (the Yoshi's colour as it is now, as the Insert menu's field shows it; the game's: Default)
+            const int own = yoshi_colour::custom(yoshi);
+            char hex[8];
+            snprintf(hex, sizeof hex, "#%06X", own >= 0 ? own : 0);
+            pcs_copy(out->value, sizeof out->value, own >= 0 ? hex : i18n::tr("Default"));
+            out->raw = own >= 0;   // (a text row: 1 when its value is its text, 0 when it says it has none)
+        } else {
+            pcs_copy(out->value, sizeof out->value, f->field->text[0] ? f->field->text : i18n::tr("None"));
+            out->raw = f->field->text[0] != 0;
+        }
+    }
+    std::string note;
+    const char* locked = r.setting && r.setting->locked ? r.setting->locked() : nullptr;
+    if (pcs_locked(r)) out->flags |= MKWVK_PCM_GREY;
+    if (r.value && row_needs_restart(r)) out->flags |= MKWVK_PCM_RESTART;
+    if (restart_changed(r)) out->flags |= MKWVK_PCM_PENDING;
+    if (pcs_pending == &r) out->flags |= MKWVK_PCM_CONFIRM;
+    if (locked) note = i18n::tr(locked);
+    else if (r.help) note = i18n::tr(r.help);
+    if (!locked && r.hint)
+        if (const char* h = r.hint(r.value ? *r.value : 0, -1)) note += (note.empty() ? "" : "\n") + std::string(i18n::tr(h));
+    pcs_copy(out->note, sizeof out->note, note);
+}
+} // namespace
+int pc_menu_item(int page, int index, MkwVkPcItem* out) {
+    bridge_probe_first();
+    std::lock_guard lk(menu_mu);
+    restart_init();
+    const std::vector<PcsLine> lines = pcs_lines(page);
+    if (index < 0 || index >= (int)lines.size()) return 0;
+    pcs_fill(lines[(size_t)index], out);
+    return 1;
+}
+int pc_menu_input(int page, int index, int input, int* open) {
+    bridge_probe_first();
+    std::lock_guard lk(menu_mu);
+    restart_init();
+    const std::vector<PcsLine> lines = pcs_lines(page);
+    if (index < 0 || index >= (int)lines.size()) return 0;
+    const PcsLine& l = lines[(size_t)index];
+    if (l.kind == MKWVK_PCM_BIND) {   // (as the Controls grid: a column, a new input, the toggle, or cleared)
+        using enum menu_hit::CtlColumn;
+        const int i = l.opens, col = pcs_col_of(i), button = controls[i].button;
+        if (input == MKWVK_PCM_LEFT || input == MKWVK_PCM_RIGHT) {
+            int to = col;
+            for (int k = 0; k < kCtlColumns; k++) {
+                to = (to + kCtlColumns + (input == MKWVK_PCM_LEFT ? -1 : 1)) % kCtlColumns;
+                if (pcs_col_ok(i, to)) break;
+            }
+            if (to == col) return MKWVK_PCM_DID_REFUSE;
+            pcs_col[i] = to;
+            return MKWVK_PCM_DID_CHANGE;
+        }
+        if (input == MKWVK_PCM_ACTIVATE) {
+            if (col == kCtlToggle) {
+                toggle_set(button, !toggle_on(button));
+                save();
+                return MKWVK_PCM_DID_CHANGE;
+            }
+            pcs_listen_ctl = i, pcs_listen_col = col, pcs_listen_armed = false, pcs_listen_end = prof_now() + 6000000000LL;
+            return MKWVK_PCM_DID_LISTEN;
+        }
+        if (input == MKWVK_PCM_RESET) {
+            if (col == kCtlToggle) toggle_set(button, false);
+            else if (col != kCtlKeyboard) {
+                host->bind(pad_set(), button, col, -1);
+                opts.pad_layout = detect_pad_layout();
+            } else for (int k = 0; k < 2; k++) host->bind(HOS_BIND_KEY, button, k, 0);
+            save();
+            return MKWVK_PCM_DID_CHANGE;
+        }
+        return 0;
+    }
+    if (l.row < 0) {
+        if (input == MKWVK_PCM_ACTIVATE && l.opens == PCS_RESET_BINDINGS) {   // (the Controls grid's Reset to defaults)
+            host->bind(pad_set(), -1, 0, 0);
+            opts.pad_layout = 0;
+            if (ctl_keyboard()) {
+                opts.hold_toggle = 0;
+                toggle_set(HOS_KEY_SPRINT, false);
+                if (opts.sprint) apply_sprint_layout(true);
+            }
+            save();
+            return MKWVK_PCM_DID_ACT;
+        }
+        if (input == MKWVK_PCM_ACTIVATE && l.opens >= 0) return *open = l.opens, MKWVK_PCM_DID_OPEN;
+        return 0;
+    }
+    Row& r = rows[l.row];
+    if (pcs_pending && (pcs_pending != &r || input != MKWVK_PCM_ACTIVATE)) pcs_pending = nullptr;
+    const bool locked = pcs_locked(r);
+    int did = 0;
+    if (input == MKWVK_PCM_RESET) {
+        int def;
+        if (locked || !pcs_default(r, &def)) return MKWVK_PCM_DID_REFUSE;
+        if (def == *r.value) return 0;
+        set_row(r, def, 0);
+        did = MKWVK_PCM_DID_CHANGE;
+    } else if (input == MKWVK_PCM_ACTIVATE && r.setting && r.setting->confirm) {   // (Restart, Quit: a second press to act)
+        if (pcs_pending != &r) return pcs_pending = &r, MKWVK_PCM_DID_ASK;
+        pcs_pending = nullptr;
+        save();
+        pipeline_cache_save(true);
+        if (r.setting->on_activate) r.setting->on_activate();
+        did = MKWVK_PCM_DID_ACT;
+    } else if (input == MKWVK_PCM_ACTIVATE && is_fps_dev_row(r)) {
+        return *open = PCS_FPS_DETAILS, MKWVK_PCM_DID_OPEN;
+    } else if (input == MKWVK_PCM_ACTIVATE && !r.value) {
+        if (locked || field_row(r) || !r.setting || !r.setting->on_activate) return MKWVK_PCM_DID_REFUSE;   // (a text field: typed in the Insert menu)
+        r.setting->on_activate();
+        did = MKWVK_PCM_DID_ACT;
+    } else if (r.value && (input == MKWVK_PCM_LEFT || input == MKWVK_PCM_RIGHT || (input == MKWVK_PCM_ACTIVATE && !is_slider(r)))) {
+        if (locked) return MKWVK_PCM_DID_REFUSE;
+        const int dir = input == MKWVK_PCM_LEFT ? -1 : 1, was = *r.value;
+        if (stops_at_ends(r) && (dir < 0 ? was <= r.lo : was >= r.hi)) return MKWVK_PCM_DID_REFUSE;   // (at its end)
+        if (r.value == &opts.output_res) {   // (an exact size, as the control bridge sets it: no trial on the Insert menu's page)
+            const int v = step_output_choice(was, dir);
+            if (v == was) return MKWVK_PCM_DID_REFUSE;
+            set_row(r, v, 0);
+        } else {
+            set_row(r, was + dir * r.step, dir);
+        }
+        did = *r.value != was || r.value == &opts.dlss || r.value == &opts.resolution ? MKWVK_PCM_DID_CHANGE : 0;
+    } else {
+        return 0;
+    }
+    menu_refresh = true;
+    return did;
+}
+const char* pc_menu_title(int page) {
+    if (page >= 0 && page < pcs::kCategoryCount) return i18n::tr(pcs::kCategories[page].label);
+    if (page == PCS_FPS_DETAILS) return i18n::tr("FPS counter details");
+    if (page == PCS_BINDINGS) return i18n::tr("Buttons and Keys");
+    return i18n::tr("PC Settings");
+}
+void pc_menu_save() {
+    std::lock_guard lk(menu_mu);
+    save();
+    menu_refresh = true;
+}
+int pc_menu_text(int page, int index, const char* text) {
+    bridge_probe_first();
+    std::lock_guard lk(menu_mu);
+    const std::vector<PcsLine> lines = pcs_lines(page);
+    if (index < 0 || index >= (int)lines.size() || lines[(size_t)index].row < 0) return 0;
+    Row& r = rows[lines[(size_t)index].row];
+    const FieldRow* f = field_row(r);
+    if (!f || pcs_locked(r)) return MKWVK_PCM_DID_REFUSE;
+    char kept_text[sizeof TextField::text];
+    memcpy(kept_text, f->field->text, sizeof kept_text);
+    text_set(*f->field, text ? text : "");
+    if (f->apply && f->apply()) {   // (not taken: the text as it was)
+        text_set(*f->field, kept_text);
+        return MKWVK_PCM_DID_REFUSE;
+    }
+    menu_refresh = true;
+    return MKWVK_PCM_DID_CHANGE;
+}
+/// (leaving PC Settings with a setting changed that takes a restart, aspect ratio, output resolution, HDR: the Insert menu's
+/// restart question, as closing the Insert menu asks it; Later keeps it from asking again until another such change)
+int pc_menu_ask_restart() {
+    std::lock_guard lk(menu_mu);
+    restart_init();
+    if (open_now.load() || !restart_ask()) return 0;
+    page = 5, ask_sel = 0, open_now = true, menu_refresh = true;
+    return 1;
+}
+/// (the Buttons and Keys page waiting for a control's new input: as the Controls grid's listening, menu_tick)
+int pc_menu_listen() {
+    std::lock_guard lk(menu_mu);
+    if (pcs_listen_ctl < 0 || !host || !host->bind) return pcs_listen_ctl = -1, 0;
+    using enum menu_hit::CtlColumn;
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    const bool mine = pid == GetCurrentProcessId();
+    const int button = controls[pcs_listen_ctl].button;
+    auto done = [&] { pcs_listen_ctl = -1, menu_refresh = true; return 0; };
+    if ((mine && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) || prof_now() > pcs_listen_end) return done();
+    if (pcs_listen_col != kCtlKeyboard) {
+        uint32_t lraw = host->pad_raw_player ? host->pad_raw_player(opts.ctl_player) : 0;
+        if (!lraw && ctl_keyboard() && !(host->players && host->players()) && host->pad_raw) lraw = host->pad_raw();
+        static uint32_t lheld;
+        const uint32_t lpress = lraw & ~lheld;
+        lheld = lraw;
+        if (!pcs_listen_armed) pcs_listen_armed = (lraw & ~(1u << HOS_PAD_GUIDE)) == 0;
+        else if (const uint32_t p = lpress & ~(1u << HOS_PAD_GUIDE) & ~(1u << HOS_PAD_TOUCHPAD)) {
+            int bit = 0;
+            while (!(p >> bit & 1)) bit++;
+            host->bind(pad_set(), button, pcs_listen_col, bit);
+            opts.pad_layout = detect_pad_layout();
+            save();
+            return done();
+        }
+    } else {
+        int down = 0;
+        for (int k : bindable_keys())
+            if (mine && (GetAsyncKeyState(k) & 0x8000)) {
+                down = k;
+                break;
+            }
+        if (!pcs_listen_armed) pcs_listen_armed = !down;
+        else if (down) {
+            host->bind(HOS_BIND_KEY, button, 0, down);
+            host->bind(HOS_BIND_KEY, button, 1, 0);
+            save();
+            return done();
+        }
+    }
+    return 1;
+}
+
 /// (longshot) the mouse on the inventory: a section tab chooses it, a card the item (a click selects it, it does not edit),
 /// the page arrows turn the page with the choice, the action button and the amount's halves act; the wheel turns the page
 /// shown and leaves the choice where it is; a right click goes back
@@ -5414,7 +5790,15 @@ void menu_tick() {
             if (nfc_scan_moved()) changed = true;   // (a scan ends by itself: its line drawn again: gpu/vk/menu/nfc.cpp)
             if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
                 if (press[7]) press[4] = true;
+                const int global = tab_row_to_global(cur_tab, selected);
                 set_row(r, *r.value + (press[4] ? r.step : -r.step), press[4] ? 1 : -1);
+                // (Wondershot) the selection kept on its own row: a value that shows or hides rows above it (HDR: the 8-bit
+                // scale pass's rows, menu_model.cpp) left the same place on another row
+                for (int k = 0, n = tab_row_count(cur_tab); k < n; k++)
+                    if (tab_row_to_global(cur_tab, k) == global) {
+                        selected = k;
+                        break;
+                    }
                 changed = true;
             }
         }

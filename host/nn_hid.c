@@ -1579,6 +1579,18 @@ done:
 static void vibration_send(uint64_t handle, uint64_t value);
 volatile int64_t hos_hid_last_read;
 volatile uint64_t hos_hid_buttons;   /* (the buttons the game was last given: HidNpadButton bits) */
+/* (Wondershot) Left and Right held, as each player's pad was last given to the game (the d-pad or the left stick pushed far):
+   bit 2n player n's Left, 2n + 1 its Right. host/wonder_pc_menu.c repeats a held Left or Right on a PC Settings slider */
+volatile uint32_t hos_hid_lr_held;
+static void lr_held_note(int player, uint64_t buttons, const int32_t stick[4]) {
+    if (player < 0 || player > 3) return;
+    const uint32_t bits = (uint32_t)((buttons >> B_LEFT & 1) || stick[0] < -20000) |
+                          (uint32_t)((buttons >> B_RIGHT & 1) || stick[0] > 20000) << 1;
+    const uint32_t mask = 3u << (2 * player);
+    uint32_t was = __atomic_load_n(&hos_hid_lr_held, __ATOMIC_RELAXED), now;
+    do now = (was & ~mask) | bits << (2 * player);
+    while (!__atomic_compare_exchange_n(&hos_hid_lr_held, &was, now, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
 
 /* GetNpadStates(State* out, int count, unsigned int const& npadId): the latest state first */
 static void npad_states(Ctx *c) {
@@ -1601,6 +1613,7 @@ static void npad_states(Ctx *c) {
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
         if (on && !game_in_front() && !pads_in_background(env, rx_option(4, 0))) raw = pb = 0, memset(ps, 0, sizeof ps);
         player_menu_gate((int)id, raw, &pb, ps);   /* (the Insert menu's while it is open, as the keyboard's player's pad is) */
+        lr_held_note((int)id, pb, ps);
         const int64_t t = ++counter[id];
         for (int i = 0; i < count; i++) {
             uint64_t e = out + (uint64_t)i * STATE_SIZE;
@@ -1641,6 +1654,7 @@ static void npad_states(Ctx *c) {
         const int synthetic_sprint = buttons >> B_SPRINT & 1;
         buttons &= ~(1ULL << B_SPRINT);
         hos_hid_buttons = buttons;   /* (cheats.c: the cheats' button conditions) */
+        lr_held_note((int)kb_player, buttons, stick);
         uint64_t axes = 0;
         uint64_t flight = 0;
         int height = 0;

@@ -1,0 +1,72 @@
+// (Wondershot) PC Settings: the game's own Options menu's page of the Insert menu's settings, in categories. A category is a
+// list of the Insert menu's rows by their key (menu_model.h Setting.key, their line in the options file) and of its section
+// headings by their id, so both menus show the same settings with the same rules: their values, steps, locks, restarts,
+// translations and saving are the Insert menu's (vk_menu.cpp pc_menu_*). A key the menu has not built on this PC (a row
+// another GPU, platform or build has) is left out, as is a heading with nothing under it. Debug and developer rows stay in the
+// Insert menu alone. tests/test_pc_settings_layout.py checks every key and heading here against the menu as built.
+#pragma once
+
+namespace mkwvk::pc_settings {
+
+/// One line of a category: a row by its key, a heading by its section id ('#' first), or a page of its own ('>' first: the
+/// Insert menu's page that a row opens, shown as a row that opens it)
+struct Line {
+    const char* ref;
+};
+struct Category {
+    const char* id;
+    const char* label;   // (a text id: translated as the Insert menu's)
+    const Line* lines;
+    int count;
+};
+
+// (PCS_LINES and PCS_ID mark keys and ids, never drawn: scripts/menu_i18n.py leaves their literals out of the texts to translate)
+#define PCS_LINES(name, ...) inline constexpr Line name[] = {__VA_ARGS__}
+#define PCS_ID(id) id
+
+PCS_LINES(kDisplay, {"#resolution"}, {"ultrawide"}, {"output_res"}, {"@Custom output size"}, {"handheld_profile"},
+          {"#screen"}, {"fullscreen"}, {"fullscreen_monitor"}, {"vsync"}, {"upscaling"}, {"crt_filter"}, {"crt_lines"},
+          {"#hdr"}, {"hdr"}, {"hdr_paper_white"}, {"hdr_peak_brightness"}, {"hdr_highlights"}, {"hdr_highlight_start"},
+          {"hdr_sdr_gamma"}, {"hdr_exposure"}, {"hdr_contrast"}, {"hdr_shadows"}, {"hdr_saturation"},
+          {"hdr_highlight_saturation"});
+PCS_LINES(kGraphics, {"anti_aliasing"}, {"sharpness"}, {"anisotropic_filtering"}, {"#accessibility"}, {"colour_vision"});
+PCS_LINES(kPerformance, {"#framegen"}, {"frame_rate_cap"}, {"nvidia_reflex"}, {"amd_anti-lag_2"}, {"#gpu"}, {"gpu_device"},
+          {"low_end_mode"}, {"#pcs_fps"}, {"fps_counter"}, {"fps_counter_position"}, {"fps_counter_size"},
+          {">fps_details"});
+PCS_LINES(kAudio, {"volume"}, {"mute_in_background"}, {"output_device"});
+// (Controls: the buttons and keys first, then the controller's settings)
+PCS_LINES(kControls, {"controls_player"}, {"keyboard_player"}, {"player_controller"}, {"layout_preset"}, {"button_prompts"},
+          {"@bindings"}, {"controller_in_background"}, {"stick_dead_zone"}, {"vibration"}, {"rumble_strength"},
+          {"test_vibration"}, {"dualsense_hd_haptics"}, {"menu_shortcut"}, {"controller_menu_button"},
+          {"compact_menu_key"});
+PCS_LINES(kSystem, {"game_language"}, {"menu_language"}, {"menu_size"}, {"#pcs_online"},
+          {"wonder_online_enabled"}, {"wonder_online_name"}, {"wonder_online_direct"}, {"wonder_online_status"},
+          {"#pcs_nfc"}, {"nfc_tag"}, {"tap_tag"}, {"remove_tag"}, {"scan_tag"}, {"#pcs_session"}, {"restart"}, {"quit"});
+PCS_LINES(kCheats, {"yoshi_nabbit_damage"}, {"#yoshi_green"}, {"yoshi_green_on"}, {"yoshi_green_preset"}, {"yoshi_green_hex"},
+          {"yoshi_green_hue"}, {"yoshi_green_saturation"}, {"yoshi_green_brightness"}, {"yoshi_green_reset"},
+          {"#yoshi_red"}, {"yoshi_red_on"}, {"yoshi_red_preset"}, {"yoshi_red_hex"}, {"yoshi_red_hue"}, {"yoshi_red_saturation"},
+          {"yoshi_red_brightness"}, {"yoshi_red_reset"}, {"#yoshi_yellow"}, {"yoshi_yellow_on"}, {"yoshi_yellow_preset"}, {"yoshi_yellow_hex"},
+          {"yoshi_yellow_hue"}, {"yoshi_yellow_saturation"}, {"yoshi_yellow_brightness"}, {"yoshi_yellow_reset"},
+          {"#yoshi_blue"}, {"yoshi_blue_on"}, {"yoshi_blue_preset"}, {"yoshi_blue_hex"}, {"yoshi_blue_hue"}, {"yoshi_blue_saturation"},
+          {"yoshi_blue_brightness"}, {"yoshi_blue_reset"});
+#undef PCS_LINES
+
+/// Headings of PC Settings' own (the Insert menu has these rows on a tab of their own or under no heading): id, text id
+inline constexpr const char* kOwnHeadings[][2] = {
+    {PCS_ID("pcs_fps"), "FPS counter"}, {PCS_ID("pcs_online"), "Online multiplayer"}, {PCS_ID("pcs_nfc"), "NFC"}, {PCS_ID("pcs_session"), "Game"},
+};
+
+template <int N> constexpr int count_of(const Line (&)[N]) { return N; }
+/// The categories, in the order the category list shows them
+inline constexpr Category kCategories[] = {
+    {PCS_ID("display"), "Display", kDisplay, count_of(kDisplay)},
+    {PCS_ID("graphics"), "Graphics", kGraphics, count_of(kGraphics)},
+    {PCS_ID("performance"), "Performance", kPerformance, count_of(kPerformance)},
+    {PCS_ID("audio"), "Audio", kAudio, count_of(kAudio)},
+    {PCS_ID("controls"), "Controls", kControls, count_of(kControls)},
+    {PCS_ID("system"), "System", kSystem, count_of(kSystem)},
+    {PCS_ID("cheats"), "Cheats", kCheats, count_of(kCheats)},
+};
+inline constexpr int kCategoryCount = (int)(sizeof kCategories / sizeof kCategories[0]);
+
+} // namespace mkwvk::pc_settings

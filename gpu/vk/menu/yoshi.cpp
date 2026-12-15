@@ -11,6 +11,7 @@ constexpr int kYoshis = yoshi_colour::kVariants;
 const char* const kSaveKeys[kYoshis] = {"yoshi_colour_green", "yoshi_colour_red", "yoshi_colour_yellow", "yoshi_colour_blue"};
 const char* const kHeadings[kYoshis] = {"Green Yoshi colour", "Red Yoshi colour", "Yellow Yoshi colour",
                                         "Light blue Yoshi colour"};
+const char* const kOnIds[kYoshis] = {"yoshi_green_on", "yoshi_red_on", "yoshi_yellow_on", "yoshi_blue_on"};
 const char* const kIds[kYoshis][7] = {   // (the section, then its rows; the preset, shown first, last)
     {"yoshi_green", "yoshi_green_hex", "yoshi_green_hue", "yoshi_green_saturation", "yoshi_green_brightness", "yoshi_green_reset",
      "yoshi_green_preset"},
@@ -25,6 +26,8 @@ int sliders[kYoshis][3];   // hue 0..359, saturation and brightness 0..100
 constexpr uint32_t kPresets[] = {0xff78b4, 0x8a45c8, 0xf08018, 0x2848c8, 0x7c4620, 0x303038, 0xe4e4ec};
 constexpr int kCustom = (int)(sizeof kPresets / sizeof kPresets[0]) + 1;
 int preset[kYoshis];   // which of them the Yoshi's colour is: made from the colour, never saved
+int enabled[kYoshis];  // whether the Yoshi has a colour of the player's own (the On/Off row): made from the colour, never saved
+int kept[kYoshis] = {-1, -1, -1, -1};   // the colour turned off last, given back when it is turned on again
 
 /// The preset a Yoshi's colour is
 int named(int v) {
@@ -34,8 +37,8 @@ int named(int v) {
         if (kPresets[i] == (uint32_t)own) return i + 1;
     return kCustom;
 }
-/// Left and Right: round Default and the colours
-int next_preset(int p, int dir) { return p >= kCustom ? (dir > 0 ? 0 : kCustom - 1) : (p + dir + kCustom) % kCustom; }
+/// Left and Right: round the colours and Custom (Default is the On/Off row's Off)
+int next_preset(int p, int dir) { return p <= 0 ? (dir > 0 ? 1 : kCustom) : (p - 1 + dir + kCustom) % kCustom + 1; }
 
 /// The sliders as the colour shown: the player's, or the Yoshi's own
 void follow(int v) {
@@ -44,10 +47,26 @@ void follow(int v) {
     const yoshi_colour::Hsv c = yoshi_colour::to_hsv(rgb >> 16, rgb >> 8 & 255, rgb & 255);
     sliders[v][0] = (int)(c.h + 0.5f) % 360, sliders[v][1] = (int)(c.s * 100 + 0.5f), sliders[v][2] = (int)(c.v * 100 + 0.5f);
     preset[v] = named(v);
+    enabled[v] = own >= 0;
+}
+/// The On/Off row: on, the colour turned off last (or the first ready-made one); off, the game's colour
+template <int V> void switched(int on) {
+    if (on) {
+        yoshi_set(V, kept[V] >= 0 ? kept[V] : (int)kPresets[0]);
+    } else {
+        kept[V] = yoshi_colour::custom(V);
+        yoshi_set(V, -1);
+    }
+    menu_save_options();
 }
 template <int V> void picked(int p) {
-    if (p < kCustom) yoshi_set(V, p ? (int)kPresets[p - 1] : -1);
-    else follow(V);
+    if (p < kCustom) {
+        yoshi_set(V, p ? (int)kPresets[p - 1] : -1);
+    } else {   // (Custom: the colour as it is, now the player's own, its sliders shown)
+        const int own = yoshi_colour::custom(V);
+        yoshi_set(V, own >= 0 ? own : (int)yoshi_colour::kDefault[V]);
+        preset[V] = kCustom;
+    }
 }
 /// A slider moved: the colour from all three
 template <int V> void slid(int) {
@@ -63,30 +82,36 @@ std::string percent(int v) { return menu_text::percent(v); }
 
 template <int V> void rows(menu::PageBuilder& tab) {
     follow(V);
+    // (the colour's rows, its sliders too, only while it is on)
+    const auto on = [] { return enabled[V] != 0; };
     tab.heading(kIds[V][0], kHeadings[V])
+        .row({.key = kOnIds[V], .label = kHeadings[V], .help = "A body colour of your own for this Yoshi. Off: the game's colour.",
+              .kind = menu::Kind::Toggle, .value = &enabled[V], .choices = {"Off", "On"}, .preset_exempt = true,
+              .on_change = switched<V>})
         .row({.key = kIds[V][6], .label = "Colour preset", .help = "Ready-made body colours. Left and right to try them.",
               .kind = menu::Kind::Choice, .value = &preset[V],
               .choices = {"Default", "Pink", "Purple", "Orange", "Dark blue", "Brown", "Black", "White", "Custom"},
-              .preset_exempt = true, .step_fn = next_preset, .on_change = picked<V>})
+              .preset_exempt = true, .shown = on, .step_fn = next_preset, .on_change = picked<V>})
         .row({.key = kIds[V][1],
               .label = "Hex colour",
               .help = "The body colour as RRGGBB. Press confirm to type it; leave it empty for the game's own colour. Only the "
                       "colour changes, on this PC only.",
               .kind = menu::Kind::Action,
-              .preset_exempt = true})
+              .preset_exempt = true, .shown = on})
         .row({.key = kIds[V][2], .label = "Hue", .help = "The shade of the body colour.", .kind = menu::Kind::Slider,
-              .value = &sliders[V][0], .lo = 0, .hi = 359, .preset_exempt = true, .text = degrees, .on_change = slid<V>})
+              .value = &sliders[V][0], .lo = 0, .hi = 359, .preset_exempt = true, .shown = on, .text = degrees, .on_change = slid<V>})
         .row({.key = kIds[V][3], .label = "Saturation", .help = "How strong the colour is. 0 is grey.", .kind = menu::Kind::Slider,
-              .value = &sliders[V][1], .lo = 0, .hi = 100, .preset_exempt = true, .text = percent, .on_change = slid<V>})
+              .value = &sliders[V][1], .lo = 0, .hi = 100, .preset_exempt = true, .shown = on, .text = percent, .on_change = slid<V>})
         .row({.key = kIds[V][4], .label = "Brightness", .help = "How light the colour is.", .kind = menu::Kind::Slider,
-              .value = &sliders[V][2], .lo = 0, .hi = 100, .preset_exempt = true, .text = percent, .on_change = slid<V>})
+              .value = &sliders[V][2], .lo = 0, .hi = 100, .preset_exempt = true, .shown = on, .text = percent, .on_change = slid<V>})
         .row({.key = kIds[V][5], .label = "Reset to default", .help = "This Yoshi gets the game's own colour back.",
-              .kind = menu::Kind::Action, .preset_exempt = true, .on_activate = reset<V>});
+              .kind = menu::Kind::Action, .preset_exempt = true, .shown = on, .on_activate = reset<V>});
 }
 } // namespace
 
 bool yoshi_transient(const int* value) {
-    return (value >= &sliders[0][0] && value <= &sliders[kYoshis - 1][2]) || (value >= preset && value < preset + kYoshis);
+    return (value >= &sliders[0][0] && value <= &sliders[kYoshis - 1][2]) || (value >= preset && value < preset + kYoshis) ||
+           (value >= enabled && value < enabled + kYoshis);
 }
 int yoshi_hex_row(const char* key) {
     for (int v = 0; key && v < kYoshis; v++)

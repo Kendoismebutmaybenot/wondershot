@@ -22,7 +22,8 @@ CATALOG = ROOT / "gpu" / "vk" / "menu_i18n.h"
 
 def overlay_files(root=ROOT):
     vk = root / "gpu" / "vk"
-    out = [vk / n for n in ("vk_menu.cpp", "vk_ui.h", "menu_module.h", "fps_stats.h", "upscaler_rows.h", "upscale_route.h")]
+    out = [vk / n for n in ("vk_menu.cpp", "vk_ui.h", "menu_module.h", "fps_stats.h", "upscaler_rows.h", "upscale_route.h",
+                         "pc_settings_layout.h")]
     out += sorted((vk / "menu").glob("*.cpp"))
     out += [root / "host" / "wonder_online" / "menu.inc"]
     return out
@@ -39,7 +40,7 @@ HOST_PARTS = {
 NOT_SHOWN_CALLS = {
     "logf", "hos_log", "logOnline", "printf", "fprintf", "getenv", "env_on", "env_int", "strcmp", "strncmp", "strstr",
     "_stricmp", "fopen", "diag", "static_assert", "assert", "GetProcAddress", "GetModuleHandleW", "GetModuleHandleA",
-    "LoadLibraryA", "sscanf", "before", "after", "find", "menu_on_tab", "place",
+    "LoadLibraryA", "sscanf", "before", "after", "find", "menu_on_tab", "place", "PCS_LINES", "PCS_ID", "pcs_row",
 }
 TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[A-Za-z_]\w*|\s+|.""", re.S)
 

@@ -12,8 +12,9 @@
 - **Local multiplayer** for up to four players.
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
 - **[NVIDIA DLSS Super Resolution and DLAA](#optional-nvidia-dlss)** on supported GeForce RTX GPUs. Upscale from a lower resolution or use DLAA at native resolution. Requires the optional NVIDIA SDK at build time.
+- **PC Settings in the game's own Options menu**: display, graphics, performance, audio, controls, system and cheats, drawn in Wonder's style, from the world map's menu or the pause menu. Changes apply and save at once, and settings that need a restart ask for one when you leave.
 - **F1 / Insert or start and select** opens recomp settings in game.
-- **You can give each Yoshi a unique colour**, under Cheats in the Insert / F1 menu.
+- **You can give each Yoshi a unique colour**, under Cheats in PC Settings or the Insert / F1 menu.
 - **Yoshi & Nabbit damage**, also available under cheats.
 
 ## Setup

@@ -128,7 +128,6 @@
 "Enable Debug Tools"
 "Quality"
 "Balanced"
-"Performance"
 "Ultra Performance"
 "Ultra Quality Plus"
 "Ultra Quality"
@@ -354,6 +353,7 @@
 
 [same de]
 "Orange"
+"System"
 # words and button names this language writes as English does (read one by one)
 "Cheats"
 "Audio"
@@ -460,6 +460,7 @@
 "Write-backs / frame"
 
 [same pl]
+"System"
 # words and button names this language writes as English does (read one by one)
 "1%% low %.0f ms"
 "1%% low %.1f ms"

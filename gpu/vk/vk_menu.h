@@ -200,6 +200,14 @@ int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolut
 void menu_option_set(int id, int value);   // (from the game's side: 7 the mouse's sensitivity, the - and = keys)
 int menu_setting(int index, MkwVkSetting* out);   // (the control bridge, host/control.c: the rows with a value)
 int menu_setting_set(const char* key, int value, MkwVkSetting* out);
+// (Wondershot) PC Settings, the game's own Options menu's page of these settings (vk_api.h MkwVkRenderer pc_menu_*)
+int pc_menu_item(int page, int index, MkwVkPcItem* out);
+int pc_menu_input(int page, int index, int input, int* open);
+const char* pc_menu_title(int page);
+int pc_menu_text(int page, int index, const char* text);
+int pc_menu_listen();
+int pc_menu_ask_restart();
+void pc_menu_save();
 int menu_heart_protection();
 int menu_player_flight();
 int menu_free_camera();

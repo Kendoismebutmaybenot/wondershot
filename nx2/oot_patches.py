@@ -1048,6 +1048,185 @@ WONDER_FLOAT_HEAD = "void f_815b7330(Ctx *__restrict A64_NOESC c) {\n"
 WONDER_FLOAT_DECL = "extern void hos_wonder_float_gravity(Ctx *, uint64_t, int);\n"
 
 
+# (Wondershot) PC Settings in the game's own Options screen (host/wonder_pc_menu.c). UIOptionScreen (vtable 0x837b4f40) is
+# shared by the world map's main menu and a course's pause menu. f_8144f830 its initialization (x0 the screen), f_809a76c0
+# its destructor, f_808683d0 the screens' key dispatcher (x0 the screen, w1 the logical key: called before the screen's own
+# key callback and its result), f_814500e0 its focus change, f_81450b40 its interactive state, f_8144fed0 its update each
+# frame. The host code reads the screen and returns at once for any other screen.
+WONDER_PCM_SITES = (
+    (0x8144f830, "hos_pcm_open(c, c->x[0]);"),
+    (0x809a76c0, "hos_pcm_destroy(c, c->x[0]);"),
+    (0x808683d0, "if (hos_pcm_key(c, c->x[0], (uint32_t)c->x[1])) return;"),
+    (0x814500e0, "hos_pcm_focus(c, c->x[0], c->x[1]);"),
+    (0x81450b40, "hos_pcm_state(c, c->x[0]);"),
+    (0x8144fed0, "hos_pcm_frame(c, c->x[0]);"),
+    # (the font frame, x0 its object: the glyphs of the texts set by the host registered, as of the boxes it queues itself)
+    (0x80089560, "hos_pcm_font_frame(c, c->x[0]);"),
+)
+WONDER_PCM_DECL = ("extern void hos_pcm_open(Ctx *, uint64_t);\n"
+                   "extern void hos_pcm_destroy(Ctx *, uint64_t);\n"
+                   "extern int hos_pcm_key(Ctx *, uint64_t, uint32_t);\n"
+                   "extern void hos_pcm_focus(Ctx *, uint64_t, uint64_t);\n"
+                   "extern void hos_pcm_state(Ctx *, uint64_t);\n"
+                   "extern void hos_pcm_frame(Ctx *, uint64_t);\n"
+                   "extern void hos_pcm_font_frame(Ctx *, uint64_t);\n")
+
+
+def patch_wonder_pc_menu(s):
+    """Each WONDER_PCM_SITES function starts with its call to the host, once"""
+    patched = False
+    for addr, call in WONDER_PCM_SITES:
+        head = "void f_%x(Ctx *__restrict A64_NOESC c) {\n" % addr
+        at = s.find(head)
+        if at < 0:
+            continue
+        line = "    " + call + "   /* (nx2/oot_patches.py: PC Settings) */\n"
+        at += len(head)
+        if s.startswith(line, at):
+            continue
+        s = s[:at] + line + s[at:]
+        patched = True
+    if patched and WONDER_PCM_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_PCM_DECL, 1)
+    return s
+
+
+# (Wondershot) The PC Settings row at the top of the Options list. The list's entries are made in f_8144fb20: fourteen, the
+# option at position p being option p. A fifteenth entry (option 14, the host's) goes at position 0 and options 0..13 move to
+# positions 1..14:
+# - f_8056df80 (the list's allocation, from f_8056e370 with x19 the screen) gives the Options screen's list room for 64 (the
+#   rows of PC Settings' pages are shown in the same list);
+# - f_8144fb20 asks for hos_pcm_rows (15 when that room is there, a page's rows, else the 14 it asked for) and hos_pcm_shift
+#   moves the entries (or writes a page's);
+# - the places that name a position name the host's: the last one (13) hos_pcm_last, Talking Flower Dialogue's language row (7)
+#   hos_pcm_flower (none on a page of PC Settings).
+# hos_pcm_top is 1 only while the list has the row, hos_pcm_custom while it shows a page of PC Settings: without either each
+# place keeps the game's own value.
+WONDER_PCR_EDITS = (
+    # (function, the text, its replacement, times found in the function)
+    (0x8056df80, "    recomp_store32_sp(c,c->x[31] + 8,c->x[8]);\n",
+     "    recomp_store32_sp(c,c->x[31] + 8,pcr_options && c->x[8] == 14 ? 64 : c->x[8]);   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+    (0x8144fb20, "    c->x[1] = 0xeULL;\n",
+     "    c->x[1] = hos_pcm_rows(c, c->x[19]);   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+    (0x8144fb20, "L_8144fd58:;\n",
+     "L_8144fd58:;\n    hos_pcm_shift(c, c->x[19]);   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+    (0x8144e8d0, "    c->x[11] = 0xdULL;\n",
+     "    c->x[11] = hos_pcm_last;   /* (nx2/oot_patches.py: PC Settings row) */\n", 2),
+    (0x8144e8d0, "    { uint64_t _a=c->x[8], _b=13ULL;", "    { uint64_t _a=c->x[8], _b=hos_pcm_last;", 1),
+    (0x8144e8d0, "    { uint64_t _a=c->x[9], _b=13ULL;", "    { uint64_t _a=c->x[9], _b=hos_pcm_last;", 1),
+    # (the focus callback's select animation, the yellow highlight (x0 the newly focused part, x19 the screen): none on a
+    # heading of a PC Settings page, which the cursor only passes over)
+    (0x814500e0, "c->x[30] = 0x8145019cULL; f_813a68e0(c);\n",
+     "if (!hos_pcm_heading_part(c, c->x[19], c->x[0])) { c->x[30] = 0x8145019cULL; f_813a68e0(c); }   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+    (0x81450b40, "    c->x[1] = 0xdULL;\n",
+     "    c->x[1] = hos_pcm_last;   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+    (0x8144f100, "    { uint64_t _a=c->x[8], _b=7ULL;", "    { uint64_t _a=c->x[8], _b=hos_pcm_flower;", 1),
+    # (the row bound: x20 its part, x19 the screen; before f_8144f670. The host writes the PC Settings row's own text)
+    (0x8144f100, "L_8144f2c0:;\n", "L_8144f2c0:;\n    hos_pcm_bound(c, c->x[19], c->x[20]);   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+    (0x8144fde0, "    { uint64_t _a=c->x[11], _b=7ULL;", "    { uint64_t _a=c->x[11], _b=hos_pcm_flower;", 1),
+    # (a picture's first texture bound, f_800cbb90: x21 the material, x3 its texture slot, whose first word is the texture
+    # id. The PC Settings row's icon pictures are given the renderer's own icon, MKWVK_PCM_ICON_TEXTURE)
+    (0x821fc110, "c->x[30] = 0x821fc1bcULL; f_800cbb90(c);\n",
+     "    c->x[3] = hos_pcm_icon_slot(c, c->x[21], c->x[3]);   /* (nx2/oot_patches.py: PC Settings row) */\n"
+     "c->x[30] = 0x821fc1bcULL; f_800cbb90(c);\n", 1),
+    # (Left and Right: x0 the screen. The PC Settings row has no value: the game's would take option 14's)
+    (0x814510e0, "void f_814510e0(Ctx *__restrict A64_NOESC c) {\n", "void f_814510e0(Ctx *__restrict A64_NOESC c) {\n"
+     "    if (hos_pcm_no_value(c, c->x[0])) return;   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+    (0x81451300, "void f_81451300(Ctx *__restrict A64_NOESC c) {\n", "void f_81451300(Ctx *__restrict A64_NOESC c) {\n"
+     "    if (hos_pcm_no_value(c, c->x[0])) return;   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+    # (the stock options' values shown again when the controllers change: none on a page of PC Settings)
+    (0x81451860, "void f_81451860(Ctx *__restrict A64_NOESC c) {\n", "void f_81451860(Ctx *__restrict A64_NOESC c) {\n"
+     "    if (hos_pcm_custom) return;   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+    (0x81451860, "    c->x[1]=recomp_load32(c,c->x[1] + 0);\n",
+     "    c->x[1]=(uint32_t)recomp_load32(c,c->x[1] + 0) + (hos_pcm_top ? 1u : 0u);   /* (nx2/oot_patches.py: PC Settings row) */\n", 1),
+)
+# f_814510e0 and f_81451300 (Left and Right) find Talking Flower Dialogue's language row as the list's eighth part: with the
+# row, the part showing position 8 (f_81361830), or none
+WONDER_PCR_SLOT_FIRST = "    c->x[8]=recomp_load64(c,c->x[19] + 1680);\n"
+WONDER_PCR_SLOT_LAST = "    c->x[20]=recomp_load64(c,c->x[8] + 0);\n"
+WONDER_PCR_SLOT_FUNCS = (0x814510e0, 0x81451300)
+WONDER_PCR_SLOT_NEW = ("    if (hos_pcm_top) {   /* (nx2/oot_patches.py: PC Settings row) */\n"
+                       "        c->x[0]=recomp_load64(c,c->x[19] + 1680);\n"
+                       "        c->x[1]=8;\n"
+                       "        f_81361830(c);\n"
+                       "        c->x[20]=0;\n"
+                       "        if (c->x[0]) {\n"
+                       "            c->x[8]=recomp_load64(c,c->x[0] + 40);\n"
+                       "            if (c->x[8])\n"
+                       "                c->x[20]=recomp_load64(c,c->x[8] + 0);\n"
+                       "        }\n"
+                       "    } else {\n%s    }\n")
+WONDER_PCR_HEAD_8056DF80 = ("    const int pcr_options = c->x[30] == 0x8056e39cULL && c->x[19] && "
+                            "recomp_load64(c,c->x[19]) == 0x837b4f40ULL;   /* (nx2/oot_patches.py: PC Settings row) */\n")
+WONDER_PCR_DECL = ("extern int hos_pcm_top;\n"
+                   "extern int hos_pcm_custom;\n"
+                   "extern uint32_t hos_pcm_last, hos_pcm_flower;\n"
+                   "extern uint64_t hos_pcm_rows(Ctx *, uint64_t);\n"
+                   "extern void hos_pcm_shift(Ctx *, uint64_t);\n"
+                   "extern void hos_pcm_bound(Ctx *, uint64_t, uint64_t);\n"
+                   "extern int hos_pcm_no_value(Ctx *, uint64_t);\n"
+                   "extern int hos_pcm_heading_part(Ctx *, uint64_t, uint64_t);\n"
+                   "extern uint64_t hos_pcm_icon_slot(Ctx *, uint64_t, uint64_t);\n"
+                   "void f_81361830(Ctx *A64_NOESC);\n")
+WONDER_PCR_MARK = "/* (nx2/oot_patches.py: PC Settings row) */"
+
+
+def _function_span(s, addr):
+    head = "void f_%x(Ctx *__restrict A64_NOESC c) {\n" % addr
+    at = s.find(head)
+    if at < 0:
+        return None
+    end = s.find("\nvoid f_", at + len(head))
+    return at, len(head), (end if end >= 0 else len(s))
+
+
+def patch_wonder_pc_row(s):
+    """(s, the functions with the edits, the functions found whose text differs): the edits of WONDER_PCR_EDITS and the two
+    eighth-part lookups, each function all or nothing. A function already edited is left as it is (and counted)"""
+    edited, differ = [], []
+    addrs = sorted({e[0] for e in WONDER_PCR_EDITS} | set(WONDER_PCR_SLOT_FUNCS))
+    for addr in addrs:
+        span = _function_span(s, addr)
+        if span is None:
+            continue
+        at, head_len, end = span
+        body = s[at:end]
+        mine = [rep for a, _, rep, _ in WONDER_PCR_EDITS if a == addr]
+        if (WONDER_PCR_MARK in body or (mine and all(rep in body for rep in mine))) and \
+                (addr not in WONDER_PCR_SLOT_FUNCS or WONDER_PCR_MARK in body):   # (edited by an earlier run over this file)
+            (edited if all(rep in body for rep in mine) else differ).append(addr)
+            continue
+        new = body
+        ok = True
+        for a, old, rep, times in WONDER_PCR_EDITS:
+            if a != addr:
+                continue
+            if new.count(old) != times:
+                ok = False
+                break
+            new = new.replace(old, rep)
+        if ok and addr in WONDER_PCR_SLOT_FUNCS:
+            i = new.find(WONDER_PCR_SLOT_FIRST)
+            j = new.find(WONDER_PCR_SLOT_LAST, i + 1) if i >= 0 else -1
+            if i < 0 or j < 0 or new.count(WONDER_PCR_SLOT_FIRST) != 1 or new.count(WONDER_PCR_SLOT_LAST) != 1 \
+                    or "\nL_" in new[i:j]:
+                ok = False
+            else:
+                j += len(WONDER_PCR_SLOT_LAST)
+                old_span = "".join("    " + line + "\n" for line in new[i:j].splitlines())
+                new = new[:i] + WONDER_PCR_SLOT_NEW % old_span + new[j:]
+        if ok and addr == 0x8056df80:
+            new = new[:head_len] + WONDER_PCR_HEAD_8056DF80 + new[head_len:]
+        if not ok:
+            differ.append(addr)
+            continue
+        s = s[:at] + new + s[end:]
+        edited.append(addr)
+    if edited and WONDER_PCR_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_PCR_DECL, 1)
+    return s, edited, differ
+
+
 def patch_wonder_float(s):
     include = '#include "a64.h"\n'
     start = s.find(WONDER_FLOAT_HEAD)
@@ -2316,6 +2495,20 @@ def patch_file(s, name, protect_hearts=False):
     if wonder_float != out:
         lines.append("oot_patches: Wonder high-FPS float in " + name)
         out = wonder_float
+    pc_menu = patch_wonder_pc_menu(out)
+    if pc_menu != out:
+        lines.append("oot_patches: Wonder PC Settings in the Options screen in " + name)
+        out = pc_menu
+    before_row = out
+    out, row_done, row_differ = patch_wonder_pc_row(out)
+    counts["pc row functions"] += len(row_done)
+    counts["pc row differ"] += len(row_differ)
+    if row_done and out != before_row:
+        lines.append("oot_patches: Wonder PC Settings row at the top of the Options list (%s) in %s"
+                     % (" ".join("f_%x" % a for a in row_done), name))
+    if row_differ:
+        lines.append("oot_patches: WARNING: the PC Settings row's places differ in %s (%s)"
+                     % (name, " ".join("f_%x" % a for a in row_differ)))
     out, loops = patch_loop_steps(out)
     if loops:
         lines.append("oot_patches: %d animation clock(s) with whole frames for a loop of one frame in %s" % (loops, name))
@@ -2525,6 +2718,11 @@ def report(paths, counts, protect_hearts=False):
         total.update(c)
     for what in done:
         done[what] = total[what]
+    pc_row = total["pc row functions"]   # (patch_wonder_pc_row: all of its functions, or the row is never added)
+    pc_row_all = len({e[0] for e in WONDER_PCR_EDITS} | set(WONDER_PCR_SLOT_FUNCS))
+    if (pc_row or total["pc row differ"]) and pc_row != pc_row_all:
+        print("oot_patches: WARNING: the PC Settings row's functions were edited %d times of %d: the Options list may "
+              "show it wrongly" % (pc_row, pc_row_all))
     speed_hooks = total["speed hooks"]   # (SPEED_PLACES', in one file or several)
     camera_speed = total["camera speed"]   # (the turn-speed functions that scale by hos_camera_scale: patch_camera_speed)
     heap_sites = [total["heap GPU sites"], total["heap CPU sites"]]   # (patch_heap_retry, the supported build only)

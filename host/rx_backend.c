@@ -919,6 +919,27 @@ int rx_control_setting_set(const char *key, int value, HosControlSetting *out) {
     if (r) control_setting_copy(out, &s);
     return r;
 }
+/* (Wondershot) PC Settings, drawn by the game's own Options menu (host/wonder_pc_menu.c): the Insert menu's settings, through
+   the Vulkan back end (vk_api.h MkwVkRenderer pc_menu_*). None without a back end that has them: the page shows nothing */
+int rx_pc_menu_item(int page, int index, MkwVkPcItem *out) {
+    return vk && vk->pc_menu_item ? vk->pc_menu_item(page, index, out) : 0;
+}
+int rx_pc_menu_input(int page, int index, int input, int *open) {
+    return vk && vk->pc_menu_input ? vk->pc_menu_input(page, index, input, open) : 0;
+}
+const char *rx_pc_menu_title(int page) { return vk && vk->pc_menu_title ? vk->pc_menu_title(page) : ""; }
+int rx_pc_menu_text(int page, int index, const char *text) {
+    return vk && vk->pc_menu_text ? vk->pc_menu_text(page, index, text) : 0;
+}
+int rx_pc_menu_listen(void) {
+    return vk && vk->pc_menu_listen ? vk->pc_menu_listen() : 0;
+}
+int rx_pc_menu_ask_restart(void) {
+    return vk && vk->pc_menu_ask_restart ? vk->pc_menu_ask_restart() : 0;
+}
+void rx_pc_menu_save(void) {
+    if (vk && vk->pc_menu_save) vk->pc_menu_save();
+}
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
     if (vk && vk->nvn_event_signal) vk->nvn_event_signal(gpu, value);
 }

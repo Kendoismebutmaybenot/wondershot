@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 48
+#define MKWVK_API_VERSION 49
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -196,6 +196,35 @@ typedef struct MkwVkSetting {
    asked (the clipboard's first line comes as typed) */
 enum { HOS_TEXT_KEY = 0x40000000 };
 enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
+
+/* (Wondershot, version 49) one line of a PC Settings page (MkwVkRenderer pc_menu_item): its kind, its texts in the menu's
+   language as UTF-8 (label; value, the value's text; note, why it is greyed, that it waits for a restart, or its help) and
+   what the game's page shows of it (flags) */
+enum { MKWVK_PCM_LIST = -1, MKWVK_PCM_SUBPAGE = 100 };
+/* (Wondershot) The texture ids the PC Settings row's icon picture (and, blank, the icon pictures of the rows of PC Settings'
+   own pages; MKWVK_PCM_CATEGORY_TEXTURE + n, the n-th category's row's on the category list; MKWVK_PCM_SWATCH_TEXTURE + v,
+   the v-th Yoshi's colour row's, a square of its colour as it is now) are drawn with
+   (host/wonder_pc_menu.c): the renderer's own images, never textures of the game's pool (its ids are far below) */
+enum { MKWVK_PCM_ICON_TEXTURE = 0xFFFF0, MKWVK_PCM_BLANK_TEXTURE = 0xFFFF1, MKWVK_PCM_CATEGORY_TEXTURE = 0xFFFF2,
+       MKWVK_PCM_CATEGORY_TEXTURES = 7, MKWVK_PCM_SWATCH_TEXTURE = 0xFFFF9 /* + a Yoshi (0..3): its colour now */ };
+enum { MKWVK_PCM_HEADING, MKWVK_PCM_CHOICE, MKWVK_PCM_TOGGLE, MKWVK_PCM_SLIDER, MKWVK_PCM_ACTION, MKWVK_PCM_PAGE,
+       MKWVK_PCM_LINE, MKWVK_PCM_TEXT, MKWVK_PCM_BINDINGS,
+       MKWVK_PCM_BIND   /* a control of the Buttons and Keys page: Left and Right its column, confirm waits for its new input */ };
+enum {
+    MKWVK_PCM_GREY = 1,          /* nothing to choose now (locked, or one choice on this PC): shown greyed, Left/Right refused */
+    MKWVK_PCM_RESTART = 2,       /* a change applies at the next start */
+    MKWVK_PCM_PENDING = 4,       /* ... and its value is not the one the game started with: "After restart" */
+    MKWVK_PCM_CONFIRM = 8,       /* an action waiting for its second press (Restart, Quit) */
+    MKWVK_PCM_RESETTABLE = 16,   /* Reset (the menu's reset button) gives it its default */
+    MKWVK_PCM_DEFAULT = 32       /* its value is its default */
+};
+enum { MKWVK_PCM_LEFT, MKWVK_PCM_RIGHT, MKWVK_PCM_ACTIVATE, MKWVK_PCM_RESET };
+enum { MKWVK_PCM_DID_CHANGE = 1, MKWVK_PCM_DID_OPEN = 2, MKWVK_PCM_DID_ASK = 4, MKWVK_PCM_DID_REFUSE = 8, MKWVK_PCM_DID_ACT = 16,
+       MKWVK_PCM_DID_LISTEN = 32   /* waiting for a control's new input: pc_menu_listen each frame until it gives 0 */ };
+typedef struct MkwVkPcItem {
+    char key[48], label[160], value[160], note[384];
+    int kind, flags, raw, lo, hi;
+} MkwVkPcItem;
 
 /* what the executable gives the back end */
 typedef struct MkwVkHost {
@@ -496,6 +525,25 @@ typedef struct MkwVkRenderer {
     int (*output_trial_phase)(uint64_t serial, int cancel);
     int (*output_trial_publish)(uint64_t serial, void (*apply)(void *state, uint64_t generation), void *state);
     void (*nvn_present_trial)(const nvn_tex *t, const int crop[4], uint64_t generation);
+    /* Version 49 (Wondershot): PC Settings, the game's own Options menu's page of the Insert menu's settings
+       (host/wonder_pc_menu.c draws it with the game's layouts; gpu/vk/pc_settings_layout.h says what is on it). Both menus
+       share every rule: the values, steps, locks, restarts and translations are the Insert menu's, and a change is applied
+       and saved as the Insert menu's own (vk_menu.cpp set_row). Any thread (the Insert menu's lock). page: MKWVK_PCM_LIST
+       the categories, 0 and up a category, MKWVK_PCM_SUBPAGE + n a page a category's row opens. pc_menu_item: the index-th
+       line of the page as shown now (1; 0 past the last); pc_menu_input: an input on the index-th line, MKWVK_PCM_DID_*
+       bits, *open the page to open with DID_OPEN; pc_menu_title: the page's title, translated; pc_menu_save: the options
+       file written again (after the host changed a binding); pc_menu_text: a text row's new text (UTF-8, as typed in the
+       host's text window), MKWVK_PCM_DID_CHANGE or DID_REFUSE; pc_menu_listen: once a frame after DID_LISTEN, 1 while it
+       still waits for the control's new input (every input meanwhile is its own, none the game's), 0 when it was set or
+       cancelled (Esc, or six seconds); pc_menu_ask_restart: as the player leaves PC Settings, the Insert menu's restart
+       question (Later, Restart now) opened when a setting that takes a restart was changed and not declined; 1 when shown */
+    int (*pc_menu_item)(int page, int index, struct MkwVkPcItem *out);
+    int (*pc_menu_input)(int page, int index, int input, int *open);
+    const char *(*pc_menu_title)(int page);
+    void (*pc_menu_save)(void);
+    int (*pc_menu_text)(int page, int index, const char *text);
+    int (*pc_menu_listen)(void);
+    int (*pc_menu_ask_restart)(void);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

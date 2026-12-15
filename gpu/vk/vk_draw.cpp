@@ -7,6 +7,7 @@
 //
 // Pipelines persist in a VkPipelineCache in the game folder's cache/ (wondershot_vk_pipelines.bin).
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <iterator>
 #include <tuple>
@@ -40,6 +41,8 @@
 #include "vk_paths.h"
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
+#include "pc_settings_icon.h"   // (Wondershot: the PC Settings row's icon)
+#include "yoshi_colour.h"       // (Wondershot: the PC Settings Yoshi colour rows' swatches)
 #include "vk_draw.h"
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
@@ -3874,8 +3877,110 @@ bool log_img_wanted(uint64_t key) {   // (longshot) RX_VK_LOG_IMG=<key prefix,..
     return false;
 }
 
+// (Wondershot) The PC Settings row's icon (host/wonder_pc_menu.c, hos_pcm_icon_slot gives its picture the texture id
+// MKWVK_PCM_ICON_TEXTURE): an original drawing (scripts/pc_settings_icon.py), its coverage in all four channels, so a shader
+// that reads the alpha and one that reads the red channel both see the shape. Made in the recording that first draws it; its
+// upload buffer is kept with it. which: 0 that icon, 1 MKWVK_PCM_BLANK_TEXTURE's, the same size with nothing drawn (the rows
+// of PC Settings' own pages, which have no icon), then the categories' (MKWVK_PCM_CATEGORY_TEXTURE + n), then the Yoshi
+// colour rows' swatches (MKWVK_PCM_SWATCH_TEXTURE + v: a rounded square of that Yoshi's colour now, uploaded again in the
+// recording that first draws it after the colour changes)
+constexpr int kPcSwatch = 2 + pcs_icon::kCategoryCount;
+constexpr int kPcIcons = kPcSwatch + yoshi_colour::kVariants;
+static_assert(pcs_icon::kCategoryCount == MKWVK_PCM_CATEGORY_TEXTURES, "a category icon for each category texture id");
+static_assert(MKWVK_PCM_ICON_TEXTURE + kPcSwatch == MKWVK_PCM_SWATCH_TEXTURE, "the swatches' ids follow the categories'");
+VkImageView pc_icon_view(int which) {
+    static VkImage imgs[kPcIcons] = {};
+    static VmaAllocation mems[kPcIcons] = {};
+    static VkImageView views[kPcIcons] = {};
+    static VkBuffer bufs[kPcIcons] = {};
+    static VmaAllocation buf_mems[kPcIcons] = {};
+    static void* maps[kPcIcons] = {};
+    static bool tried_[kPcIcons] = {};
+    static uint32_t made_rgb[kPcIcons] = {};
+    if (which < 0 || which >= kPcIcons || !rec_cmd) return which >= 0 && which < kPcIcons ? views[which] : VK_NULL_HANDLE;
+    const uint32_t n = pcs_icon::kSize;
+    const int yoshi = which >= kPcSwatch ? which - kPcSwatch : -1;
+    uint32_t rgb = 0;
+    if (yoshi >= 0) {
+        const int own = yoshi_colour::custom(yoshi);
+        rgb = own >= 0 ? (uint32_t)own : yoshi_colour::kDefault[yoshi];
+    }
+    VkImageView& view = views[which];
+    if (view && (yoshi < 0 || rgb == made_rgb[which])) return view;
+    if (!view && tried_[which]) return view;
+    tried_[which] = true;
+    VkImage& img = imgs[which];
+    VkBuffer& buf = bufs[which];
+    if (!buf && (!create_buffer((uint64_t)n * n * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, buf, buf_mems[which], &maps[which]) ||
+                 !maps[which]))
+        return view;
+    uint8_t* px = (uint8_t*)maps[which];
+    if (yoshi >= 0) {   // (a rounded square, 60 of the picture's 80, edges smoothed)
+        const float half = 30.0f, rad = 10.0f, mid = n / 2.0f;
+        for (uint32_t y = 0; y < n; y++)
+            for (uint32_t x = 0; x < n; x++) {
+                const float dx = std::max(std::fabs(x + 0.5f - mid) - (half - rad), 0.0f);
+                const float dy = std::max(std::fabs(y + 0.5f - mid) - (half - rad), 0.0f);
+                const float a = std::clamp(rad + 0.5f - std::sqrt(dx * dx + dy * dy), 0.0f, 1.0f);
+                uint8_t* q = px + 4 * (y * n + x);
+                q[0] = (uint8_t)(rgb >> 16), q[1] = (uint8_t)(rgb >> 8), q[2] = (uint8_t)rgb, q[3] = (uint8_t)(a * 255.0f + 0.5f);
+            }
+    } else {
+        const uint8_t* cov = which == 0 ? pcs_icon::kCoverage : which >= 2 ? pcs_icon::kCategoryCoverage[which - 2] : nullptr;
+        for (uint32_t i = 0; i < n * n; i++) px[4 * i] = px[4 * i + 1] = px[4 * i + 2] = px[4 * i + 3] = cov ? cov[i] : 0;
+    }
+    made_rgb[which] = rgb;
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ci.extent = {n, n, 1};
+    ci.mipLevels = ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    const bool again = img != VK_NULL_HANDLE;   // (a swatch whose colour changed: its image written over)
+    if (!again && !create_image(ci, img, mems[which])) return view;
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = again ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_NONE;
+    b.srcAccessMask = again ? VK_ACCESS_2_SHADER_READ_BIT : 0;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.oldLayout = again ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED, b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(rec_cmd, &d);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {n, n, 1};
+    vkCmdCopyBufferToImage(rec_cmd, buf, img, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, b.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+    b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdPipelineBarrier2(rec_cmd, &d);
+    if (again) return view;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = img;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = ci.format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(dev.device, &vi, nullptr, &view) != VK_SUCCESS) view = VK_NULL_HANDLE;
+    return view;
+}
+
 VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, VkFormat storage_as = VK_FORMAT_UNDEFINED,
                             Texture** tex_out = nullptr, uint32_t* level_out = nullptr) {
+    if ((handle & 0xFFFFF) >= MKWVK_PCM_ICON_TEXTURE && (handle & 0xFFFFF) < MKWVK_PCM_ICON_TEXTURE + (uint32_t)kPcIcons) {
+        if (want == VK_IMAGE_VIEW_TYPE_2D && use == ViewUse::Sample) {
+            if (tex_out) *tex_out = nullptr;
+            if (level_out) *level_out = 0;
+            return pc_icon_view((int)((handle & 0xFFFFF) - MKWVK_PCM_ICON_TEXTURE));
+        }
+        return VK_NULL_HANDLE;   // (another view of it: not drawn)
+    }
     const uint32_t version = texture_slot_version((int)(handle & 0xFFFFF));
     const uint64_t dgen = texture_destroy_generation();
     const uint64_t key = (uint64_t)(handle & 0xFFFFF) | (uint64_t)want << 20 | (uint64_t)use << 28 | (uint64_t)storage_as << 32;

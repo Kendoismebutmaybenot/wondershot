@@ -8248,6 +8248,9 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_register_texture = register_texture_queued;
     t.nvn_event_signal = event_signal_queued;
     t.option = [](int id) -> int {   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
+        /* (Wondershot) Game speed always Real time: its row is left out (menu_model.cpp), a Per frame saved before included;
+           HOS_REALTIME_STEP still sets it for a test */
+        static const bool realtime_env = getenv("HOS_REALTIME_STEP") != nullptr;
         if (id == 11) return opts.stick_dead_zone;
         if (id == 952) { wonder_camera_cut(); return 0; }
         if (id == 951) return wonder_render_size();
@@ -8292,7 +8295,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_VIBRATION) return opts.vibration;
         if (id == HOS_OPT_DS_HD_HAPTICS) return opts.ds_hd_haptics;
         if (id == HOS_OPT_VIBRATION_STATUS) return menu_vibration_status_option();
-        return id == 0 ? opts.realtime : id == 1 ? menu_is_open() : id == 2 ? resolution_auto() && !temporal_full_scale() : id == 3 ? (temporal_full_scale() ? 10000 : resolution_scale()) : id == 4 ? opts.pad_background : id == 5 ? opts.text_speed : id == 6 ? opts.mouse_native :
+        return id == 0 ? (realtime_env ? opts.realtime : 1) : id == 1 ? menu_is_open() : id == 2 ? resolution_auto() && !temporal_full_scale() : id == 3 ? (temporal_full_scale() ? 10000 : resolution_scale()) : id == 4 ? opts.pad_background : id == 5 ? opts.text_speed : id == 6 ? opts.mouse_native :
                id == 7 ? opts.mouse_sens : id == 8 ? opts.mouse_invert : id == 9 ? opts.rumble : id == 16 ? opts.invert_cam_x : id == 17 ? opts.invert_cam_y : id == HOS_OPT_GYRO ? opts.gyro : id == HOS_OPT_GYRO_SENS_X ? opts.gyro_sens_x : id == HOS_OPT_GYRO_SENS_Y ? opts.gyro_sens_y : id == HOS_OPT_GYRO_INV_X ? opts.gyro_inv_x : id == HOS_OPT_GYRO_INV_Y ? opts.gyro_inv_y : id == HOS_OPT_GYRO_DEADZONE ? opts.gyro_deadzone :
                id == HOS_OPT_DLSS_JITTER_W || id == HOS_OPT_DLSS_JITTER_H || id == HOS_OPT_DLSS_JITTER_PHASES ? jitter_option(id) : 0;
     };
@@ -8302,6 +8305,13 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.shot = shot_ask;
     t.setting = menu_setting;
     t.setting_set = menu_setting_set;
+    t.pc_menu_item = pc_menu_item;   // (Wondershot: PC Settings, the game's own Options menu's page)
+    t.pc_menu_input = pc_menu_input;
+    t.pc_menu_title = pc_menu_title;
+    t.pc_menu_save = pc_menu_save;
+    t.pc_menu_text = pc_menu_text;
+    t.pc_menu_listen = pc_menu_listen;
+    t.pc_menu_ask_restart = pc_menu_ask_restart;
     t.nvn_register_sampler = register_sampler_queued;
     t.nvn_set_texture_pool_size = set_texture_pool_size;
     t.nvn_texture_released = texture_released_of;
