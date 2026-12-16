@@ -791,17 +791,17 @@ int aspect_saved_ratio_valid = 0;
 std::string aspect_saved_shape;
 /* (Wondershot live aspect) The row's value the host has applied, and the one it accepted and is applying at the next frame
    boundary: a live apply that fails rolls the row and its saved value back to the applied one. */
-static int aspect_applied_value = -1;
-static double aspect_applied_saved_ratio = 16.0 / 9.0;
-static int aspect_applied_saved_valid = 0;
-static std::string aspect_applied_saved_shape;
-static int aspect_pending_value = -1;
-static int aspect_pending_window = 0;
-static double aspect_pending_ratio = 0.0;
-static double aspect_pending_saved_ratio = 16.0 / 9.0;
-static int aspect_pending_saved_valid = 0;
-static std::string aspect_pending_saved_shape;
-static int aspect_failures_seen = -1;
+[[maybe_unused]] static int aspect_applied_value = -1;
+[[maybe_unused]] static double aspect_applied_saved_ratio = 16.0 / 9.0;
+[[maybe_unused]] static int aspect_applied_saved_valid = 0;
+[[maybe_unused]] static std::string aspect_applied_saved_shape;
+[[maybe_unused]] static int aspect_pending_value = -1;
+[[maybe_unused]] static int aspect_pending_window = 0;
+[[maybe_unused]] static double aspect_pending_ratio = 0.0;
+[[maybe_unused]] static double aspect_pending_saved_ratio = 16.0 / 9.0;
+[[maybe_unused]] static int aspect_pending_saved_valid = 0;
+[[maybe_unused]] static std::string aspect_pending_saved_shape;
+[[maybe_unused]] static int aspect_failures_seen = -1;
 static std::string aspect_ratio_shape_name(double r) {
     return dm::ratio_name({(uint32_t)(r * 10000.0 + 0.5), 10000});
 }
@@ -1448,7 +1448,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
 /* (Wondershot live aspect) Poll the host's applied aspect state: confirm an accepted change once it is the applied picture,
    and roll the row and its saved value back to the last applied one when the host reports that the apply failed. */
 void aspect_live_tick() {
-    if (!host || host->version < 52 || !host->ab_value) return;
+    if (!host || host->version < 52 || !(host->version >= 36 && host->ab_value)) return;
     const int failed = host->ab_value("WONDER_ASPECT_FAILED", 0);
     if (aspect_failures_seen < 0) {
         aspect_failures_seen = failed;

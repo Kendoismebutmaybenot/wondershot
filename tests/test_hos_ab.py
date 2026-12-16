@@ -409,14 +409,21 @@ def wiring_checks():
             if "host->version >= 36 && host->ab_value" not in text:
                 fail("%s: ab_value is asked of a host older than version 36" % path.relative_to(ROOT).as_posix())
     # These dispatch through the same host ABI callback, but explicitly
-    # return Wonder's viewport data before the A/B switch handler.
+    # return Wonder's viewport and live-aspect state before the A/B switch handler.
     viewport_keys = {"WONDER_VIEW_AGE", "WONDER_VIEW_X", "WONDER_VIEW_Y"}
+    aspect_keys = {"WONDER_ASPECT_FAILED", "WONDER_ASPECT_APPLIED_WINDOW", "WONDER_ASPECT_APPLIED_RATIO"}
     viewport_route = block(backend, "static int host_ab_value(")
     if 'strncmp(name, "WONDER_VIEW_", 12)' not in viewport_route or "return hos_wonder_view_value(name + 12, normal);" not in viewport_route:
         fail("Wonder viewport ABI must dispatch separately from A/B switches")
+    if 'strcmp(name, "WONDER_ASPECT_FAILED")' not in viewport_route or \
+            'strcmp(name, "WONDER_ASPECT_APPLIED_RATIO")' not in viewport_route:
+        fail("Wonder live aspect ABI must dispatch separately from A/B switches")
     for key in viewport_keys:
         if found.pop(key, None) != ["gpu/vk/vk_draw.cpp"]:
             fail("unexpected Wonder viewport reader for " + key)
+    for key in aspect_keys:
+        if found.pop(key, None) != ["gpu/vk/vk_menu.cpp"]:
+            fail("unexpected Wonder live aspect reader for " + key)
     if {k: v for k, v in found.items()} != {k: [v] for k, v in WIRED.items()}:
         fail("the switches wired to hos_ab_value are %r, not %r (a switch whose value sets something up once may not be)"
              % (found, WIRED))
