@@ -1244,8 +1244,17 @@ bool frag_override_file(uint64_t key) {
     if (FILE* f = fopen(path, "rb")) return fclose(f), true;
     return false;
 }
+bool frag_override_file_hdr(uint64_t key) {
+    char path[64];
+    snprintf(path, sizeof path, "shader_overrides/hdr/%016llx.frag.spv", (unsigned long long)key);
+    if (FILE* f = fopen(path, "rb")) return fclose(f), true;
+    return false;
+}
+uint64_t hdr_variant_key(uint64_t base_key, bool hdr_variant) {
+    return hdr_variant ? hash_bytes("wonderhdr", 9, base_key) : base_key;
+}
 namespace {
-bool frag_override(uint64_t key, std::vector<uint32_t>& spv) {
+bool frag_override(uint64_t key, bool hdr_variant, std::vector<uint32_t>& spv) {
     char hex[24];
     snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
     if (const char* want = getenv("RX_VK_DUMP_FRAG"); want && strstr(want, hex)) {
@@ -1255,7 +1264,7 @@ bool frag_override(uint64_t key, std::vector<uint32_t>& spv) {
             logf("vk: fragment SPIR-V of %s dumped (%zu words)", hex, spv.size());
         }
     }
-    bool hdr = wonder_hdr_on();
+    bool hdr = hdr_variant;
     FILE* f = hdr ? fopen((std::string("shader_overrides/hdr/") + hex + ".frag.spv").c_str(), "rb") : nullptr;
     if (!f) hdr = false, f = fopen((std::string("shader_overrides/") + hex + ".frag.spv").c_str(), "rb");
     if (!f) return false;
@@ -1681,7 +1690,9 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                     Shader::Optimization::GuardFragmentOutputs(fs->program, float_targets);
                 }
                 std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
-                p.hdr_push = frag_override(p.key, fspirv);   // (Wonder build: RX_VK_DUMP_FRAG, shader_overrides/[hdr/]<key>.frag.spv)
+                // (Wonder build: RX_VK_DUMP_FRAG, shader_overrides/[hdr/]<key>.frag.spv; the file is named by the base key,
+                // while the hdr/ variant has its own program key (p.key) so both variants coexist across a live switch)
+                p.hdr_push = frag_override(p.key_base ? p.key_base : p.key, p.hdr_variant, fspirv);
                 dump_ir(p, "fragment", fs->program);
                 Stage f;
                 f.nvn_stage = 1;
@@ -1981,6 +1992,7 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
     miss_note(key, "mesh", mesh->key, fsc ? fsc->key : 0, s, color_types, variants.size());
     auto p = std::make_unique<Program>();
     p->key = key;
+    p->key_base = key;
     p->mesh = !fallback;
     p->fallback = fallback;
     std::memcpy(p->codes, codes, sizeof codes);
@@ -2141,9 +2153,9 @@ thread_local ProgFast prog_fast[2];
 const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t color_types[8]) {
     if (!s.has_prog) return nullptr;
     if (kind == ProgramKind::Mesh) return mesh_program_for(s, color_types);
-    {   // (the HDR tone mapper changed: the picks before it name the other variant of the scene mapping programs)
+    {   // (the HDR tone mapper or the live HDR program variant changed: the picks before it name the other variant)
         static thread_local int tonemap_seen = -1;
-        const int tonemap_now = scene_tonemap_on() ? 1 : 0;
+        const int tonemap_now = (scene_tonemap_on() ? 1 : 0) | (wonder_hdr_programs_on() ? 2 : 0);
         if (tonemap_now != tonemap_seen) {
             tonemap_seen = tonemap_now;
             picks.clear();
@@ -2232,7 +2244,11 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
     }
     // the variants of these stages, for these vertex input types and colour output types
     const bool tonemap = !compute && scene_tonemap_for(stage_code[1].get());
-    const uint64_t key = compute ? stage_code[5]->key : graphics_key(*stage_code[0], stage_code[1].get(), s.vattr, color_types, tonemap);
+    const uint64_t base_key = compute ? stage_code[5]->key : graphics_key(*stage_code[0], stage_code[1].get(), s.vattr, color_types, tonemap);
+    // (Wondershot live HDR) The hdr/ override choice is part of the program's identity: only programs with an hdr/ override
+    // file get a second variant key; the SDR variant keeps the base key (and the override file keeps its base-key name).
+    const bool hdr_override = !compute && stage_code[1] && wonder_hdr_programs_on() && frag_override_file_hdr(base_key);
+    const uint64_t key = hdr_variant_key(base_key, hdr_override);
     auto& variants = programs[key];
     program_cache_load(key, variants);
     const uint64_t codes[4] = {stage_code[compute ? 5 : 0]->key, !compute && stage_code[1] ? stage_code[1]->key : 0, 0, 0};
@@ -2247,6 +2263,8 @@ const Program* program_pick(const NvnState& s, ProgramKind kind, const uint8_t c
               variants.size());
     auto p = std::make_unique<Program>();
     p->key = key;
+    p->key_base = base_key;
+    p->hdr_variant = hdr_override;
     p->compute = compute;
     p->scene_tonemap = tonemap;
     std::memcpy(p->codes, codes, sizeof codes);
@@ -2478,6 +2496,7 @@ std::unique_ptr<Program> seed_translate(const SeedStage* const by_stage[8], cons
     std::memcpy(blank->vattr, attributes, sizeof blank->vattr);
     auto p = std::make_unique<Program>();
     p->key = key;
+    p->key_base = key;
     p->compute = by_stage[5] != nullptr;
     const bool mesh = by_stage[7] != nullptr;
     if (mesh && !dev.mesh_shader && !dev.mesh_fallback) return nullptr;
@@ -2554,6 +2573,7 @@ SeedVariants seed_compute(size_t i, size_t cap, const std::function<void(Program
         f.want = std::move(want);
         t.p = std::make_unique<Program>();
         t.p->key = cs->key;
+        t.p->key_base = cs->key;
         t.p->compute = true;
         forced = &f, seed_capture = &t.spirv;
         translate_into(*t.p, *blank, nullptr, nullptr, &code, no_types);
@@ -2674,6 +2694,7 @@ static const Program* seed_variant_made(const uint64_t code[3], bool mesh, const
     p->scene_tonemap = !mesh && scene_tonemap_for(fs);
     p->key = mesh ? mesh_key(by_stage[6] ? &code_of[6] : nullptr, code_of[7], fs, nullptr, color_types)
                   : graphics_key(code_of[0], fs, attributes, color_types, p->scene_tonemap);
+    p->key_base = p->key;
     if (mesh && !dev.mesh_shader && !dev.mesh_fallback) return nullptr;
     p->fallback = mesh && dev.uses_mesh_fallback(by_stage[6] != nullptr);
     p->mesh = mesh && !p->fallback;

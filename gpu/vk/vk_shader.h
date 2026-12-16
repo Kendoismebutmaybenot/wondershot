@@ -78,6 +78,8 @@ void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_
 /// in vk_pipeline.cpp (keyed by key).
 struct Program {
     uint64_t key = 0;
+    uint64_t key_base = 0;          // (Wondershot live HDR) the code/input key before the hdr/ override variant hash (override file name)
+    bool hdr_variant = false;       // (Wondershot live HDR) its fragment stage is the shader_overrides/hdr/ variant
     bool compute = false, failed = false;
     std::atomic<bool> ready{false};   // translated (graphics programs are translated on a worker: vk_jobs.h)
     std::vector<Stage> stages;
@@ -259,6 +261,8 @@ uint64_t program_created_key(uint64_t serial, const uint32_t vattr[16], const ui
 void program_created_forget(uint64_t serial);
 /// (Wonder build) whether shader_overrides/[hdr/]<key>.frag.spv exists: the program cache leaves that program out
 bool frag_override_file(uint64_t key);
+bool frag_override_file_hdr(uint64_t key);
+uint64_t hdr_variant_key(uint64_t base_key, bool hdr_variant);   // (Wondershot live HDR: the hdr/ variant's own program key)
 int64_t shader_translated();   // (programs translated so far, by any thread)
 
 } // namespace mkwvk
