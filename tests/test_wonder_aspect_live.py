@@ -1,0 +1,644 @@
+"""Wondershot live Aspect ratio: the host's one applied-aspect state (host/hos_main.c, host/hos_wide_size.h).
+
+No game or GPU: the real applied-aspect, boot and live-size code is compiled with CPU stubs. Checks:
+  - boot and live at the same ratio produce the same picture and every aspect global, including the 4K pool cap;
+  - 16:9 -> 21:9 -> 16:9 and 16:10 return every global and the view-width constants bit-exactly to boot;
+  - repeated Window-mode resizes (wide, tall, back to the start) leave no drift;
+  - a failed apply (arena cap, device max, invalid size, refused or mismatched window rebuild) keeps the last good
+    aspect everywhere and logs why; a waiting rebuild applies once the present has rebuilt the picture;
+  - the live ratio is what DLSS jitter and the narrow-menu rule read (host/rx_backend.c), not the boot ratio.
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN_ALL_ARGS = ["--cc", "gcc"]
+
+
+def host_fixture():
+    host = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
+    state = host[host.index("float hos_aspect_ratio = 0;"):host.index("static float wonder_span_169;")]
+    helpers = host[host.index("/* The aspect= line of the settings file, when present. */"):host.index("static void wonder_wide_ui_init(")]
+    shared = host[host.index("/* ---- (Wondershot live aspect) one applied-aspect state ----"):host.index("int hos_camera_trace_enabled(")]
+    live = host[host.index("void hos_wonder_aspect_window_rebuild("):]
+    return r'''
+#include <assert.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "host/hos_wide_size.h"
+#define IMAGE_BASE 0
+#define SM_CXSCREEN 0
+#define SM_CYSCREEN 1
+typedef int64_t LONG64;
+volatile LONG64 hos_present_count = 0;
+typedef struct { uint64_t x[32]; } Ctx;
+static uint8_t memory[0x3aa0570 + 4];
+static uint8_t *A64_MEM = memory;
+static int test_handheld, test_follow, test_sw = 5120, test_sh = 1440;
+static uint32_t test_output_w = 2560, test_output_h = 1440;
+static uint64_t test_window_pixels, test_live_pixels;
+static uint64_t test_ready, test_arena_pixels;
+static int test_most = 0;
+static char test_log[8192];
+static void hos_log(const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    size_t n = strlen(test_log);
+    vsnprintf(test_log + n, sizeof test_log - n, fmt, a);
+    va_end(a);
+}
+const char *hos_options_file(void) { return "wonder_aspect_live_test.ini"; }
+uint64_t hos_wonder_window_pixels(void) { return test_window_pixels; }
+uint64_t hos_wonder_live_pixels(void) { return test_live_pixels; }
+int hos_output_handheld(void) { return test_handheld; }
+uint32_t hos_output_size(int height) { return height ? test_output_h : test_output_w; }
+int hos_ini_option(const char *key, int fallback) { (void)key; return test_follow ? 1 : fallback; }
+void hos_monitor_prepare(void) {}
+int hos_monitor_screen_size(int *w, int *h) { *w = test_sw; *h = test_sh; return test_sw && test_sh; }
+int GetSystemMetrics(int which) { return which ? test_sh : test_sw; }
+static uint64_t wonder_arena_pixels(Ctx *c) { (void)c; return test_arena_pixels; }
+static uint64_t hos_wonder_arena_take_high(void) { return 0; }
+static uint64_t hos_wonder_arena_take_peak(uint64_t *n) { if (n) *n = 0; return 0; }
+static uint64_t hos_wonder_window_ready(void) { return test_ready; }
+static int rx_option(int id, int otherwise) { return id == 950 ? test_most : otherwise; }
+static uint32_t recomp_load32(Ctx *c, uint64_t a) { (void)c; uint32_t v; memcpy(&v, (void *)(uintptr_t)a, 4); return v; }
+static void recomp_store32(Ctx *c, uint64_t a, uint32_t v) { (void)c; memcpy((void *)(uintptr_t)a, &v, 4); }
+''' + state + helpers + shared + live + r'''
+static const size_t view_at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570};
+static const float view_stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f};
+static void init_image(void) {
+    memset(memory, 0, sizeof memory);
+    uint32_t original = 0x3fe38e3b;
+    memcpy(memory + 0x2c71b14, &original, 4);
+    for (int i = 0; i < 5; i++) memcpy(memory + view_at[i], &view_stock[i], 4);
+}
+static void set_options(const char *text) {
+    FILE *f = fopen(hos_options_file(), "w");
+    assert(f);
+    fputs(text, f);
+    fclose(f);
+}
+static void boot(const char *options, unsigned base_w, unsigned base_h, uint64_t window_px) {
+    init_image();
+    if (options) set_options(options);
+    else remove(hos_options_file());
+    test_handheld = 0; test_follow = 0;
+    test_output_w = base_w; test_output_h = base_h;
+    test_window_pixels = test_live_pixels = window_px;
+    test_ready = 0; test_arena_pixels = 0; test_most = 0;
+    test_log[0] = 0;
+    wonder_wide_init(sizeof memory, base_w, base_h);
+    assert(hos_wonder_wide_size);
+    test_ready = hos_wonder_wide_size;
+}
+typedef struct {
+    uint64_t wide, wide_out, apply, apply_win;
+    float wide_ratio, aspect_ratio, view_w, view_h, tall, view_ratio;
+    uint32_t gen;
+    uint8_t ratio_word[4];
+    uint8_t views[5][4];
+} Snap;
+static Snap snap(void) {
+    Snap s;
+    s.wide = hos_wonder_wide_size; s.wide_out = hos_wide_out;
+    s.apply = wonder_live_applied; s.apply_win = wonder_live_applied_window;
+    s.wide_ratio = hos_wide_ratio; s.aspect_ratio = hos_aspect_ratio;
+    s.view_w = wonder_view_w; s.view_h = wonder_view_h;
+    s.tall = wonder_tall_scale; s.view_ratio = wonder_view_ratio;
+    s.gen = wonder_aspect_gen;
+    memcpy(s.ratio_word, memory + 0x2c71b14, 4);
+    for (int i = 0; i < 5; i++) memcpy(s.views[i], memory + view_at[i], 4);
+    return s;
+}
+static int snap_equal(const Snap *a, const Snap *b, int with_applied) {
+    if (a->wide != b->wide || a->wide_out != b->wide_out || a->wide_ratio != b->wide_ratio ||
+        a->aspect_ratio != b->aspect_ratio || a->view_w != b->view_w || a->view_h != b->view_h ||
+        a->tall != b->tall || a->view_ratio != b->view_ratio || memcmp(a->ratio_word, b->ratio_word, 4) ||
+        memcmp(a->views, b->views, sizeof a->views)) return 0;
+    if (with_applied && (a->apply != b->apply || a->gen != b->gen)) return 0;
+    return 1;
+}
+static Ctx make_ctx(uint8_t stack[64], uint8_t preset[64], uint32_t gw, uint32_t gh) {
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    memset(stack, 0, 64);
+    memset(preset, 0, 64);
+    memcpy(preset + 24, &gw, 4);
+    memcpy(preset + 28, &gh, 4);
+    c.x[31] = (uint64_t)(uintptr_t)stack;
+    c.x[29] = (uint64_t)(uintptr_t)(preset + 32);
+    return c;
+}
+static void sp_size(uint8_t stack[64], uint32_t *w, uint32_t *h) {
+    memcpy(w, stack + 0x10, 4);
+    memcpy(h, stack + 0x14, 4);
+}
+static void present_ready(uint64_t want) { test_ready = want; }
+static void do_live_size(uint8_t stack[64], int force) {
+    uint8_t preset[64];
+    Ctx c = make_ctx(stack, preset, 2560, 1440);
+    if (force) {
+        hos_wonder_live_force(&c);
+        assert(c.x[13] & 0x80000);
+    }
+    hos_wonder_live_size(&c);
+}
+static void apply_fixed(double ratio) {
+    assert(hos_wonder_aspect_set(0, ratio) == 1);
+    const uint64_t want = hos_wonder_aspect_target_now();
+    assert(want && want != hos_wonder_wide_size);
+    present_ready(want);
+    uint8_t stack[64];
+    uint64_t before = wonder_aspect_gen;
+    do_live_size(stack, 1);
+    assert(hos_wonder_wide_size == want);
+    assert(wonder_aspect_gen == before + 1);
+    uint32_t w, h;
+    sp_size(stack, &w, &h);
+    assert(((uint64_t)h << 32 | w) == want);
+}
+static void resize_window(uint64_t px) {
+    test_live_pixels = px;
+    const uint64_t want = hos_wonder_aspect_target_now();
+    assert(want && want != hos_wonder_wide_size);
+    present_ready(want);
+    uint8_t stack[64];
+    do_live_size(stack, 1);
+    assert(hos_wonder_wide_size == want);
+    uint32_t w, h;
+    sp_size(stack, &w, &h);
+    assert(((uint64_t)h << 32 | w) == want);
+}
+static uint64_t size_of(unsigned w, unsigned h) { return (uint64_t)h << 32 | w; }
+#define SNAP_EQ(ref, applied) do { const Snap cur_ = snap(); assert(snap_equal(&cur_, &(ref), applied)); } while (0)
+int main(void) {
+    // 1 & 4. Fresh boot math and live apply agree for every ratio, including the 4K pool cap.
+    struct { const char *text; double ratio; unsigned base_w, base_h, w, h; } cases[] = {
+        {"aspect=16:9\n", 16.0 / 9.0, 2560, 1440, 2560, 1440},
+        {"aspect=16:10\n", 16.0 / 10.0, 2560, 1440, 2304, 1440},
+        {"aspect=4:3\n", 4.0 / 3.0, 2560, 1440, 1920, 1440},
+        {"aspect=43:18\n", 43.0 / 18.0, 2560, 1440, 3440, 1440},
+        {"aspect=32:9\n", 32.0 / 9.0, 2560, 1440, 5120, 1440},
+        {"aspect=43:18\n", 43.0 / 18.0, 3840, 2160, 4432, 1856},
+        {"aspect=32:9\n", 32.0 / 9.0, 3840, 2160, 5400, 1520},
+        {"aspect=16:9\n", 16.0 / 9.0, 5120, 2880, 3840, 2160},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        boot(cases[i].text, cases[i].base_w, cases[i].base_h, 0);
+        assert(hos_wonder_wide_size == size_of(cases[i].w, cases[i].h));
+        assert((uint64_t)cases[i].w * cases[i].h <= 3840ULL * 2160);
+        const Snap fresh = snap();
+        boot("aspect=16:9\n", cases[i].base_w, cases[i].base_h, 0);
+        if (fabs(cases[i].ratio - 16.0 / 9.0) > 1e-9) apply_fixed(cases[i].ratio);
+        else SNAP_EQ(fresh, 0);
+        assert(hos_wonder_wide_size == size_of(cases[i].w, cases[i].h));
+        const Snap live = snap();
+        assert(snap_equal(&live, &fresh, 0));
+    }
+
+    // 1. 16:9 -> 21:9 -> 16:9 and 16:10 return every global and every view width bit-exactly to boot.
+    boot("aspect=16:9\n", 2560, 1440, 0);
+    const Snap base169 = snap();
+    apply_fixed(43.0 / 18.0);
+    assert(hos_wonder_wide_size == size_of(3440, 1440));
+    assert(hos_wide_ratio == (float)3440 / 1440 && hos_aspect_ratio == hos_wide_ratio);
+    assert(fabsf(hos_wonder_view_factor(43.0f / 18.0f) - 3440.0f / 1440.0f / (16.0f / 9.0f)) < 1e-4f);
+    apply_fixed(16.0 / 9.0);
+    SNAP_EQ(base169, 0);
+    apply_fixed(16.0 / 10.0);
+    assert(hos_wonder_wide_size == size_of(2304, 1440));
+    apply_fixed(16.0 / 9.0);
+    SNAP_EQ(base169, 0);
+    // and from a 16:10 boot back to 16:9 and again.
+    boot("aspect=16:10\n", 2560, 1440, 0);
+    const Snap base1610 = snap();
+    apply_fixed(16.0 / 9.0);
+    SNAP_EQ(base169, 0);
+    apply_fixed(16.0 / 10.0);
+    SNAP_EQ(base1610, 0);
+
+    // 2. Repeated Window-mode resizes of many sizes, back to the start: no drift, no global left behind.
+    boot("aspect=window\n", 2560, 1440, size_of(1280, 720));
+    assert(hos_wonder_window_aspect == 1);
+    const Snap window0 = snap();
+    const uint64_t sizes[] = {
+        size_of(1920, 1080), size_of(3440, 1440), size_of(1080, 1920), size_of(2560, 1600), size_of(800, 600),
+        size_of(3840, 2160), size_of(1280, 1024), size_of(2560, 1080), size_of(5120, 1440), size_of(1080, 1920),
+        size_of(1920, 1200), size_of(1280, 720),
+    };
+    for (int round = 0; round < 5; round++)
+        for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) resize_window(sizes[i]);
+    SNAP_EQ(window0, 0);
+    // many fixed-aspect cycles too
+    boot("aspect=16:9\n", 2560, 1440, 0);
+    const Snap fixed0 = snap();
+    for (int i = 0; i < 30; i++) {
+        apply_fixed(i % 2 ? 43.0 / 18.0 : 16.0 / 10.0);
+        apply_fixed(16.0 / 9.0);
+    }
+    SNAP_EQ(fixed0, 0);
+
+    // 3. Failed applies keep the last good aspect everywhere and log why.
+    boot("aspect=16:9\n", 2560, 1440, 0);
+    const Snap good = snap();
+    const uint64_t is169 = hos_wonder_wide_size;
+    // arena cap
+    test_arena_pixels = 3000000;
+    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
+    const uint64_t want219 = hos_wonder_aspect_target_now();
+    assert(want219 == size_of(3440, 1440));
+    present_ready(want219);
+    uint8_t stack[64];
+    do_live_size(stack, 1);
+    SNAP_EQ(good, 1);
+    assert(hos_wonder_aspect_target_now() == is169);
+    assert(strstr(test_log, "aspect apply failed") && strstr(test_log, "scene arena cap"));
+    uint32_t sw, sh;
+    sp_size(stack, &sw, &sh);
+    assert(size_of(sw, sh) == is169);
+    // clears when the cap lets it through
+    test_arena_pixels = 0;
+    test_log[0] = 0;
+    apply_fixed(43.0 / 18.0);
+    assert(hos_wonder_wide_size == want219);
+    apply_fixed(16.0 / 9.0);
+    SNAP_EQ(good, 0);
+
+    // device max image
+    boot("aspect=16:9\n", 2560, 1440, 0);
+    const Snap good2 = snap();
+    test_most = 3000;
+    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
+    present_ready(hos_wonder_aspect_target_now());
+    do_live_size(stack, 1);
+    SNAP_EQ(good2, 1);
+    assert(strstr(test_log, "device max image"));
+
+    // invalid sizes / ratios are refused and leave the last good aspect
+    test_most = 0;
+    test_log[0] = 0;
+    const double bad_ratios[] = {0.0, -2.0, 0.5, 100.0, NAN, INFINITY};
+    for (size_t i = 0; i < sizeof bad_ratios / sizeof *bad_ratios; i++)
+        assert(hos_wonder_aspect_set(0, bad_ratios[i]) == 0);
+    test_output_w = 0;
+    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 0);
+    test_output_w = 2560;
+    SNAP_EQ(good2, 1);
+    assert(hos_wonder_aspect_target_now() == is169);
+
+    // rebuild refused
+    boot("aspect=16:9\n", 2560, 1440, 0);
+    const Snap good3 = snap();
+    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
+    const uint64_t want219b = hos_wonder_aspect_target_now();
+    test_log[0] = 0;
+    hos_wonder_aspect_window_rebuild(want219b, 0);
+    do_live_size(stack, 1);
+    SNAP_EQ(good3, 1);
+    assert(hos_wonder_aspect_target_now() == is169);
+    assert(strstr(test_log, "window rebuild refused"));
+    sp_size(stack, &sw, &sh);
+    assert(size_of(sw, sh) == is169);
+
+    // waiting for the present's rebuild, then applying once it did
+    boot("aspect=16:9\n", 2560, 1440, 0);
+    const Snap good4 = snap();
+    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
+    const uint64_t want219c = hos_wonder_aspect_target_now();
+    // live_size before the present rebuilt: waits, keeps last good render size and the request
+    do_live_size(stack, 1);
+    SNAP_EQ(good4, 0);
+    assert(hos_wonder_aspect_target_now() == want219c);
+    sp_size(stack, &sw, &sh);
+    assert(size_of(sw, sh) == is169);
+    // present rebuilds, next frame applies
+    present_ready(want219c);
+    do_live_size(stack, 1);
+    assert(hos_wonder_wide_size == want219c);
+    assert(hos_wonder_window_aspect == 0);
+    apply_fixed(16.0 / 9.0);
+    SNAP_EQ(good4, 0);
+
+    // Window mode before the first present: the real client size can differ from the boot size (DPI scaling). live_size waits
+    // for the present to make the window textures instead of failing the boot; the picture applies once they are rebuilt.
+    boot("aspect=window\n", 2560, 1440, size_of(1280, 720));
+    const Snap window_boot = snap();
+    test_ready = 0;
+    test_log[0] = 0;
+    test_live_pixels = size_of(1000, 1000);
+    const uint64_t window_want = hos_wonder_aspect_target_now();
+    assert(window_want && window_want != hos_wonder_wide_size);
+    do_live_size(stack, 1);
+    SNAP_EQ(window_boot, 0);
+    assert(strstr(test_log, "aspect apply failed") == NULL);
+    assert(hos_wonder_aspect_target_now() == window_want);
+    sp_size(stack, &sw, &sh);
+    assert(size_of(sw, sh) == hos_wonder_wide_size);
+    present_ready(window_want);
+    do_live_size(stack, 1);
+    assert(hos_wonder_wide_size == window_want);
+    assert(hos_wonder_window_aspect == 1);
+    sp_size(stack, &sw, &sh);
+    assert(size_of(sw, sh) == window_want);
+
+    // wide_ui files (21:9, 32:9): a transition that needs a different generated layout keeps its restart prompt, while shapes
+    // that use the game's own fitted layouts (16:9, 16:10, 4:3) apply live. A run that booted a wide_ui variant cannot switch
+    // to another shape live even if the new shape itself would fit.
+    boot("aspect=16:9\n", 2560, 1440, 0);
+    wonder_wide_ui_available = 1, wonder_wide_ui_active = 0;
+    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 0);
+    assert(hos_wonder_aspect_set(0, 32.0 / 9.0) == 0);
+    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1);
+    assert(hos_wonder_aspect_set(0, 16.0 / 9.0) == 1);
+    wonder_wide_ui_active = 1;
+    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
+    assert(hos_wonder_aspect_set(0, 32.0 / 9.0) == 0);
+    assert(hos_wonder_aspect_set(0, 16.0 / 9.0) == 0);
+    wonder_wide_ui_available = 0, wonder_wide_ui_active = 0;
+
+    // 6. DLSS jitter and the narrow-menu rule read the applied ratio (hos_wide_ratio), not the boot one.
+    boot("aspect=16:9\n", 2560, 1440, 0);
+    const float boot_ratio = hos_wide_ratio;
+    apply_fixed(43.0 / 18.0);
+    assert(hos_wide_ratio != boot_ratio);
+    assert(fabsf(hos_wide_ratio - (float)3440 / 1440) < 1e-6f);
+    remove("wonder_aspect_live_test.ini");
+    puts("PASS: live aspect state: boot/live equivalence, bit-exact return, resizes without drift, failed applies roll back, DLSS ratio tracks applied");
+    return 0;
+}
+'''
+
+
+def menu_fixture():
+    menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    source = (ROOT / "tests").as_posix()
+    import sys
+    if source not in sys.path:
+        sys.path.insert(0, source)
+    from menu_model_fixture import output_engine
+    engine = output_engine(ROOT, "Out shown_output()")
+    helpers = menu[menu.index("std::string aspect_key_read;"):menu.index("/// (longshot) The Aspect ratio and Output resolution rows' ends")]
+    outputs_sync = menu[menu.index("void outputs_sync() {"):menu.index("\n}\n", menu.index("void outputs_sync() {")) + 3]
+    set_row = menu[menu.index("void set_row(Row& r, int v, int dir, bool keep = true) {"):menu.index("\n}\n", menu.index("void set_row(Row& r, int v, int dir, bool keep = true) {")) + 3]
+    return r'''
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#include "host/hos_wide_size.h"
+#include "gpu/vk/display_modes.h"
+#include "gpu/vk/menu_restart.h"
+#include "gpu/vk/upscaler_rows.h"
+#include "gpu/vk/compat/longshot_env.h"
+using namespace mkwvk;
+namespace ur = upscaler_rows;
+namespace menu { struct Setting {
+    int (*step_fn)(int, int) = nullptr;
+    void (*on_change)(int) = nullptr;
+}; }
+struct { int output_res = 0, ultrawide = 0, handheld = 0, preset = 0, dlss = 0, resolution = 0, framegen_by = 0, hdr = 0,
+         transition_autosave = 0, anisotropy = 0, dlss_model = 0, debug_tools = 0, budget = 0; } opts;
+struct Row { int* value; int lo = 0, hi = 0, step = 1; const menu::Setting* setting = nullptr; bool preset_exempt = true; };
+Row rows[2];
+int output_pick = 0;
+int ultrawide_read = 1;
+static uint32_t screen_w = 1920, screen_h = 1080;
+bool screen_size(uint32_t* w, uint32_t* h) { if (!screen_w || !screen_h) return false; *w = screen_w; *h = screen_h; return true; }
+bool host_screen_size(uint32_t* w, uint32_t* h) { return screen_size(w, h); }
+std::vector<display_modes::Size> screen_modes() { return {{1920, 1080}, {3440, 1440}}; }
+void logf(const char*, ...) {}
+struct Host { int version = 52; int (*wonder_aspect_set)(int, double) = nullptr; uint64_t (*wonder_wide_size)() = nullptr; };
+Host host_value; Host* host = &host_value;
+static int saves = 0, callback_mode = -1;
+static double callback_ratio = 0;
+static int callback_result = 1;
+static int aspect_callback(int mode, double ratio) { callback_mode = mode; callback_ratio = ratio; return callback_result; }
+static uint64_t test_wide = 0;
+static uint64_t wide_callback() { return test_wide; }
+''' + engine + helpers + r'''
+static void save() { saves++; }
+static bool row_fixed(const int*) { return false; }
+static bool output_forced() { return false; }
+Out output_preview_target{};
+int debug_warning = 0, debug_warning_choice = 0;
+bool menu_refresh = false;
+static bool request_native_preview(Out) { return false; }
+static int upscaler() { return 0; }
+static unsigned upscalers_available() { return 0; }
+static bool framegen_by_dlss_offered() { return true; }
+static bool stops_at_ends(const Row&) { return false; }
+static void apply_preset(int) {}
+static void sync_transition_autosave() {}
+static void samplers_changed() {}
+static void temporal_reset_failure() {}
+static void prompts_at_once(const Row&) {}
+namespace mr = menu_restart;
+mr::State restart_state;
+int restart_slot_of(const Row& r) { return r.value == &opts.ultrawide ? 0 : 1; }
+void restart_values(int* now) { now[0] = *rows[0].value; now[1] = *rows[1].value; }
+static std::atomic<int> hdr_request_atomic{0};
+''' + outputs_sync + "\n" + set_row + r'''
+int main() {
+    rows[0] = {&opts.ultrawide, 0, 2, 1, nullptr, true};
+    rows[1] = {&opts.output_res, 0, 0, 1, nullptr, true};
+    host_value.version = 52;
+    host_value.wonder_aspect_set = aspect_callback;
+    host_value.wonder_wide_size = wide_callback;
+    // Old options file without aspect= loads as before (ultrawide + output_res shape).
+    aspect_key_read.clear(); aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    screen_w = 1920; screen_h = 1080;
+    opts.output_res = parse_output("2560x1440"); opts.ultrawide = 1;
+    outputs_sync();
+    assert(aspect_shape(opts.ultrawide) == "16:9" && opts.output_res == parse_output("2560x1440"));
+    assert(aspect_text_value(opts.ultrawide) == "monitor");   // 16:9 on a 16:9 monitor is the monitor's shape
+    opts.output_res = parse_output("3440x1440"); opts.ultrawide = 1;
+    test_wide = (uint64_t)1440 << 32 | 3440;
+    outputs_sync();
+    assert(aspect_shape(opts.ultrawide) == "21:9" && opts.output_res == parse_output("3440x1440"));
+    assert(aspect_text_value(opts.ultrawide) == "43:18");
+    test_wide = 0;
+    // Optional round trip of the saved aspect= text with the output resolution kept.
+    const std::string saved_text = aspect_text_value(opts.ultrawide);
+    aspect_key_read = saved_text; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    opts.output_res = parse_output("2560x1440"); opts.ultrawide = 0;
+    outputs_sync();
+    assert(aspect_shape(opts.ultrawide) == "21:9");
+    assert(opts.output_res == parse_output("2560x1440"));
+    assert(aspect_text_value(opts.ultrawide) == saved_text);
+    // aspect= wins over a 16:9 or own-shape output_res; output_res is not changed by it.
+    aspect_key_read = "16:9"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    opts.output_res = parse_output("3440x1440"); opts.ultrawide = 1;
+    outputs_sync();
+    assert(aspect_shape(opts.ultrawide) == "16:9" && opts.output_res == parse_output("3440x1440"));
+    // Monitor's shape follows the screen; Window is a value of its own.
+    screen_w = 3440; screen_h = 1440;
+    aspect_key_read = "monitor"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    opts.output_res = parse_output("2560x1440"); opts.ultrawide = 0;
+    outputs_sync();
+    assert(aspect_shape(opts.ultrawide) == "21:9" && aspect_text_value(opts.ultrawide) == "monitor");
+    screen_w = 1920; screen_h = 1080;
+    aspect_key_read = "window"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    outputs_sync();
+    assert(opts.ultrawide == aspect_window_value() && aspect_text_value(opts.ultrawide) == "window");
+    // Aspect ratio change leaves output_res unchanged and is not pending a restart when the host accepts it live.
+    opts = {};
+    opts.output_res = parse_output("2560x1440"); opts.ultrawide = 0;
+    aspect_key_read = "16:9"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    outputs_sync();
+    restart_state = {};
+    restart_state.add(opts.ultrawide);
+    restart_state.add(opts.output_res);
+    callback_result = 1; saves = 0;
+    const int old_output = opts.output_res;
+    set_row(rows[0], aspect_index("21:9"), 1);
+    assert(opts.output_res == old_output);
+    assert(callback_mode == 0 && fabs(callback_ratio - output_shapes()[aspect_index("21:9")].r) < 1e-9);
+    assert(saves == 1 && aspect_shape(opts.ultrawide) == "21:9");
+    int now[2] = {*rows[0].value, *rows[1].value};
+    assert(restart_state.pending(now) == 0);
+    assert(opts.output_res == old_output);
+    // A host refusal keeps the restart prompt for that transition.
+    callback_result = 0;
+    set_row(rows[0], aspect_index("16:9"), 1);
+    assert(opts.output_res == old_output);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 1u);
+    std::puts("PASS: aspect menu: old files load as before, aspect= wins and round trips, output_res stays, live needs no restart");
+    return 0;
+}
+'''
+
+
+def panel_fixture():
+    draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
+    fn = draw[draw.index("static bool wonder_panel("):draw.index("\n// Wonder's layout programs use 16:9 coordinates on any framebuffer.")]
+    return r'''
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+struct Program { uint64_t key; };
+struct nvn_p_bind_buf { uint64_t addr; uint64_t size; };
+struct NvnState { nvn_p_bind_buf ubo[1][1]; };
+static uint64_t code_key(const Program& p) { return p.key; }
+static uint8_t ub[0x300];
+static int sampled_mode = 0;
+static bool ub_read(uint64_t addr, void* dst, uint64_t n) {
+    if (addr < (uint64_t)(uintptr_t)ub || n > sizeof ub || addr - (uint64_t)(uintptr_t)ub > sizeof ub - n) return false;
+    std::memcpy(dst, (const void*)(uintptr_t)addr, (size_t)n);
+    return true;
+}
+static bool wonder_sampled_size(size_t i, uint32_t w, uint32_t h) {
+    if (sampled_mode == 0) return i == 0 && w == 640 && h == 640;
+    if (sampled_mode == 1) return i == 0 && w == 8 && h == 8;
+    return i == 0 ? (w == 16 && h == 16) : (w == 2 && h == 2);
+}
+''' + fn + r'''
+static void model(float sx, float sy, float x, float y, float angle = 0.0f) {
+    float m[8] = {sx, 0.0f, 0.0f, x, 0.0f, sy, 0.0f, y};
+    m[1] = angle;
+    std::memcpy(ub + 0x40, m, sizeof m);
+}
+static void quad(float w, float h) {
+    float q[4] = {w, h, 0.0f, 0.0f};
+    std::memcpy(ub + 0x210, q, sizeof q);
+}
+static NvnState state() {
+    NvnState s{};
+    s.ubo[0][0].addr = (uint64_t)(uintptr_t)ub;
+    s.ubo[0][0].size = sizeof ub;
+    return s;
+}
+int main() {
+    const Program backdrop{0x17eae0d5631a64d9ULL}, edge{0xdb4df6bed55689e8ULL};
+    NvnState s = state();
+    // A whole-canvas backdrop is a panel (fills the window at ui_scale 1).
+    sampled_mode = 0; model(1, 1, 0, 0); quad(1920, 1080);
+    assert(wonder_panel(s, backdrop));
+    quad(2580, 1080);
+    assert(wonder_panel(s, backdrop));
+    // A dialogue box's smaller panel follows the fitted UI layout instead of stretching over the whole window.
+    quad(1280, 440);
+    assert(!wonder_panel(s, backdrop));
+    quad(1920, 440);
+    assert(!wonder_panel(s, backdrop));
+    // Moved or scaled backdrop quads stay as they were.
+    quad(1920, 1080); model(1, 1, 10, 0);
+    assert(!wonder_panel(s, backdrop));
+    model(0.5f, 1, 0, 0);
+    assert(!wonder_panel(s, backdrop));
+    // Main-menu stripe.
+    sampled_mode = 1; model(1, 1, 0, 400, -0.08716f);
+    assert(wonder_panel(s, backdrop));
+    model(1, 1, 50, 400, -0.08716f);
+    assert(!wonder_panel(s, backdrop));
+    // Menu edge uses its full-width check.
+    sampled_mode = 2; model(1, 1, 0, 0);
+    quad(1920, 20);
+    assert(wonder_panel(s, edge));
+    quad(800, 20);
+    assert(!wonder_panel(s, edge));
+    std::puts("PASS: WONDER_PANEL: full-canvas backdrops fill the window, dialogue panels follow the UI layout");
+    return 0;
+}
+'''
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cxx", default="g++")
+    a = p.parse_args()
+    rx = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
+    if "return dlss_jitter_clip(p, hos_wide_ratio," not in rx:
+        raise SystemExit("FAIL: DLSS jitter clip no longer reads the applied ratio hos_wide_ratio")
+    if "if (!forced && hos_wide_ratio > 0.0f && hos_wide_ratio < 16.0f / 9.0f * 0.999f) hos_wide_keep_mask &= ~2u;" not in rx:
+        raise SystemExit("FAIL: narrow menu mask no longer reads the applied ratio hos_wide_ratio")
+    if "if (hos_wonder_window_aspect && hos_wonder_live_pixels()) return 0.0f;" not in rx:
+        raise SystemExit("FAIL: Window mode no longer fits the live crop")
+    menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    if 'fprintf(f, "aspect=%s\\n", aspect_text_value(v).c_str());' not in menu:
+        raise SystemExit("FAIL: save() does not write aspect=")
+    if "const int out = output_for_aspect(*r.value);" in menu:
+        raise SystemExit("FAIL: set_row still moves Output resolution when Aspect ratio changes")
+    pc_menu = (ROOT / "host/wonder_pc_menu.c").read_text(encoding="utf-8")
+    if "static uint64_t pcm_items_hash(" not in pc_menu or "h != pcm_items_seen" not in pc_menu:
+        raise SystemExit("FAIL: PC Settings does not refresh shown rows changed from the Insert menu")
+    source = host_fixture()
+    with tempfile.TemporaryDirectory(prefix="wonder-aspect-live-") as tmp:
+        src, exe = Path(tmp) / "aspect_live.c", Path(tmp) / "aspect_live.exe"
+        src.write_text(source, encoding="utf-8")
+        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), str(src), "-o", str(exe), "-lm"],
+                       check=True, cwd=tmp)
+        subprocess.run([str(exe)], check=True, cwd=tmp)
+        msrc, mexE = Path(tmp) / "aspect_menu.cpp", Path(tmp) / "aspect_menu.exe"
+        # menufixture compile
+        mcode = menu_fixture()
+        msrc.write_text(mcode, encoding="utf-8")
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), "-I" + str(ROOT / "gpu/vk"),
+                        str(msrc), "-o", str(mexE)], check=True, cwd=tmp)
+        subprocess.run([str(mexE)], check=True, cwd=tmp)
+        psrc, pexe = Path(tmp) / "aspect_panel.cpp", Path(tmp) / "aspect_panel.exe"
+        psrc.write_text(panel_fixture(), encoding="utf-8")
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), "-I" + str(ROOT / "gpu/vk"),
+                        str(psrc), "-o", str(pexe)], check=True, cwd=tmp)
+        subprocess.run([str(pexe)], check=True, cwd=tmp)
+
+
+if __name__ == "__main__":
+    main()
