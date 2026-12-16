@@ -929,6 +929,9 @@ int rx_control_setting_set(const char *key, int value, HosControlSetting *out) {
 int rx_pc_menu_item(int page, int index, MkwVkPcItem *out) {
     return vk && vk->pc_menu_item ? vk->pc_menu_item(page, index, out) : 0;
 }
+int rx_pc_menu_locate(int page, const char *key, int *index) {
+    return vk && vk->pc_menu_locate ? vk->pc_menu_locate(page, key, index) : 0;
+}
 int rx_pc_menu_input(int page, int index, int input, int *open) {
     return vk && vk->pc_menu_input ? vk->pc_menu_input(page, index, input, open) : 0;
 }

@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 50
+#define MKWVK_API_VERSION 51
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -554,6 +554,10 @@ typedef struct MkwVkRenderer {
        address and its new NVN format. Ordered with the submits: the replay updates its registered descriptors, drops the
        old-format cached images for those addresses, and switches the programs' hdr/ override variant from the next frame */
     void (*nvn_window_hdr)(int on, const uint64_t *gpus, const int32_t *formats, int n);
+    /* Version 51 (Wondershot): the number of lines a PC Settings page shows now, and *index the index of the line whose row
+       key is key (-1 when none, or key is null or empty). The host keeps the cursor on its row (by key) when rows above it
+       are shown or hidden underneath it (live HDR) */
+    int (*pc_menu_locate)(int page, const char *key, int *index);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

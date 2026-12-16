@@ -818,6 +818,9 @@ void outputs_sync() {
 
 int cur_tab = TAB_GRAPHICS;
 int tab_selected[TAB_FPS_DEV + 1] = {};   // (and the pages' a row opens: Motion, the FPS counter's details)
+// (the global row each tab's selection is on, -1 none: tab_selected is a place among the shown rows, so a row shown or
+// hidden above it would leave that place naming another row; sync_tab_selection moves it back onto its own row)
+int tab_selected_row[TAB_FPS_DEV + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 bool is_motion_row(const Row& r) {
     return row_opens(r) == TAB_MOTION || (r.tab == TAB_CONTROLS && !r.value && !r.setting && !strcmp(r.name, "Motion"));
 }
@@ -1888,6 +1891,48 @@ void scroll_bar(ui::Ctx& c, float x, float top, float bottom, int n, int shown, 
     c.d->AddRectFilled(ImVec2(x - 2 * s, top), ImVec2(x + 2 * s, bottom), ui::rgba(0, 0, 0, 140), 2 * s);
     c.d->AddRectFilled(ImVec2(x - 2 * s, y0), ImVec2(x + 2 * s, y1), ui::kAccent, 2 * s);
 }
+/// (remember the row the tab's selection is on now, after the keys, the mouse or a move set tab_selected)
+void remember_tab_selection(int t) {
+    if (t < 0 || t > TAB_FPS_DEV) return;
+    const int count = tab_row_count(t);
+    if (count > 0 && tab_selected[t] >= 0 && tab_selected[t] < count)
+        tab_selected_row[t] = tab_row_to_global(t, tab_selected[t]);
+    else
+        tab_selected_row[t] = -1;
+}
+/// (before the selection is read or drawn: when the rows shown on the tab changed, so the remembered row moved to another
+/// place or that place now names another row, move tab_selected to the remembered row's place, shifting the list's scroll
+/// by the same amount so the visible rows stay put. A remembered row now hidden leaves the selection where it is, as before)
+void sync_tab_selection(int t) {
+    if (t < 0 || t > TAB_FPS_DEV) return;
+    const int count = tab_row_count(t);
+    int& sel = tab_selected[t];
+    const int want = tab_selected_row[t];
+    if (count <= 0) { tab_selected_row[t] = -1; return; }
+    if (want >= 0) {
+        int local = 0, found = -1;
+        for (int i : row_order(t)) {
+            if (!row_shown(i)) continue;
+            if (i == want) { found = local; break; }
+            local++;
+        }
+        if (found >= 0) {
+            if (found != sel) {
+                const int delta = found - sel;
+                if (scrolled_to[t] >= 0) {
+                    scroll_at[t] = std::max(0.0f, scroll_at[t] + (float)delta);
+                    scroll_want[t] = std::max(0.0f, scroll_want[t] + (float)delta);
+                    scrolled_to[t] = std::clamp(scrolled_to[t] + delta, 0, count - 1);
+                }
+                sel = found;
+            }
+            tab_selected_row[t] = want;
+            return;
+        }
+    }
+    if (sel >= 0 && sel < count) tab_selected_row[t] = tab_row_to_global(t, sel);
+    else tab_selected_row[t] = -1;
+}
 /// The banner with a page's title in the middle (the Controls, Cheats and list pages), its height
 float title_banner(ui::Ctx& c, const char* title, const char* right) {
     const float hh = banner_h(c), s = c.s;
@@ -2629,6 +2674,7 @@ void draw_options(ui::Ctx& c) {
         draw_mods(c, cx0, cx1, hx0, hx1, narrow, hh);
         return;
     }
+    sync_tab_selection(cur_tab);
     const int count = tab_row_count(cur_tab), sel = tab_selected[cur_tab];
     const Row& selr = rows[tab_row_to_global(cur_tab, sel)];
     const bool mic_help = mic_help_row(selr);
@@ -2730,12 +2776,14 @@ void draw_tune_bar(ui::Ctx& c) {
         return;
     }
     const float s = c.s;
+    sync_tab_selection(cur_tab);
     const int count = tab_row_count(cur_tab);
     if (count == 0) return;   // (#1633: a tab with no row shown: no bar, and no count to step by)
     int& sel = tab_selected[cur_tab];
     if (sel >= count) sel = count - 1;
     auto heading_at = [&](int k) { return rows[tab_row_to_global(cur_tab, k)].heading; };
     while (heading_at(sel)) sel = (sel + 1) % count;
+    remember_tab_selection(cur_tab);
     Row& r = rows[tab_row_to_global(cur_tab, sel)];
 
     const float bw = std::min(c.w - 2 * c.safe, 740 * s);
@@ -4872,6 +4920,21 @@ int pc_menu_item(int page, int index, MkwVkPcItem* out) {
     pcs_fill(lines[(size_t)index], out);
     return 1;
 }
+int pc_menu_locate(int page, const char* key, int* index) {
+    bridge_probe_first();
+    std::lock_guard lk(menu_mu);
+    const std::vector<PcsLine> lines = pcs_lines(page);
+    if (index) {
+        *index = -1;
+        if (key && *key)
+            for (size_t i = 0; i < lines.size(); i++)
+                if (lines[i].row >= 0 && !strcmp(pcs_key(rows[lines[i].row]), key)) {
+                    *index = (int)i;
+                    break;
+                }
+    }
+    return (int)lines.size();
+}
 int pc_menu_input(int page, int index, int input, int* open) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
@@ -5437,6 +5500,7 @@ void menu_tick() {
             page = 0;
             cur_tab = TAB_DEBUG;
             tab_selected[TAB_DEBUG] = 0;
+            remember_tab_selection(TAB_DEBUG);
             changed = true;
             press[5] = press[7] = false;
         }
@@ -5691,6 +5755,7 @@ void menu_tick() {
             if (teleport_choice != was) teleport_follow = true, changed = true;
         }
     } else if (open_now.load()) {
+        if (cur_tab != TAB_MODS) sync_tab_selection(cur_tab);
         if (mouse) {   // (the mouse: see the top of this file)
             const menu_hit::Hit hit = hits.at((float)mx, (float)my);
             const int ht = hit.part == menu_hit::kTab ? hit.index : hit.part == menu_hit::kTabPrev ? TAB_COUNT
@@ -5774,6 +5839,7 @@ void menu_tick() {
             // (#1633: a tab with no row shown, every row's shown() false: nothing to select or press, and no count to step
             // by; tests/test_menu_empty_tab.py)
         } else {
+            sync_tab_selection(cur_tab);
             const int tab_count = tab_row_count(cur_tab);
             int& selected = tab_selected[cur_tab];
             if (selected >= tab_count) selected = tab_count - 1;   // (a row gone since: the debug tools turned off, HDR turned off: row_shown)
@@ -5833,6 +5899,7 @@ void menu_tick() {
                     }
                 changed = true;
             }
+            remember_tab_selection(cur_tab);
         }
         const int64_t now = prof_now();
         if (changed) {   // (a new row or value: its name from the start, after a rest)

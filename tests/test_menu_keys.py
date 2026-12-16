@@ -194,6 +194,7 @@ static void refresh_monitors() {}  // Monitor discovery is covered by test_fulls
 static bool can_outputs() { return false; }
 static bool can_monitors() { return false; }
 static void refresh_nfc() {}
+static void remember_tab_selection(int) {}
 // TX_MENU_SHORTCUT
 
 // One tick with key pressed (0: none) and the options o, the menu open before it or not: whether it is open after. *back:

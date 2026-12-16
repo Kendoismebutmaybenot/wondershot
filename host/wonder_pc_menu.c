@@ -32,6 +32,7 @@
 /* (host/rx_backend.c) */
 const char *rx_pc_menu_title(int page);
 int rx_pc_menu_item(int page, int index, MkwVkPcItem *out);
+int rx_pc_menu_locate(int page, const char *key, int *index);
 int rx_pc_menu_input(int page, int index, int input, int *open);
 void rx_pc_menu_save(void);
 int rx_pc_menu_text(int page, int index, const char *text);
@@ -80,6 +81,10 @@ static int pcm_focus_want = -1, pcm_focus_step, pcm_focus_tries;
    scrolls: a page focused before the scroll ended showed another row once it had) */
 static int pcm_focus_top = -1, pcm_hold_row = -1, pcm_hold_frames, pcm_rebind_at_cursor, pcm_skip_calls, pcm_skip_wait;
 static int pcm_skip_dir;
+/* (the row the cursor is on, by its key and its page index: when rows shown above it change underneath it, as live HDR
+   hides or shows them when the handover completes, the cursor follows the row to its new index) */
+static char pcm_cursor_key[48];
+static int pcm_cursor_at = -1;
 
 static int pcm_is_options(Ctx *c, uint64_t screen) {
     return screen && recomp_load64(c, screen) == PCM_OPTION_VTABLE;
@@ -533,6 +538,7 @@ static void pcm_switch(Ctx *c, uint64_t screen) {
     }
     pcm_page = pcm_go_page;
     if (pcm_page == PCM_STOCK) pcm_depth = 0;
+    pcm_cursor_at = -1, pcm_cursor_key[0] = 0;
     pcm_focus_want = pcm_go_pos > 0 ? pcm_go_pos : 0, pcm_focus_step = 0, pcm_focus_tries = 0, pcm_focus_top = -1, pcm_hold_row = -1;
     pcm_skip_dir = 0, pcm_fresh_page = !again;
     if (leaving) rx_pc_menu_save(), rx_pc_menu_ask_restart();
@@ -664,10 +670,58 @@ static void pcm_cursor(Ctx *c, uint64_t screen) {
 static int pcm_listening, pcm_input_quiet;
 static int pcm_held_stop;   /* (Left or Right held: no repeat until let go, the row's step having shown or hidden rows) */
 
+/* (the page's shown rows changed: the index the row with key moved to, or the same place clamped when that row is hidden;
+   -1 when the page's rows at the cursor did not change) */
+static int pcm_follow_row(int page, int at, int old_count, const char *key, int *new_count) {
+    int found = -1;
+    const int n = rx_pc_menu_locate(page, key && key[0] ? key : NULL, &found);
+    *new_count = n;
+    if (n <= 0) return -1;   /* (no lines: no backend, or a page this screen has no rows for) */
+    if (n == old_count) return found >= 0 && found != at ? found : -1;
+    if (found >= 0) return found;
+    if (at < 0) return 0;
+    return at < n ? at : n - 1;
+}
+/* (the page again with its rows as they are now, the cursor on row to (was at), the list's scroll shifted by the same
+   amount so the visible rows stay put) */
+static void pcm_repage(Ctx *c, uint64_t screen, int at, int to, int rows) {
+    const uint64_t list = recomp_load64(c, screen + 0x690);
+    const int top = list ? (int)recomp_load32(c, list + 0x9c) : -1;
+    pcm_held_stop = 1;
+    pcm_queue(pcm_page, to);
+    pcm_go_top = top >= 0 ? top + (to - at) : -1;
+    if (pcm_go_top < 0 && top >= 0) pcm_go_top = 0;
+    pcm_count = rows;
+    pcm_cursor_at = -1, pcm_cursor_key[0] = 0;
+}
+/* (the rows shown on the page changed under the cursor: live HDR hides or shows rows above it when the handover completes.
+   The cursor follows the row it was on by its key, and the list is filled again with the page as it is now. A remembered
+   row now hidden, or a page's own line with no key, keeps its place clamped as before) */
+static void pcm_sync_rows(Ctx *c, uint64_t screen) {
+    if (!hos_pcm_custom || pcm_queued || pcm_listening || pcm_focus_want >= 0) return;
+    const int option = pcm_focused_option(c, screen);
+    const int at = option >= PCM_ID ? option - PCM_ID : -1;
+    if (at < 0) {
+        pcm_cursor_at = -1, pcm_cursor_key[0] = 0;
+        return;
+    }
+    if (at != pcm_cursor_at) {
+        MkwVkPcItem it;
+        pcm_cursor_at = at;
+        pcm_cursor_key[0] = 0;
+        if (rx_pc_menu_item(pcm_page, at, &it) && it.key[0])
+            snprintf(pcm_cursor_key, sizeof pcm_cursor_key, "%s", it.key);
+    }
+    int n = 0;
+    const int to = pcm_follow_row(pcm_page, at, pcm_count, pcm_cursor_key, &n);
+    if (to >= 0) pcm_repage(c, screen, at, to, n);
+}
+
 void hos_pcm_open(Ctx *c, uint64_t screen) {
     if (!pcm_is_options(c, screen)) return;
     pcm_screen = screen;
     pcm_queued = 0, pcm_focus_want = -1, pcm_skip_dir = 0, pcm_listening = 0, pcm_input_quiet = 0;
+    pcm_cursor_at = -1, pcm_cursor_key[0] = 0;
     if (pcm_page != PCM_STOCK) {   /* (closed on a page of PC Settings: opened again on the game's list) */
         rx_pc_menu_save();
         pcm_page = PCM_STOCK, pcm_depth = 0;
@@ -751,20 +805,10 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
     }
     pcm_sound(c, screen, key == PCM_KEY_LEFT ? PCM_SND_LEFT : key == PCM_KEY_RIGHT ? PCM_SND_RIGHT
                        : key == PCM_KEY_X ? PCM_SND_DEFAULT : PCM_SND_DECIDE);
-    const int n = pcm_page_count(pcm_page);
-    if (n != pcm_count) {   /* (rows shown or hidden by the change: the page again, the cursor and the scroll where they were) */
-        const uint64_t list = recomp_load64(c, screen + 0x690);
-        int to = at < n ? at : n - 1;
-        MkwVkPcItem now;
-        if (had && before.key[0])
-            for (int i = 0; i < n; i++)
-                if (rx_pc_menu_item(pcm_page, i, &now) && !strcmp(now.key, before.key)) {
-                    to = i;
-                    break;
-                }
-        pcm_held_stop = 1;
-        pcm_queue(pcm_page, to);
-        pcm_go_top = list ? (int)recomp_load32(c, list + 0x9c) : -1;
+    int n = 0;
+    const int to = pcm_follow_row(pcm_page, at, pcm_count, had && before.key[0] ? before.key : NULL, &n);
+    if (to >= 0) {   /* (rows shown or hidden by the change: the page again, the cursor and the scroll where they were) */
+        pcm_repage(c, screen, at, to, n);
     } else {
         pcm_refresh(c, screen);
     }
@@ -863,8 +907,9 @@ void hos_pcm_frame(Ctx *c, uint64_t screen) {
     if (pcm_queued) {
         pcm_queued = 0;
         pcm_switch(c, screen);
-    } else if (hos_pcm_custom || pcm_focus_want >= 0) {
-        pcm_cursor(c, screen);
+    } else {
+        pcm_sync_rows(c, screen);
+        if (!pcm_queued && (hos_pcm_custom || pcm_focus_want >= 0)) pcm_cursor(c, screen);
     }
     if (pcm_listening && !rx_pc_menu_listen()) {
         pcm_listening = 0;

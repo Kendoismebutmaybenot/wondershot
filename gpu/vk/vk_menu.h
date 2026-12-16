@@ -206,6 +206,7 @@ int menu_setting(int index, MkwVkSetting* out);   // (the control bridge, host/c
 int menu_setting_set(const char* key, int value, MkwVkSetting* out);
 // (Wondershot) PC Settings, the game's own Options menu's page of these settings (vk_api.h MkwVkRenderer pc_menu_*)
 int pc_menu_item(int page, int index, MkwVkPcItem* out);
+int pc_menu_locate(int page, const char* key, int* index);
 int pc_menu_input(int page, int index, int input, int* open);
 const char* pc_menu_title(int page);
 int pc_menu_text(int page, int index, const char* text);
