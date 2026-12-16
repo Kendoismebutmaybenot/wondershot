@@ -210,6 +210,17 @@ int main(void) {
     // 1. 16:9 -> 21:9 -> 16:9 and 16:10 return every global and every view width bit-exactly to boot.
     boot("aspect=16:9\n", 2560, 1440, 0);
     const Snap base169 = snap();
+    // Review round 3: every applied live change logs the view-width rewiden result (hos_wonder_rewiden_view).
+    test_log[0] = 0;
+    apply_fixed(16.0 / 10.0);
+    assert(strstr(test_log, "live: view widths 0 of 5 rewiden (ratio 1.7778 -> 1.6000, factor 1.0000)"));
+    apply_fixed(16.0 / 9.0);
+    SNAP_EQ(base169, 0);
+    test_log[0] = 0;
+    apply_fixed(43.0 / 18.0);
+    assert(strstr(test_log, "live: view widths 5 of 5 rewiden (ratio 1.7778 -> 2.3889, factor 1.3438)"));
+    apply_fixed(16.0 / 9.0);
+    SNAP_EQ(base169, 0);
     apply_fixed(43.0 / 18.0);
     assert(hos_wonder_wide_size == size_of(3440, 1440));
     assert(hos_wide_ratio == (float)3440 / 1440 && hos_aspect_ratio == hos_wide_ratio);
@@ -363,7 +374,10 @@ int main(void) {
     // to another shape live even if the new shape itself would fit.
     boot("aspect=16:9\n", 2560, 1440, 0);
     wonder_wide_ui_available = 1, wonder_wide_ui_active = 0;
+    test_log[0] = 0;
     assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 0);
+    assert(strstr(test_log, "live: aspect change refused"));
+    assert(strstr(test_log, "view widths stay at ratio 1.7778"));
     assert(hos_wonder_aspect_set(0, 32.0 / 9.0) == 0);
     assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1);
     assert(hos_wonder_aspect_set(0, 16.0 / 9.0) == 1);

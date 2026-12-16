@@ -2097,11 +2097,18 @@ static void wonder_view_rect_set(float x, float y, float w, float h) {
 
 static void wonder_aspect_commit(uint32_t w, uint32_t h, int window_mode) {
     const float ratio = (float)w / (float)h;
+    const float was_ratio = wonder_view_ratio;
+    int rewiden = 0;
     if (wonder_image_size) {
         uint8_t *const ratio_address = A64_MEM + IMAGE_BASE + 0x2c71b14;
         memcpy(ratio_address, &ratio, sizeof ratio);
-        hos_wonder_rewiden_view(A64_MEM + IMAGE_BASE, wonder_image_size, wonder_view_ratio, ratio);
+        rewiden = hos_wonder_rewiden_view(A64_MEM + IMAGE_BASE, wonder_image_size, was_ratio, ratio);
     }
+    if (__atomic_load_n(&wonder_aspect_gen, __ATOMIC_RELAXED) != 0)   /* (a live change, not the boot call) */
+        hos_log("live: view widths %d of 5 rewiden (ratio %.4f -> %.4f, factor %.4f)",
+                rewiden, (double)was_ratio, (double)ratio, (double)hos_wonder_view_factor(ratio));
+    else
+        (void)rewiden;   /* (a build whose hos_log is compiled out, as the tests' fixture does) */
     wonder_view_ratio = ratio;
     wonder_tall_scale = window_mode ? hos_wonder_vertical_span(w, h) : 1.0f;
     wonder_view_factors(w, h);
@@ -2168,9 +2175,21 @@ int hos_wonder_aspect_set(int window_mode, double ratio) {
     hos_wonder_aspect_picture(base_w, base_h, ratio, &w, &h);
     if (!w || !h) return 0;
     if (hos_wonder_window_aspect) {
-        if (wonder_wide_ui_active) return 0;
-    } else if (wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h) != wonder_wide_ui_active) return 0;
-    if (!wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h)) return 0;
+        if (wonder_wide_ui_active) {
+            hos_log("live: aspect change refused: leaving Window mode needs a restart (view widths stay at ratio %.4f)",
+                    (double)wonder_view_ratio);
+            return 0;
+        }
+    } else if (wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h) != wonder_wide_ui_active) {
+        hos_log("live: aspect change refused: %s layout needs a restart (view widths stay at ratio %.4f)",
+                wonder_wide_ui_variant_for(w, h) ? "the new shape's wide UI" : "the wide UI", (double)wonder_view_ratio);
+        return 0;
+    }
+    if (!wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h)) {
+        hos_log("live: aspect change refused: %ux%u uses the wide UI layout and needs a restart (view widths stay at ratio %.4f)",
+                w, h, (double)wonder_view_ratio);
+        return 0;
+    }
     __atomic_store_n(&wonder_aspect_failed_logged, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&wonder_aspect_rebuild_target, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&wonder_aspect_rebuild_ok, 0, __ATOMIC_RELEASE);
