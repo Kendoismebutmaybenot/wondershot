@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace mkwvk { bool menu_hdr_on(); }   // (vk_menu.cpp: the HDR row on, Wondershot)
+namespace mkwvk { bool wonder_hdr_on(); }   // (vk_menu.cpp: the active Wonder HDR mode, live, Wondershot)
 namespace mkwvk::menu {
 
 namespace {
@@ -602,13 +602,14 @@ PageBuilder& PageBuilder::row(Setting s, Place p) {
         if (s.key)
             for (const char* k : not_in_wonder)
                 if (!strcmp(s.key, k)) return *this;
-        // (Wondershot) rows of the 8-bit scale pass, which HDR skips (it would clip the highlights): hidden while HDR is on
+        // (Wondershot) rows of the 8-bit scale pass, which active Wonder HDR skips (it would clip the highlights): hidden while
+        // HDR is really rendering (ACTIVE 2), not merely requested while a display/driver keeps SDR (live HDR)
         static const char* const not_with_hdr[] = {"sharpness", "crt_filter", "crt_lines", "upscaling"};
         if (s.key)
             for (const char* k : not_with_hdr)
                 if (!strcmp(s.key, k)) {
                     auto was = s.shown;
-                    s.shown = [was] { return !mkwvk::menu_hdr_on() && (!was || was()); };
+                    s.shown = [was] { return !mkwvk::wonder_hdr_on() && (!was || was()); };
                 }
     }
     if (s.kind == Kind::Toggle) s.lo = 0, s.hi = 1;
