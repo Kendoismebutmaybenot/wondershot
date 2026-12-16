@@ -440,6 +440,10 @@ static void host_slept_ns(int64_t out[2]) {
 int hos_wonder_view_value(const char *what, int normal);   /* (hos_main.c: private live-size spike) */
 int hos_wonder_aspect_generation(void);
 int hos_wonder_aspect_set(int window_mode, double ratio);
+int hos_wonder_aspect_failure_count(void);
+int hos_wonder_aspect_applied_window(void);
+int hos_wonder_aspect_applied_ratio(void);
+extern int hos_wonder_window_aspect;
 static int host_wonder_aspect_set(int window_mode, double ratio) {
 #if !defined(A64_MEM_ZERO)
     return hos_wonder_aspect_set(window_mode, ratio);
@@ -449,8 +453,12 @@ static int host_wonder_aspect_set(int window_mode, double ratio) {
 #endif
 }
 static int host_ab_value(const char *name, int normal) {
-    if (name[0] == 'W' && !strcmp(name, "WONDER_WINDOW_LIVE")) return hos_wonder_live_pixels() != 0;
+    if (name[0] == 'W' && !strcmp(name, "WONDER_WINDOW_LIVE"))
+        return hos_wonder_window_aspect && hos_wonder_live_pixels() != 0;
     if (name[0] == 'W' && !strcmp(name, "WONDER_ASPECT_GEN")) return hos_wonder_aspect_generation();
+    if (name[0] == 'W' && !strcmp(name, "WONDER_ASPECT_FAILED")) return hos_wonder_aspect_failure_count();
+    if (name[0] == 'W' && !strcmp(name, "WONDER_ASPECT_APPLIED_WINDOW")) return hos_wonder_aspect_applied_window();
+    if (name[0] == 'W' && !strcmp(name, "WONDER_ASPECT_APPLIED_RATIO")) return hos_wonder_aspect_applied_ratio();
     if (name[0] == 'W' && !strncmp(name, "WONDER_VIEW_", 12)) return hos_wonder_view_value(name + 12, normal);
     return hos_ab_value(name, normal);
 }

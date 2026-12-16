@@ -789,6 +789,19 @@ std::string aspect_key_read;   // (the saved aspect= line, "" when absent)
 double aspect_saved_ratio = 16.0 / 9.0;
 int aspect_saved_ratio_valid = 0;
 std::string aspect_saved_shape;
+/* (Wondershot live aspect) The row's value the host has applied, and the one it accepted and is applying at the next frame
+   boundary: a live apply that fails rolls the row and its saved value back to the applied one. */
+static int aspect_applied_value = -1;
+static double aspect_applied_saved_ratio = 16.0 / 9.0;
+static int aspect_applied_saved_valid = 0;
+static std::string aspect_applied_saved_shape;
+static int aspect_pending_value = -1;
+static int aspect_pending_window = 0;
+static double aspect_pending_ratio = 0.0;
+static double aspect_pending_saved_ratio = 16.0 / 9.0;
+static int aspect_pending_saved_valid = 0;
+static std::string aspect_pending_saved_shape;
+static int aspect_failures_seen = -1;
 static std::string aspect_ratio_shape_name(double r) {
     return dm::ratio_name({(uint32_t)(r * 10000.0 + 0.5), 10000});
 }
@@ -837,7 +850,14 @@ static int aspect_publish_live(int v) {
         aspect_saved_ratio_valid = 0, aspect_saved_shape.clear();
     }
     if (!host || host->version < 52 || !host->wonder_aspect_set) return 0;
-    return host->wonder_aspect_set(window ? 1 : monitor ? 2 : 0, r) != 0;
+    if (!host->wonder_aspect_set(window ? 1 : monitor ? 2 : 0, r)) return 0;
+    aspect_pending_value = v;
+    aspect_pending_window = window ? 1 : 0;
+    aspect_pending_ratio = window ? 0.0 : monitor ? aspect_shape_ratio(v) : r;
+    aspect_pending_saved_ratio = aspect_saved_ratio;
+    aspect_pending_saved_valid = aspect_saved_ratio_valid;
+    aspect_pending_saved_shape = aspect_saved_shape;
+    return 1;
 }
 /// (longshot) The Aspect ratio and Output resolution rows' ends from the screen's sizes and the player's own (known once the
 /// options and HOS_OUTPUT_RES are read), and the Aspect ratio of the size chosen: a size of a shape of its own is that shape,
@@ -892,6 +912,12 @@ void outputs_sync() {
         }
     }
     output_started = opts.output_res;
+    aspect_applied_value = opts.ultrawide;
+    aspect_applied_saved_ratio = aspect_saved_ratio;
+    aspect_applied_saved_valid = aspect_saved_ratio_valid;
+    aspect_applied_saved_shape = aspect_saved_shape;
+    aspect_pending_value = -1;
+    aspect_failures_seen = -1;
     std::string list;
     for (const dm::Shape& s : shapes) list += (list.empty() ? "" : ", ") + s.name;
     logf("vk: the Output resolution's sizes: %d (%s, with the common sizes of their shapes, and the game's own)%s; shapes %s",
@@ -1417,6 +1443,50 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         restart_state.note(now);
     }
     if (keep) save();
+}
+
+/* (Wondershot live aspect) Poll the host's applied aspect state: confirm an accepted change once it is the applied picture,
+   and roll the row and its saved value back to the last applied one when the host reports that the apply failed. */
+void aspect_live_tick() {
+    if (!host || host->version < 52 || !host->ab_value) return;
+    const int failed = host->ab_value("WONDER_ASPECT_FAILED", 0);
+    if (aspect_failures_seen < 0) {
+        aspect_failures_seen = failed;
+        return;
+    }
+    if (failed != aspect_failures_seen) {
+        aspect_failures_seen = failed;
+        aspect_pending_value = -1;
+        if (aspect_applied_value < 0 || opts.ultrawide == aspect_applied_value) return;
+        opts.ultrawide = aspect_applied_value;
+        aspect_saved_ratio = aspect_applied_saved_ratio;
+        aspect_saved_ratio_valid = aspect_applied_saved_valid;
+        aspect_saved_shape = aspect_applied_saved_shape;
+        for (Row& r : rows)
+            if (r.value == &opts.ultrawide) {
+                const int slot = restart_slot_of(r);
+                if (slot >= 0) restart_state.restart_value(slot, aspect_applied_value);
+            }
+        int now[mr::kMax];
+        restart_values(now);
+        restart_state.note(now);
+        menu_refresh = true;
+        logf("menu: live Aspect ratio change failed; kept %s", aspect_shape(aspect_applied_value).c_str());
+        save();
+        return;
+    }
+    if (aspect_pending_value < 0) return;
+    const int aw = host->ab_value("WONDER_ASPECT_APPLIED_WINDOW", 0);
+    const int ar = host->ab_value("WONDER_ASPECT_APPLIED_RATIO", 0);
+    const double ratio = ar / 1e6;
+    if (aw != aspect_pending_window) return;
+    if (!aspect_pending_window &&
+        !(aspect_pending_ratio > 0.0 && fabs(ratio / aspect_pending_ratio - 1.0) < 1e-4)) return;
+    aspect_applied_value = aspect_pending_value;
+    aspect_applied_saved_ratio = aspect_pending_saved_ratio;
+    aspect_applied_saved_valid = aspect_pending_saved_valid;
+    aspect_applied_saved_shape = aspect_pending_saved_shape;
+    aspect_pending_value = -1;
 }
 
 static bool request_native_preview(Out target, bool from_field) {
@@ -5389,6 +5459,7 @@ void menu_tick() {
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
+    aspect_live_tick();   // (Wondershot live aspect: confirm or roll back a live change)
     game_lang_tick();
     outputs_follow_screen();
     if (const uint64_t size = output_preview_take_rebuilt_size())

@@ -1956,6 +1956,7 @@ static volatile double wonder_aspect_req_ratio = 16.0 / 9.0;
 static volatile int wonder_aspect_req_window;
 static volatile uint32_t wonder_aspect_gen;
 static volatile int wonder_aspect_failed_logged;
+static volatile uint32_t wonder_aspect_failures;
 static volatile int wonder_aspect_rebuild_ok;
 static volatile uint64_t wonder_aspect_rebuild_target;
 /* wide_ui: available when the game folder carries the generated layouts, active when this boot loaded them. Neither can
@@ -2082,6 +2083,17 @@ static void wonder_view_factors(uint32_t w, uint32_t h) {
     wonder_view_w = tall * ((float)w / h) * (9.0f / 16.0f);
 }
 void hos_wonder_view_boot(uint32_t w, uint32_t h) { wonder_view_factors(w, h); }
+/* Where the game's own 16:9 view sits in the picture, as fractions of it (left, top, width, height; y down), and the present
+   it was set at: the renderer maps the layout UI that belongs to the world (speech bubbles, the iris) onto it during play
+   (gpu/vk/vk_draw.cpp, through MkwVkHost.ab_value "WONDER_VIEW_*", host/rx_backend.c). Not set for some presents (a menu,
+   a load: the camera does not run): stale, and the UI stays centred. */
+static volatile float wonder_view_rect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+static volatile int64_t wonder_view_rect_at = -1000;
+static void wonder_view_rect_set(float x, float y, float w, float h) {
+    extern volatile LONG64 hos_present_count;
+    wonder_view_rect[0] = x, wonder_view_rect[1] = y, wonder_view_rect[2] = w, wonder_view_rect[3] = h;
+    __atomic_store_n(&wonder_view_rect_at, (int64_t)hos_present_count, __ATOMIC_RELEASE);
+}
 
 static void wonder_aspect_commit(uint32_t w, uint32_t h, int window_mode) {
     const float ratio = (float)w / (float)h;
@@ -2097,6 +2109,11 @@ static void wonder_aspect_commit(uint32_t w, uint32_t h, int window_mode) {
     hos_wide_out = hos_wonder_wide_size;
     hos_wide_ratio = ratio;
     hos_aspect_ratio = ratio;
+    hos_wonder_window_aspect = window_mode;
+    if (!window_mode) {   /* (leaving Window mode: the camera and layout UI go back to the whole picture) */
+        wonder_span_169 = 0.0f;
+        wonder_view_rect_set(0.0f, 0.0f, 1.0f, 1.0f);
+    }
     __atomic_store_n(&wonder_aspect_last_w, w, __ATOMIC_RELEASE);
     __atomic_store_n(&wonder_aspect_last_h, h, __ATOMIC_RELEASE);
     wonder_aspect_last_ratio = ratio;
@@ -2128,6 +2145,9 @@ uint64_t hos_wonder_aspect_target_now(void) {
 #endif
 }
 int hos_wonder_aspect_generation(void) { return (int)__atomic_load_n(&wonder_aspect_gen, __ATOMIC_ACQUIRE); }
+int hos_wonder_aspect_failure_count(void) { return (int)__atomic_load_n(&wonder_aspect_failures, __ATOMIC_ACQUIRE); }
+int hos_wonder_aspect_applied_window(void) { return (int)__atomic_load_n(&wonder_aspect_last_window, __ATOMIC_ACQUIRE); }
+int hos_wonder_aspect_applied_ratio(void) { return (int)(wonder_aspect_last_ratio * 1e6 + 0.5); }
 
 /* Publish a live aspect choice from the menu (host/rx_backend.c MkwVkHost.wonder_aspect_set). Returns 1 when the live
    path can match a fresh launch at that choice; 0 when the change keeps its restart prompt (Window mode, or layouts the
@@ -2967,17 +2987,6 @@ void hos_wonder_cam_bounds(Ctx *c) {   /* after 0x8043e238: the position the cam
     }
 }
 static float wonder_clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
-/* Where the game's own 16:9 view sits in the picture, as fractions of it (left, top, width, height; y down), and the present
-   it was set at: the renderer maps the layout UI that belongs to the world (speech bubbles, the iris) onto it during play
-   (gpu/vk/vk_draw.cpp, through MkwVkHost.ab_value "WONDER_VIEW_*", host/rx_backend.c). Not set for some presents (a menu,
-   a load: the camera does not run): stale, and the UI stays centred. */
-static volatile float wonder_view_rect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
-static volatile int64_t wonder_view_rect_at = -1000;
-static void wonder_view_rect_set(float x, float y, float w, float h) {
-    extern volatile LONG64 hos_present_count;
-    wonder_view_rect[0] = x, wonder_view_rect[1] = y, wonder_view_rect[2] = w, wonder_view_rect[3] = h;
-    __atomic_store_n(&wonder_view_rect_at, (int64_t)hos_present_count, __ATOMIC_RELEASE);
-}
 int hos_wonder_view_value(const char *what, int normal) {   /* (millionths; AGE: presents since it was set) */
     extern volatile LONG64 hos_present_count;
     if (!strcmp(what, "AGE")) return (int)(hos_present_count - __atomic_load_n(&wonder_view_rect_at, __ATOMIC_ACQUIRE));
@@ -2999,6 +3008,10 @@ static float wonder_display_axis(float logic, float want, float half, float half
     return wonder_clampf(at, logic - room, logic + room);
 }
 void hos_wonder_cam_view(Ctx *c) {   /* after 0x8043cd50: s0 top, s1 bottom, s2 left, s3 right, relative to the eye; x21 the camera */
+    if (!hos_wonder_window_aspect) {   /* (fixed aspect: the game's own camera, the view rect is the whole picture) */
+        wonder_view_rect_set(0.0f, 0.0f, 1.0f, 1.0f);
+        return;
+    }
     float top, bottom, left, right;
     memcpy(&top, c->vreg[0], 4), memcpy(&bottom, c->vreg[1], 4), memcpy(&left, c->vreg[2], 4), memcpy(&right, c->vreg[3], 4);
     const float hh_169 = 0.5f * wonder_span_169, hw_169 = hh_169 * (16.0f / 9.0f);
@@ -3151,6 +3164,7 @@ static void wonder_aspect_fail(Ctx *c, uint64_t want, const char *why, uint32_t 
     __atomic_store_n(&wonder_aspect_req_window, __atomic_load_n(&wonder_aspect_last_window, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
     __atomic_store_n(&wonder_live_applied, last ? last : want, __ATOMIC_RELEASE);
     __atomic_store_n(&wonder_live_applied_window, ready, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&wonder_aspect_failures, 1u, __ATOMIC_RELEASE);
     if (!__atomic_exchange_n(&wonder_aspect_failed_logged, 1, __ATOMIC_RELAXED))
         hos_log("live: aspect apply failed (%s): wanted %ux%u (window textures %ux%u), kept %ux%u", why, w, h,
                 (unsigned)ready, (unsigned)(ready >> 32), lw, lh);
