@@ -5778,6 +5778,7 @@ void menu_tick() {
                 // is, with its row of context, the top row slid down under a cursor that stayed put, and the next click took
                 // the row above: picking the Upscaler changed the Output resolution, and the menu asked to restart)
                 sel = hit.index, scrolled_to[cur_tab] = sel, changed = true;
+                if (cur_tab != TAB_MODS) remember_tab_selection(cur_tab);   // (or sync_tab_selection takes it back)
             }
             if ((ptr.pressed & HOS_MOUSE_LEFT) && drag_row < 0) {
                 if (hit.part == menu_hit::kTabPrev) tab_left = true;

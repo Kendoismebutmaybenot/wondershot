@@ -75,6 +75,9 @@ Main settings are listed in menu order, followed by selected Debug and Cheats op
 |  | Custom output size | A size of your own, typed as `<width>x<height>` (most changes apply after a restart) | None |
 |  | Profile | Docked or Handheld (after a restart) | Docked |
 |  | Anti-aliasing | Off or SMAA | Off |
+|  | Upscaling | Off or NVIDIA DLSS (shown only where DLSS runs) | Off |
+|  | DLSS Quality | Ultra Quality, Quality, Balanced, Performance, Ultra Performance, DLAA (with DLSS on) | Quality |
+|  | DLSS Model | Preset M, K, L or J; when the NVIDIA driver forces another, that preset is shown with your choice beside it (with DLSS on) | Preset M |
 |  | Sharpness | 0% to 100%, in steps of 10 (when supported by the scaler) | 0% |
 |  | Game frame rate cap | 30, 60 (the console's), 90, 120, 144, 165, 240, Uncapped (changes at once) | 60 |
 |  | NVIDIA Reflex | Off, On, On + Boost (shown only on NVIDIA GPUs with `VK_NV_low_latency2`) | Off |
