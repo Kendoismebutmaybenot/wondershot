@@ -5182,10 +5182,20 @@ void texture_window_formats_changed(const uint64_t* gpus, const int32_t* formats
         // (the GPU may still be reading/writing the old image in recorded work: deferred destruction until its value ends)
         tex->last_value = std::max(tex->last_value, rec_value);
         watch_tex(tex, "window texture format changed");
+        if (remade_log_on()) {   // (as dead_targets_sweep / the eviction: no stale Texture* left in the remade map)
+            std::lock_guard lk(evicted_mu);
+            if (evicted_at.size() > 20000) evicted_at.clear();   // (a bound: only the recent ones matter)
+            evicted_at[evicted_key(tex->gpu, tex->width, tex->height, tex->nvn_format)] = {frame_no, tex->gpu_written};
+            remade.erase(tex);
+        }
         if (present_source == tex) present_source = nullptr;
         destroy_later(*tex, completed_value);
-        forget_gpu(tex);
+        forget_gpu(tex);   // (by_gpu, the virtual-pool list, the reuse freed list: reuse_drop)
         gone.insert(tex);
+    }
+    {   // (a retiring reuse image whose Texture* this drops must leave reuse_gone too: no dangling pointer)
+        std::lock_guard lk(reuse_mu);
+        std::erase_if(reuse_gone, [&](Texture* t) { return gone.count(t) != 0; });
     }
     rendered_forget(gone);
     for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {

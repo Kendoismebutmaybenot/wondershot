@@ -990,7 +990,9 @@ int system_hdr_on(std::string* display);
 namespace {
 std::atomic<uint32_t> hdr_swap_state_bits{0};
 std::atomic<int> hdr_swap_want{0};
+std::atomic<bool> hdr_startup_settled_flag{false};
 }
+bool hdr_startup_settled() { return hdr_startup_settled_flag.load(std::memory_order_acquire); }
 HdrSwapState hdr_swap_state_load() {
     const uint32_t b = hdr_swap_state_bits.load(std::memory_order_acquire);
     HdrSwapState s;
@@ -1246,19 +1248,18 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     }
     reflex_swapchain_info(ci);   // (NVIDIA Reflex: latency mode on)
     // (Wondershot live HDR) The HDR10 attempt that failed goes back to SDR here: the old chain is already retired (oldSwapchain),
-    // so a working SDR chain at the same size replaces it, one attempt only, and HDR stays off (active 0) with the reason.
+    // so a working SDR chain at the same size replaces it. Exactly one retry: hdr_swapchain_want() is set to 0 before the
+    // recursive call, so that call loads hdr_want == 0 and its own failed_hdr_fallback returns false at once (never recurses
+    // again). HDR stays off (active 0, dev.hdr false) with the reason published consistently whether the SDR retry works or not.
+    // The caller (present_image_with_trial / hdr_startup_publish) logs the outcome, so this logs no contradictory line itself.
     auto failed_hdr_fallback = [&]() -> bool {
-        if (!hdr_want || hdr_want == -1) return false;
-        logf("vk: HDR: the HDR10 swapchain could not be created: falling back to SDR");
+        if (!hdr_want) return false;
         hdr_swapchain_set_want(0);
-        if (!create_swapchain(width, height)) {
-            hdr_swap_state_publish({0, false, hdr_sdr_swapchain_failed});
-            dev.hdr_sdr_why = hdr_sdr_swapchain_failed;
-            return false;
-        }
+        const bool made_sdr = create_swapchain(width, height);
         hdr_swap_state_publish({0, false, hdr_sdr_swapchain_failed});
+        dev.hdr = false;
         dev.hdr_sdr_why = hdr_sdr_swapchain_failed;
-        return true;
+        return made_sdr;
     };
     VkSwapchainKHR sc;
     if (dev.swapchain) fg_latency_swapchain_gone();   // (oldSwapchain: RX_VK_FG_LATENCY_LOG's waits on it end first)
@@ -2001,7 +2002,8 @@ void hdr_startup_publish() {
         if (req != 0 && s.sdr_why == hdr_sdr_none) s.sdr_why = hdr_sdr_unknown;
         hdr_swapchain_set_want(0);
         if (req != 0)
-            logf("vk: HDR: on requested (mode %d), but this display has no HDR10 swapchain: staying SDR (startup)", req);
+            logf("vk: HDR: on requested (mode %d), but %s: staying SDR (startup)", req,
+                 s.sdr_why == hdr_sdr_swapchain_failed ? "the HDR10 swapchain could not be created" : "this display has no HDR10 swapchain");
     } else {
         s.active = req == 2 ? 2 : req == 1 ? 1 : 0;
         s.swap_hdr = true, s.sdr_why = hdr_sdr_none;
@@ -2009,6 +2011,9 @@ void hdr_startup_publish() {
     }
     hdr_swap_state_publish(s);
     menu_hdr_set_replay(s.active == 2 ? 2 : 0);
+    // (only now may the host option answer its opinion: before this the host keeps its ini-based startup choice untouched,
+    // so a saved-On launch makes no startup flip back and forth)
+    hdr_startup_settled_flag.store(true, std::memory_order_release);
     logf("vk: HDR: active mode %d at startup (%s)", s.active, s.active == 2 ? "Wonder HDR" : s.active == 1 ? "legacy HDR10" : "SDR");
 }
 } // namespace

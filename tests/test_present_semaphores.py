@@ -123,7 +123,7 @@ void hdr_swapchain_set_want(int v) { hdr_want_global = v > 0 ? 2 : 0; }
 int hdr_system_state(std::string*) { return -1; }
 uint64_t hdr_window_id() { return 1; }
 int64_t presents=0;
-thread_local VkFormat present_source_format=VK_FORMAT_UNDEFINED;
+std::atomic<bool> present_wonder_hdr{false};
 int menu_hdr_requested() { return opts.hdr; }
 void menu_hdr_set_replay(int) {}
 bool wonder_hdr_on() { return false; }
@@ -254,6 +254,8 @@ bool present_with_result(VkResult res, bool dedicated) {
     return true;
 }
 void present_begin() {
+    VkImage src = 0;
+    (void)src;
 ''' + begin + r'''
     if(!dev.swapchain || !chains.count(dev.swapchain) || retired.count(dev.swapchain))bad_chain=true;
     ++acquires; // The real prefix must return before the frame fence/acquire on failure.

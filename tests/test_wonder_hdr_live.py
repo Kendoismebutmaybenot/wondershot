@@ -59,14 +59,30 @@ def main():
         raise SystemExit("FAIL: create_swapchain / retire_swapchain do not keep HDR inactive until/without an HDR10 chain")
     if "present_wonder_hdr.store(tex && dev.hdr && shown_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32" not in replay:
         raise SystemExit("FAIL: present Wonder HDR is not keyed on the presented texture's format")
+    if "present_source_format" in replay:
+        raise SystemExit("FAIL: dead thread_local present_source_format is still present")
+    if "const bool presented_float = src && present_wonder_hdr.load(std::memory_order_relaxed);" not in replay:
+        raise SystemExit("FAIL: presented_float is not derived from the presented content (present_wonder_hdr + src)")
+    if "hdr_target == 0 && hdr_st.swap_hdr && src && !presented_float" not in replay:
+        raise SystemExit("FAIL: a no-source / float present can still finish an On->Off handover")
     if "const int hdr_mode = wonder_hdr ? 2 : native_pq ? 1 : legacy_hdr ? 0 : 3;" not in replay:
         raise SystemExit("FAIL: present encode modes (2 Wonder, 1 PQ, 0 legacy, 3 plain SDR-in-HDR) are not selected")
+    if "if (!hdr_startup_settled()) return -1;" not in replay or \
+            "hdr_startup_settled_flag.store(true, std::memory_order_release);" not in main_cpp:
+        raise SystemExit("FAIL: HOS_OPT_WONDER_HDR_WINDOW does not answer -1 until startup ACTIVE is settled")
+    if "hdr_startup_publish()" not in main_cpp:
+        raise SystemExit("FAIL: startup ACTIVE publish is missing")
     if "if (pc.mode >= 2.5)" not in (ROOT / "gpu/vk/shaders/hdr_encode.comp").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: hdr_encode.comp has no plain SDR-in-HDR handover mode")
     if "s.active == 2 && s.swap_hdr" not in replay or "s.active == 2 && s.swap_hdr" not in (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: HOS_OPT_HDR_NATIVE / window ask do not follow the ACTIVE snapshot")
     if "texture_window_formats_changed" not in texture or "it->second->key_cls == want_cls" not in texture:
         raise SystemExit("FAIL: window format flip does not drop/ignore old-format cached images")
+    win = function_at(texture, "void texture_window_formats_changed(")
+    for part in ("if (remade_log_on())", "remade.erase(tex);", "std::erase_if(reuse_gone", "destroy_later(*tex, completed_value);",
+                 "forget_gpu(tex);", "rendered_forget(gone);", "if (present_source == tex) present_source = nullptr;"):
+        if part not in win:
+            raise SystemExit("FAIL: window format drop misses per-Texture* bookkeeping: " + part)
     if "registrations_window_formats" not in (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: window format flip does not update registered descriptors in order")
 
@@ -137,6 +153,8 @@ int main() {
 
         # ---- failed HDR create falls back to SDR with ACTIVE off ----
         lam = function_at(main_cpp, "auto failed_hdr_fallback = [&]() -> bool {") + ";"
+        if "hdr_want == -1" in lam or "logf(" in lam:
+            raise SystemExit("FAIL: failed_hdr_fallback keeps the dead -1 check or logs a second contradictory line")
         source = r"""
 #include <cassert>
 #include <cstdint>
@@ -215,6 +233,43 @@ int main() {
 """
         source = source.replace("HB", hb).replace("HV", hv)
         compile_run(cxx, source, tmp, "variant")
+
+        # ---- the hdr/ override directory is listed once, not fopen'd on every pick ----
+        hk = function_at(shader, "std::unordered_set<uint64_t> hdr_override_keys() {")
+        hf = function_at(shader, "bool frag_override_file_hdr(uint64_t key) {")
+        if "fopen" in hf:
+            raise SystemExit("FAIL: frag_override_file_hdr still opens a file on every pick")
+        cwd = Path(tmp) / "override_cwd"
+        (cwd / "shader_overrides/hdr").mkdir(parents=True)
+        (cwd / "shader_overrides/hdr/00000000000000ab.frag.spv").write_bytes(b"x")
+        (cwd / "shader_overrides/hdr/00000000000000CD.frag.spv").write_bytes(b"x")
+        (cwd / "shader_overrides/hdr/not-a-key.frag.spv").write_bytes(b"x")
+        source = r"""
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <unordered_set>
+HK
+HF
+int main() {
+    assert(frag_override_file_hdr(0xabull));
+    assert(frag_override_file_hdr(0xcdull));
+    assert(!frag_override_file_hdr(0x1234ull));
+    // (the directory was listed once: removing the file afterward leaves the cached answer)
+    std::filesystem::remove("shader_overrides/hdr/00000000000000ab.frag.spv");
+    assert(frag_override_file_hdr(0xabull));
+    std::puts("PASS: hdr/ override keys are cached (one directory listing, no per-pick fopen)");
+    return 0;
+}
+"""
+        source = source.replace("HK", hk).replace("HF", hf)
+        src = Path(tmp) / "override_cache.cpp"
+        exe = Path(tmp) / ("override_cache.exe" if os.name == "nt" else "override_cache")
+        src.write_text(source, encoding="utf-8")
+        subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], cwd=cwd, check=True)
 
     if "p->key_base = base_key;" not in shader or "p->hdr_variant = hdr_override;" not in shader or \
             "p.key_base ? p.key_base : p.key" not in shader or "frag_override(p.key_base ? p.key_base : p.key, p.hdr_variant, fspirv)" not in shader:

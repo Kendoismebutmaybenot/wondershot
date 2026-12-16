@@ -4730,7 +4730,6 @@ bool write_png(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
 
 // (do_present: the game's picture is already HDR10, Native HDR taken. Read by present_image, and by vk_dlss.cpp, whose
 // feature is made for HDR colour while it is)
-thread_local VkFormat present_source_format = VK_FORMAT_UNDEFINED;   // (the presented texture's format, set from shown_format)
 std::atomic<bool> present_native_pq{false};
 // (Wonder build) HDR on and the window picture the float one (host/nvn_native.c wonder_hdr_window): SW1-style highlights,
 // mapped by hdr_encode.comp mode 2
@@ -5503,7 +5502,6 @@ void do_present(const nvn_tex* t, const int crop_in[4], uint64_t native_generati
         // would be a view of an RGBA8 image and take the SDR expansion, a flat, grey picture. The image's format is not asked as well:
         // an image first made as RGB10A2 under an RGBA8 picture would take an SDR picture for PQ)
         const VkFormat shown_format = t ? vk_format(t->d.format).format : VK_FORMAT_UNDEFINED;
-        present_source_format = shown_format;
         present_native_pq.store(tex && dev.hdr && menu_hdr_running() == 2 && shown_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32,
                                 std::memory_order_relaxed);
         // (Wondershot live HDR) The presented picture's format is the truth for its encode (a float window is Wonder's mode 2
@@ -6301,8 +6299,6 @@ static bool acquire_fence_ready() {
 }
 
 void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb, bool allow_scale) {
-    present_source_format = present_wonder_hdr.load(std::memory_order_relaxed) ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
-                                                                               : VK_FORMAT_UNDEFINED;
     present_image_with_trial(src, sw, sh, crop, view, source_srgb, allow_scale, {});
 }
 
@@ -6370,8 +6366,11 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     static int64_t hdr_pending_since = -1;
     const int hdr_req = menu_hdr_requested();
     const int hdr_target = hdr_req == 0 ? 0 : (hdr_req == 1 ? 1 : 2);
-    // (the presented texture's format, set by do_present from t->d.format (shown_format): the present-side content truth)
-    const bool presented_float = present_source_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    // (What is actually being presented: do_present stores present_wonder_hdr from the presented texture's format (and dev.hdr)
+    // for the game's own picture, which is also the content frame generation's made frames carry. A no-source present (the
+    // start-up screen, vk_main.cpp present_image(nullptr, ...)) is not game content: it can neither be float nor prove the
+    // window textures flipped back to SDR, so it can neither finish an On->Off handover early nor be mistaken for SDR content)
+    const bool presented_float = src && present_wonder_hdr.load(std::memory_order_relaxed);
     HdrSwapState hdr_st = hdr_swap_state_load();
     if (hdr_target != hdr_st.active && hdr_pending_since < 0) hdr_pending_since = presents;
     bool hdr_off_ready = false, hdr_attempt_on = false;
@@ -6382,7 +6381,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         HdrSwapState ns = hdr_st;
         ns.active = 0, ns.sdr_why = hdr_sdr_none;
         hdr_swap_state_publish(ns);
-        logf("vk: HDR: off requested (mode %d), active off: content returns to SDR at the next guest frame boundary", hdr_req);
+        logf("vk: HDR: off requested (mode %d): active off; waiting for the game's next frame to flip the window textures to "
+             "SDR, then the SDR swapchain replaces the HDR10 one", hdr_req);
         hdr_st = hdr_swap_state_load();
     } else if (hdr_target != 0 && hdr_st.active != 0 && hdr_st.active != hdr_target) {
         // (a hand-edited legacy 1 changing to/from 2 without leaving HDR10: no swapchain change, content follows the host flip)
@@ -6390,13 +6390,14 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         ns.active = hdr_target, ns.sdr_why = hdr_sdr_none;
         hdr_swap_state_publish(ns);
         hdr_swapchain_set_want(1);
-        logf("vk: HDR: active mode %d (requested %d), no swapchain change after %lld frames", hdr_target, hdr_req,
+        logf("vk: HDR: active mode %d (requested %d), no swapchain change after %lld frames; waiting for the game's next frame "
+             "to apply the window content mode", hdr_target, hdr_req,
              (long long)(hdr_pending_since >= 0 ? presents - hdr_pending_since : 0));
         hdr_st = hdr_swap_state_load();
         hdr_pending_since = -1;
     }
-    if (hdr_target == 0 && hdr_st.swap_hdr && !presented_float) {
-        // (On->Off handover done: once the presented picture is SDR again (RGBA8), the SDR swapchain replaces the HDR10 one)
+    if (hdr_target == 0 && hdr_st.swap_hdr && src && !presented_float) {
+        // (On->Off handover done: once a game picture present is SDR again (RGBA8), the SDR swapchain replaces the HDR10 one)
         hdr_off_ready = true;
         hdr_swapchain_set_want(0);
     }
@@ -6407,7 +6408,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             ns.active = hdr_target, ns.sdr_why = hdr_sdr_none;
             hdr_swap_state_publish(ns);
             hdr_swapchain_set_want(1);
-            logf("vk: HDR: switched on live (HDR10 chain already installed), mode %d after %lld frames", hdr_target,
+            logf("vk: HDR: switched on live (HDR10 chain already installed), mode %d after %lld frames; waiting for the game's "
+                 "next frame to flip the window textures to R11G11B10F", hdr_target,
                  (long long)(hdr_pending_since >= 0 ? presents - hdr_pending_since : 0));
             hdr_gate = HdrRetryGate{};
             hdr_pending_since = -1;
@@ -6447,7 +6449,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                 hdr_swapchain_set_want(0);   // (the existing swap_resize path recovers SDR; HDR retries only on a change)
                 hdr_retry_gate_store(hdr_gate, hdr_req, width, height, presents);
                 if (hdr_active_before != 0 || hdr_attempt_on)
-                    logf("vk: HDR: swapchain recreation failed%s: staying SDR", hdr_attempt_on ? " (HDR10 requested)" : " (HDR10 active)");
+                    logf("vk: HDR: swapchain recreation failed%s: HDR stays off", hdr_attempt_on ? " (HDR10 requested)" : " (HDR10 active)");
             }
             output_preview_path.store(false, std::memory_order_release);
             // Retry without replacing a newer resize published while recreation was in progress.
@@ -6463,7 +6465,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                 hdr_swap_state_publish(ns);
                 hdr_swapchain_set_want(1);
                 const int64_t frames = hdr_pending_since >= 0 ? presents - hdr_pending_since : 0;
-                logf("vk: HDR: switched on live (HDR10 surface format %d), requested %d now active %d after %lld frames",
+                logf("vk: HDR: switched on live (HDR10 surface format %d), requested %d now active %d after %lld frames; waiting "
+                     "for the game's next frame to flip the window textures to R11G11B10F",
                      (int)dev.swap_format, hdr_req, hdr_target, (long long)frames);
                 hdr_gate = HdrRetryGate{};
                 hdr_pending_since = -1;
@@ -6661,7 +6664,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // image: a blit converts from the image's own format, not the picture's)
     const bool native_pq = present_native_pq.load(std::memory_order_relaxed);
     // (Wonder HDR: never through the 8-bit scale pass, which would clip the highlights; the HDR pass resamples it itself)
-    const bool wonder_hdr = present_wonder_hdr.load(std::memory_order_relaxed);
+    const bool wonder_hdr = presented_float;
     // (Wondershot live HDR) On an HDR10 swapchain: mode 2 for Wonder's float picture, 1 for the game's own PQ, 0 only for the
     // hand-edited legacy active 1 (SDR expanded, as before), else 3: a plain SDR-in-HDR handover frame (stays plain SDR at paper
     // white, no expansion and no HDR grading), between the swapchain switch and the guest's window-texture flip
@@ -8445,6 +8448,14 @@ int jitter_option(int id) {
     return (int)(d ? d : fsr3_inputs::jitter_size(axis));
 }
 
+// (Wondershot live HDR) The host's HOS_OPT_WONDER_HDR_WINDOW answer: -1 ("no opinion yet") until hdr_startup_publish has
+// settled ACTIVE after the first swapchain. A saved-On launch therefore keeps the ini-based float window textures the startup
+// path made untouched until ACTIVE is known; a saved-On launch on a display without HDR10 then flips back to SDR once.
+int wonder_hdr_window_option() {
+    if (!hdr_startup_settled()) return -1;
+    return wonder_hdr_window_wanted() ? 1 : 0;
+}
+
 void fill_replay_table(MkwVkRenderer& t) {
     t.stats = stats;
     t.nvn_submit = submit;
@@ -8479,7 +8490,7 @@ void fill_replay_table(MkwVkRenderer& t) {
             const HdrSwapState s = hdr_swap_state_load();   // (Wondershot live HDR: ACTIVE, never the requested row)
             return s.active == 2 && s.swap_hdr;
         }
-        if (id == HOS_OPT_WONDER_HDR_WINDOW) return wonder_hdr_window_wanted() ? 1 : 0;
+        if (id == HOS_OPT_WONDER_HDR_WINDOW) return wonder_hdr_window_option();
         if (id == HOS_OPT_WONDER_PLAYER_DAMAGE) return opts.player_damage;
         if (id == HOS_OPT_HDR_TONEMAP) return scene_tonemap_on();
         if (id == HOS_OPT_HDR_PEAK) return std::clamp(opts.hdr_peak, 400, 10000);

@@ -66,6 +66,7 @@ struct HdrSwapState {
 };
 HdrSwapState hdr_swap_state_load();          // (vk_main.cpp: one relaxed/acquire atomic load)
 void hdr_swap_state_publish(HdrSwapState s); // (the presenting/startup thread publishes; readers see either whole state)
+bool hdr_startup_settled();                  // (vk_main.cpp: true once hdr_startup_publish has settled ACTIVE after the first swapchain)
 int hdr_swapchain_want();                    // 0 SDR, 1/2 an HDR10 swapchain requested for the next creation
 void hdr_swapchain_set_want(int mode);
 /// (Wondershot live HDR) Windows' HDR state for the window's display (1 on, 0 off, -1 not known), naming the display; -1 with no

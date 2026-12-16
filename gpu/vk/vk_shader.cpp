@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <functional>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1244,11 +1245,37 @@ bool frag_override_file(uint64_t key) {
     if (FILE* f = fopen(path, "rb")) return fclose(f), true;
     return false;
 }
+std::unordered_set<uint64_t> hdr_override_keys() {
+    std::unordered_set<uint64_t> keys;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("shader_overrides/hdr", ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code fec;
+        if (!it->is_regular_file(fec) || fec) continue;
+        const std::string name = it->path().filename().string();
+        if (name.size() != 25 || name.compare(16, 9, ".frag.spv") != 0) continue;
+        uint64_t key = 0;
+        bool ok = true;
+        for (int i = 0; i < 16; i++) {
+            const char c = name[(size_t)i];
+            const int v = c >= '0' && c <= '9'   ? c - '0'
+                          : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                          : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                                 : -1;
+            if (v < 0) {
+                ok = false;
+                break;
+            }
+            key = key << 4 | (uint64_t)v;
+        }
+        if (ok) keys.insert(key);
+    }
+    return keys;
+}
 bool frag_override_file_hdr(uint64_t key) {
-    char path[64];
-    snprintf(path, sizeof path, "shader_overrides/hdr/%016llx.frag.spv", (unsigned long long)key);
-    if (FILE* f = fopen(path, "rb")) return fclose(f), true;
-    return false;
+    // (the hdr/ override set is fixed for a run: read the directory once on first use, then answer from memory. program_pick
+    // asks on every pick miss and the picks are cleared at each mode switch, so opening per pick was thousands per switch)
+    static const std::unordered_set<uint64_t> keys = hdr_override_keys();
+    return keys.count(key) != 0;
 }
 uint64_t hdr_variant_key(uint64_t base_key, bool hdr_variant) {
     return hdr_variant ? hash_bytes("wonderhdr", 9, base_key) : base_key;

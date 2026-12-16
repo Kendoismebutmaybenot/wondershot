@@ -31,6 +31,7 @@ std::atomic<bool> present_native_pq{false};
 int menu_hdr_running() { return 0; }
 #ifdef TEST_WONDER_HDR
 std::atomic<bool> present_wonder_hdr{false};
+bool presented_float = false;
 #endif
 struct Host { float (*aspect_ratio)(); };
 float ratio = 43.0f / 18.0f;
@@ -141,10 +142,10 @@ int main(int argc, char** argv) {
 #ifdef TEST_WONDER_HDR
     const int before_wonder_scale = scale_calls, before_wonder_hdr = hdr_calls;
     present_native_pq = false;
-    present_wonder_hdr = true;
+    present_wonder_hdr = true, presented_float = true;
     present(1, 4096, 2160, crop);
     CHECK(hdr_calls == before_wonder_hdr + 1 && hdr_input_mode == 2 && scale_calls == before_wonder_scale);
-    present_wonder_hdr = false;
+    present_wonder_hdr = false, presented_float = false;
 #endif
     dev.hdr = false; present_native_pq = false; encoded = false;
     present(1, 4096, 2160, crop);   // (SDR again: the game's route back to scaled)

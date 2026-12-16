@@ -2872,7 +2872,7 @@ static void wonder_hdr_sync(void) {
     int rx_option(int id, int otherwise);
     wonder_hdr_init_mode();
     const int want = rx_option(HOS_OPT_WONDER_HDR_WINDOW, -1);
-    if (want < 0) return;   /* (renderer not attached yet) */
+    if (want < 0) return;   /* (renderer not attached yet, or its startup ACTIVE not settled yet) */
     const int want_float = want ? 1 : 0;
     if (want_float != wonder_hdr_float) wonder_hdr_apply_all(want_float);
 }

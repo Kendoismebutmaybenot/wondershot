@@ -58,8 +58,9 @@ enum { HOS_OPT_PROMPTS = 46 };
    temporal upscalers, which take only that scene) */
 enum { HOS_OPT_HDR_TONEMAP = 47 };
 /* (Wonder build) HOS_OPT_WONDER_HDR_WINDOW, 900 (clear of the others): 1 while HDR is ACTIVE (Wonder HDR: the HDR10 swapchain
-   is installed and the host's window textures are to be float). Asked by host/nvn_native.c at each guest frame boundary to
-   flip the window textures live */
+   is installed and the host's window textures are to be float), 0 when ACTIVE is settled and not float, -1 ("no opinion yet")
+   until the renderer's startup publish settles ACTIVE. Asked by host/nvn_native.c at each guest frame boundary to flip the
+   window textures live */
 enum { HOS_OPT_WONDER_HDR_WINDOW = 900 };
 /* (Wonder build) HOS_OPT_WONDER_MENU, 901, set by the host (nn_vi.c hos_wonder_scene_open): 1 while the Title stage (title, file
    select) is loaded. Its menus stay SDR: the final copy clamps at SDR white and the grading is off. The game's menu art has values

@@ -27,7 +27,7 @@ def main():
         trace = source[start:source.index("    menu_record(", start)]
     fixture = (ROOT / "tests/present_geometry_trace_test.cpp").read_text(encoding="utf-8")
     fixture = fixture.replace("/* ACTUAL_DRAW */", draw).replace("/* ACTUAL_TRACE */", trace)
-    if "present_wonder_hdr.load(" in draw:
+    if "present_wonder_hdr.load(" in draw or "presented_float" in draw:
         fixture = "#define TEST_WONDER_HDR\n" + fixture
     if a.source.resolve() == ROOT or "colour_vision_sdr(" in draw:
         fixture = "#define TEST_COLOUR_VISION\n" + fixture

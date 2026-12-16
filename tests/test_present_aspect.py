@@ -112,6 +112,7 @@ void actual_present(VkImage src, uint32_t sw, uint32_t sh, const int* crop, VkIm
     VkImage dst = 2;
     [[maybe_unused]] const bool allow_scale = true, source_srgb = false;
     [[maybe_unused]] const unsigned index = 0;
+    [[maybe_unused]] const bool presented_float = src && present_wonder_hdr.load();
 ''' + block + r'''
 }
 void expect(VkImage src, uint32_t sw, uint32_t sh, const int* crop, uint32_t dw, uint32_t dh,

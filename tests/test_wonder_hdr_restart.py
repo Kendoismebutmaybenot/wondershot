@@ -204,10 +204,109 @@ int main() {
     return 0;
 }
 """.replace('/*WINDOW_CODE*/', window)
+# (startup churn: the renderer's option answers -1 ("no opinion yet") until hdr_startup_publish settles ACTIVE. A saved-On
+# launch keeps the ini-based float window textures untouched: on a supported display no flip at all, on an unsupported display
+# exactly one flip to SDR after startup publish)
+startup_program = r"""
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+enum { NVN_FORMAT_RGBA8 = 0x24, NVN_FORMAT_RGBA8_SRGB = 0x25, NVN_FORMAT_R11G11B10F = 0x3f };
+enum { HOS_OPT_WONDER_HDR_WINDOW = 900 };
+struct nvn_tex { struct { int format, width, height; } d; uint64_t gpu; };
+struct nvn_win { int ntex; uint64_t tex[4]; };
+struct nvn_view { int set_format; int format; };
+static nvn_tex textures[4];
+static const nvn_tex *win_tex(const nvn_win *o, int i) { return &textures[o->tex[i] - 0x100]; }
+static int saved_hdr = 2, settled = 0, renderer_want = 1;
+int rx_option(int id, int otherwise) {
+    if (id == HOS_OPT_WONDER_HDR_WINDOW) return settled ? renderer_want : -1;
+    return otherwise;
+}
+int hos_ini_option(const char *, int) { return saved_hdr; }
+static int notes, last_on;
+void rx_nvn_window_hdr(int on, const uint64_t *, const int32_t *formats, int n) {
+    notes++, last_on = on;
+    (void)formats; (void)n;
+}
+#define hos_log(...) ((void)0)
+/*WINDOW_CODE*/
+static int is_float_all(void) {
+    for (int i = 0; i < 2; i++) if (textures[i].d.format != NVN_FORMAT_R11G11B10F) return 0;
+    return 1;
+}
+static int is_sdr_all(void) {
+    for (int i = 0; i < 2; i++) if (textures[i].d.format != NVN_FORMAT_RGBA8_SRGB) return 0;
+    return 1;
+}
+int main(int argc, char **argv) {
+    (void)wonder_hdr_window_forget; (void)wonder_hdr_view;
+    const int supported = argc > 1 && !strcmp(argv[1], "supported");
+    renderer_want = supported ? 1 : 0;
+    for (auto &t : textures) t = {{NVN_FORMAT_RGBA8_SRGB, 16, 16}, 0};
+    const nvn_win w{2, {0x100, 0x101, 0, 0}};
+    // (saved On startup: the ini-based startup path makes the window float, and may notify the initial window init once)
+    wonder_hdr_window(&w);
+    assert(is_float_all());
+    const int initial = notes;
+    assert(initial == 1 && last_on == 1);
+    // (renderer attached, but before hdr_startup_publish: -1 "no opinion yet" -> no flip, no job)
+    settled = 0;
+    for (int i = 0; i < 4; i++) {
+        wonder_hdr_sync();
+        assert(is_float_all() && notes == initial);
+    }
+    // (startup publish settles ACTIVE: supported stays float with no flip; unsupported flips to SDR exactly once)
+    settled = 1;
+    wonder_hdr_sync();
+    if (supported) {
+        assert(is_float_all() && notes == initial);
+        for (int i = 0; i < 4; i++) { wonder_hdr_sync(); assert(is_float_all() && notes == initial); }
+    } else {
+        assert(is_sdr_all());
+        assert(notes == initial + 1 && last_on == 0);
+        for (int i = 0; i < 4; i++) { wonder_hdr_sync(); assert(is_sdr_all() && notes == initial + 1); }
+    }
+    std::puts(supported ? "PASS: saved-On supported startup: no flip, no extra window-hdr job"
+                        : "PASS: saved-On unsupported startup: exactly one flip to SDR after startup publish");
+    return 0;
+}
+""".replace('/*WINDOW_CODE*/', window)
+replay = (root / 'gpu/vk/vk_replay.cpp').read_text(encoding='utf-8')
+option_fn = function_at(replay, "int wonder_hdr_window_option() {")
+option_program = r"""
+#include <cassert>
+#include <cstdio>
+static bool settled = false;
+static bool want = false;
+bool hdr_startup_settled() { return settled; }
+bool wonder_hdr_window_wanted() { return want; }
+OPTION
+int main() {
+    assert(wonder_hdr_window_option() == -1);
+    settled = true; want = true;
+    assert(wonder_hdr_window_option() == 1);
+    want = false;
+    assert(wonder_hdr_window_option() == 0);
+    std::puts("PASS: HOS_OPT_WONDER_HDR_WINDOW answers -1 until startup publish, then ACTIVE");
+    return 0;
+}
+""".replace('OPTION', option_fn)
 with tempfile.TemporaryDirectory() as tmp:
     for name, text in (('window.cpp', program), ('value1.cpp', program2)):
         source = Path(tmp)/name; exe = source.with_suffix('.exe')
         source.write_text(text, encoding='utf-8')
         subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-print('PASS: live HDR requested vs active, window textures flip both ways (RGBA8/SRGB restored, resized window), views follow, 1 legacy')
+    source = Path(tmp)/'startup.cpp'; exe = source.with_suffix('.exe')
+    source.write_text(startup_program, encoding='utf-8')
+    subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(exe)], check=True)
+    for mode in ('supported', 'unsupported'):
+        subprocess.run([str(exe), mode], check=True)
+    source = Path(tmp)/'option.cpp'; exe = source.with_suffix('.exe')
+    source.write_text(option_program, encoding='utf-8')
+    subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+print('PASS: live HDR requested vs active, window textures flip both ways (RGBA8/SRGB restored, resized window), views follow, 1 legacy, no startup churn')

@@ -1297,8 +1297,13 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;
         apply_preset(*r.value);
     } else {
+        const int hdr_before = r.value == &opts.hdr ? *r.value : -1;
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;   // (Game language: written when the row is left, game_lang_tick)
-        if (r.value == &opts.hdr) hdr_request_atomic.store(*r.value, std::memory_order_release);   // (live HDR: the presenter reads this)
+        if (r.value == &opts.hdr) {   // (live HDR: the presenter reads this; the switch completes on the game's next frame)
+            hdr_request_atomic.store(*r.value, std::memory_order_release);
+            if (*r.value != hdr_before)
+                logf("vk: HDR: mode %d requested: waiting for the game's next frame", *r.value);
+        }
         // (another shape: the Output resolution moves to one of its sizes, the screen's own when it has that shape)
         if (r.value == &opts.ultrawide) {
             const int out = output_for_aspect(*r.value);

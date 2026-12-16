@@ -44,6 +44,7 @@ void record_actual(VkCommandBuffer command,VkImage src,uint32_t sw,uint32_t sh,c
     VkImageView view=VK_NULL_HANDLE;
     const bool allow_scale=true, source_srgb=false;
     const uint32_t index=0;
+    const bool presented_float = src && present_wonder_hdr.load();
 // @PRODUCTION_PRESENT@
 }
 uint32_t memory_type(uint32_t bits,VkMemoryPropertyFlags flags) {
