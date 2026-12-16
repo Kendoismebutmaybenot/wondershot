@@ -16,7 +16,7 @@ def main():
     p.add_argument('--cxx',default='clang++')
     a=p.parse_args()
     source=(ROOT/'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8')
-    start=source.index('const bool read = ',source.index('if (dump_on() && dump_ssbo_wanted(p.key)) {'))
+    start=source.index('const bool read = ',source.index('if (dump_on() && dump_ssbo_wanted(code_key(p))) {'))
     read=source[start:source.index(';',start)+1]
     fixture=r'''
 #include <cstdint>
