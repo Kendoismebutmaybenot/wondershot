@@ -538,7 +538,7 @@ static void pcm_switch(Ctx *c, uint64_t screen) {
     }
     pcm_page = pcm_go_page;
     if (pcm_page == PCM_STOCK) pcm_depth = 0;
-    pcm_cursor_at = -1, pcm_cursor_key[0] = 0;
+    if (!again) pcm_cursor_at = -1, pcm_cursor_key[0] = 0;   /* (the same page refilled: pcm_repage's row kept) */
     pcm_focus_want = pcm_go_pos > 0 ? pcm_go_pos : 0, pcm_focus_step = 0, pcm_focus_tries = 0, pcm_focus_top = -1, pcm_hold_row = -1;
     pcm_skip_dir = 0, pcm_fresh_page = !again;
     if (leaving) rx_pc_menu_save(), rx_pc_menu_ask_restart();
@@ -683,8 +683,10 @@ static int pcm_follow_row(int page, int at, int old_count, const char *key, int 
     return at < n ? at : n - 1;
 }
 /* (the page again with its rows as they are now, the cursor on row to (was at), the list's scroll shifted by the same
-   amount so the visible rows stay put) */
-static void pcm_repage(Ctx *c, uint64_t screen, int at, int to, int rows) {
+   amount so the visible rows stay put. The cursor's row stays known by its key (key, null for a line with none) through the
+   refill: read again by its index after it, the rows above could have moved again by then (the HDR handover completing a
+   frame or two after the toggle), and that index named another row, which the cursor then followed) */
+static void pcm_repage(Ctx *c, uint64_t screen, int at, int to, int rows, const char *key) {
     const uint64_t list = recomp_load64(c, screen + 0x690);
     const int top = list ? (int)recomp_load32(c, list + 0x9c) : -1;
     pcm_held_stop = 1;
@@ -692,7 +694,8 @@ static void pcm_repage(Ctx *c, uint64_t screen, int at, int to, int rows) {
     pcm_go_top = top >= 0 ? top + (to - at) : -1;
     if (pcm_go_top < 0 && top >= 0) pcm_go_top = 0;
     pcm_count = rows;
-    pcm_cursor_at = -1, pcm_cursor_key[0] = 0;
+    if (key != pcm_cursor_key) snprintf(pcm_cursor_key, sizeof pcm_cursor_key, "%s", key ? key : "");
+    pcm_cursor_at = pcm_cursor_key[0] ? to : -1;
 }
 /* (the rows shown on the page changed under the cursor: live HDR hides or shows rows above it when the handover completes.
    The cursor follows the row it was on by its key, and the list is filled again with the page as it is now. A remembered
@@ -714,7 +717,7 @@ static void pcm_sync_rows(Ctx *c, uint64_t screen) {
     }
     int n = 0;
     const int to = pcm_follow_row(pcm_page, at, pcm_count, pcm_cursor_key, &n);
-    if (to >= 0) pcm_repage(c, screen, at, to, n);
+    if (to >= 0) pcm_repage(c, screen, at, to, n, pcm_cursor_key);
 }
 
 void hos_pcm_open(Ctx *c, uint64_t screen) {
@@ -808,7 +811,7 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
     int n = 0;
     const int to = pcm_follow_row(pcm_page, at, pcm_count, had && before.key[0] ? before.key : NULL, &n);
     if (to >= 0) {   /* (rows shown or hidden by the change: the page again, the cursor and the scroll where they were) */
-        pcm_repage(c, screen, at, to, n);
+        pcm_repage(c, screen, at, to, n, had && before.key[0] ? before.key : NULL);
     } else {
         pcm_refresh(c, screen);
     }

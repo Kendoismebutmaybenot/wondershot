@@ -195,6 +195,13 @@ def main():
          "vk->pc_menu_locate(page, key, index)" in backend, "host/rx_backend.c: no rx_pc_menu_locate bridge")
     need("rx_pc_menu_locate(" in host and "pcm_follow_row(" in host and "pcm_sync_rows(c, screen)" in host,
          "host/wonder_pc_menu.c: PC Settings does not follow the cursor when its rows change")
+    # (the row stays known by its key through the refill: read again by index after it, the HDR handover could have moved the
+    # rows above once more, and the cursor followed whatever row had come to that index, Window scaling filter or Paper white)
+    repage = block(host, "static void pcm_repage(")
+    need("const char *key" in repage and "pcm_cursor_key[0] = 0;" not in repage and "pcm_cursor_at = pcm_cursor_key[0] ? to" in repage,
+         "host/wonder_pc_menu.c: pcm_repage forgets the cursor's row key")
+    need("if (!again) pcm_cursor_at = -1, pcm_cursor_key[0] = 0;" in block(host, "static void pcm_switch("),
+         "host/wonder_pc_menu.c: refilling the same page forgets the cursor's row key")
     need("sync_tab_selection(cur_tab);" in block(menu, "void draw_options(") and
          "sync_tab_selection(cur_tab);" in block(menu, "void menu_tick() {") and
          "remember_tab_selection(cur_tab);" in block(menu, "void menu_tick() {"),
