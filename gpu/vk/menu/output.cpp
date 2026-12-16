@@ -442,29 +442,28 @@ MENU_MODULE(output) {
               .locked = []() -> const char* { return smaa_locked() ? "DLSS / DLAA" : nullptr; },
               .text = [](int v) { return std::string(!smaa_locked() && v ? "SMAA" : "Off"); },
               .on_change = MENU_HOOK(menu_smaa_changed)}, menu::after("handheld_profile"))
-#ifndef MENU_LAYOUT_ONLY
         .row({.key = "wonder_renderer", .label = "Upscaling",
               .value = &opts.wonder_renderer, .hi = 1, .choices = {"Off", "NVIDIA DLSS"},
-              .preset_exempt = true, .shown = [] { return wonder_available(-1); },
-              .on_change = [](int) { wonder_settings(); }}, menu::after("handheld_profile"))
+              .preset_exempt = true, .shown = MENU_HOOK([] { return wonder_available(-1); }),
+              .on_change = MENU_HOOK([](int) { wonder_settings(); })}, menu::after("handheld_profile"))
         .row({.key = "wonder_quality", .label = "DLSS Quality",
               .value = &opts.wonder_quality, .hi = 5, .preset_exempt = true,
-              .shown = [] { return opts.wonder_renderer == 1 && wonder_available(-1); },
-              .text = [](int v) {
+              .shown = MENU_HOOK([] { return opts.wonder_renderer == 1 && wonder_available(-1); }),
+              .text = MENU_HOOK([](int v) {
                   static const char* names[] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance", "DLAA"};
                   return std::string(wonder_available(v) ? names[v] : "Unavailable");
-              },
-              .step_fn = [](int v, int dir) {
+              }),
+              .step_fn = MENU_HOOK([](int v, int dir) {
                   for (int i = 0; i < 6; ++i) {
                       v = (v + dir + 6) % 6;
                       if (wonder_available(v)) break;
                   }
                   return v;
-              }, .on_change = [](int) { wonder_settings(); }}, menu::after("wonder_renderer"))
+              }), .on_change = MENU_HOOK([](int) { wonder_settings(); })}, menu::after("wonder_renderer"))
         .row({.key = "wonder_model", .label = "DLSS Model",
               .value = &opts.wonder_model, .hi = 3, .preset_exempt = true,
-              .shown = [] { return opts.wonder_renderer == 1 && wonder_available(opts.wonder_quality); },
-              .text = [](int v) {
+              .shown = MENU_HOOK([] { return opts.wonder_renderer == 1 && wonder_available(opts.wonder_quality); }),
+              .text = MENU_HOOK([](int v) {
                   static const char* names[] = {"Preset M", "Preset K", "Preset L", "Preset J"};
                   const int actual = wonder_effective_model();
                   if (actual == 0) return std::string(names[v]) + " (?)";
@@ -472,8 +471,7 @@ MENU_MODULE(output) {
                   char label[64];
                   snprintf(label, sizeof label, "Preset %c (%s selected)", 'A'+actual-1, names[v]);
                   return std::string(label);
-              }, .on_change = [](int) { wonder_settings(); }}, menu::after("wonder_quality"))
-#endif
+              }), .on_change = MENU_HOOK([](int) { wonder_settings(); })}, menu::after("wonder_quality"))
         ;
 #ifndef MENU_LAYOUT_ONLY
     menu::tab("debug")

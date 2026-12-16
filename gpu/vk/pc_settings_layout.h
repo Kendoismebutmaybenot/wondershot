@@ -29,7 +29,7 @@ PCS_LINES(kDisplay, {"#resolution"}, {"ultrawide"}, {"output_res"}, {"@Custom ou
           {"#hdr"}, {"hdr"}, {"hdr_paper_white"}, {"hdr_peak_brightness"}, {"hdr_highlights"}, {"hdr_highlight_start"},
           {"hdr_sdr_gamma"}, {"hdr_exposure"}, {"hdr_contrast"}, {"hdr_shadows"}, {"hdr_saturation"},
           {"hdr_highlight_saturation"});
-PCS_LINES(kGraphics, {"anti_aliasing"}, {"sharpness"}, {"anisotropic_filtering"}, {"#accessibility"}, {"colour_vision"});
+PCS_LINES(kGraphics, {"wonder_renderer"}, {"wonder_quality"}, {"wonder_model"}, {"anti_aliasing"}, {"sharpness"}, {"anisotropic_filtering"}, {"#accessibility"}, {"colour_vision"});
 PCS_LINES(kPerformance, {"#framegen"}, {"frame_rate_cap"}, {"nvidia_reflex"}, {"amd_anti-lag_2"}, {"#gpu"}, {"gpu_device"},
           {"low_end_mode"}, {"#pcs_fps"}, {"fps_counter"}, {"fps_counter_position"}, {"fps_counter_size"},
           {">fps_details"});
