@@ -232,7 +232,10 @@ uint32_t format_class(VkFormat vf, int nvn_format, int bpb, bool astc_decoded) {
     // (RGB10A2 a class of its own: the game's window textures are RGBA8 until it is told its display is HDR10, then RGB10A2 at
     // the same addresses. Shared by class, a window texture first made as RGBA8 would stay RGBA8, the native-HDR present
     // (vk_replay.cpp: the image's format) would take it for an SDR picture, and frames would be grey)
-    return 0x40000u | (uint32_t)bpb | (from ? 0x100u : 0u) | (vf == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? 0x200u : 0u);
+    // (Wondershot live HDR: R11G11B10F is its own class too: a live switch RGBA8 -> R11G11B10F at one window address must
+    // make the float image, not reuse the RGBA8 one; the old-format image is dropped by texture_window_formats_changed)
+    return 0x40000u | (uint32_t)bpb | (from ? 0x100u : 0u) | (vf == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? 0x200u : 0u) |
+           (vf == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ? 0x400u : 0u);
 }
 
 VkComponentSwizzle component(unsigned s) {
@@ -5151,14 +5154,44 @@ void compact_step(uint64_t completed) {
 Texture* texture_for_present(const nvn_tex* t) {
     Texture* tex = texture_get(t, false);
     if ((t && t->output_preview) || (tex && tex->gpu_written)) return present_source = tex, tex;
-    Texture* best = nullptr;   // (one rendered at its storage in another description)
+    uint32_t want_cls = 0;
+    if (t) {
+        const VkFormatInfo fi = vk_format(t->d.format);
+        int bw = 1, bh = 1;
+        const int bpb = nvn_block_size(t->d.format, &bw, &bh);
+        if (fi.format != VK_FORMAT_UNDEFINED && bpb > 0) want_cls = format_class(fi.format, t->d.format, bpb, fi.astc);
+    }
+    Texture* best = nullptr;   // (one rendered at its storage in another description: same format class only)
     auto [a, b] = by_gpu.equal_range(t ? t->gpu : 0);
     for (auto it = a; it != b; ++it)
         if (it->second->gpu_written && (it->second->aspect & VK_IMAGE_ASPECT_COLOR_BIT) &&
-            (!best || it->second->last_frame > best->last_frame))
+            it->second->key_cls == want_cls && (!best || it->second->last_frame > best->last_frame))
             best = it->second;
     present_source = best ? best : tex;
     return best ? best : tex;
+}
+
+void texture_window_formats_changed(const uint64_t* gpus, const int32_t* formats, int n) {
+    if (!gpus || !formats || n <= 0) return;
+    std::unordered_set<Texture*> gone;
+    for (auto& kv : textures) {
+        Texture* tex = kv.second.get();
+        bool match = false;
+        for (int i = 0; i < n && !match; i++) match = tex->gpu == gpus[i];
+        if (!match) continue;
+        // (the GPU may still be reading/writing the old image in recorded work: deferred destruction until its value ends)
+        tex->last_value = std::max(tex->last_value, rec_value);
+        watch_tex(tex, "window texture format changed");
+        if (present_source == tex) present_source = nullptr;
+        destroy_later(*tex, completed_value);
+        forget_gpu(tex);
+        gone.insert(tex);
+    }
+    rendered_forget(gone);
+    for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {
+        if (gone.erase(it->second.get())) it = textures.erase(it);
+        else ++it;
+    }
 }
 
 int64_t texture_readback_wait_ns() { return st_readback_wait_ns.load(std::memory_order_relaxed); }

@@ -120,6 +120,11 @@ extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented p
 Options opts;
 
 namespace {
+// (Wondershot live HDR) REQUESTED (opts.hdr: what both menus show and save) and ACTIVE (hdr_swap_state_load().active, what
+// is really rendering) are apart. The presenter publishes ACTIVE after the swapchain switch; the host flips the window
+// textures at the next guest frame boundary from the option answer, and the ordered flip job sets the replay content mode.
+std::atomic<int> hdr_request_atomic{0};
+std::atomic<int> hdr_replay_mode{0};   // 2 while the guest's window textures are float (hdr/ programs), else 0
 enum MenuTab {
     TAB_GRAPHICS = 0,
     TAB_AUDIO = 1,
@@ -164,11 +169,13 @@ const char* hn_hdr(int v, int variant) {
         "The picture stays SDR: HDR is off for this display in Windows' display settings.",
         ("The picture stays SDR: Windows has HDR on, but the graphics driver offers the game no HDR output. Reinstall the "
          "driver with a clean install, then restart the PC (longshot.magicbean.dev/help)."),
-        "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?"};
+        "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?",
+        "The picture stays SDR: the HDR10 swapchain could not be created. The game keeps running in SDR."};
     const int reasons = hdr_sdr_count - 1;   // (every HdrSdrWhy but hdr_sdr_none)
     static_assert(sizeof t / sizeof *t == hdr_sdr_count - 1, "hn_hdr: a line for each HdrSdrWhy but hdr_sdr_none");
     if (variant >= 0) return variant < reasons ? t[variant] : nullptr;
-    return v && dev.hdr_sdr_why != hdr_sdr_none ? t[std::clamp((int)dev.hdr_sdr_why, 1, reasons) - 1] : nullptr;
+    const HdrSdrWhy why = hdr_swap_state_load().sdr_why;
+    return v && why != hdr_sdr_none ? t[std::clamp((int)why, 1, reasons) - 1] : nullptr;
 }
 // (longshot) Motion controls: the choice, and whether a connected controller has a gyroscope (host/pad_sdl.c). Either can be
 // chosen whatever is connected: a pad plugged in later is read when it comes
@@ -1291,6 +1298,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         apply_preset(*r.value);
     } else {
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;   // (Game language: written when the row is left, game_lang_tick)
+        if (r.value == &opts.hdr) hdr_request_atomic.store(*r.value, std::memory_order_release);   // (live HDR: the presenter reads this)
         // (another shape: the Output resolution moves to one of its sizes, the screen's own when it has that shape)
         if (r.value == &opts.ultrawide) {
             const int out = output_for_aspect(*r.value);
@@ -4007,7 +4015,6 @@ void startup_screen(const StartupView* view) {
     probe_upscalers_soon();
 }
 
-static int hdr_at_start = 0;   // HDR window textures are fixed for this run, even while the saved choice changes.
 static bool first_start = false;   // (menu_init: no options file yet. menu_first_start_for_gpu picks the preset for the card)
 void menu_init() {
     static bool done;
@@ -4171,7 +4178,7 @@ void menu_init() {
         env_override(&opts.output_res, parse_output(e));
     }
     outputs_sync();   // (the Aspect ratio follows the size read)
-    hdr_at_start = opts.hdr;   // Keep rendering on the startup choice until the next process.
+    hdr_request_atomic.store(opts.hdr, std::memory_order_release);   // (the saved request; ACTIVE starts from it in the renderer)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
 }
 
@@ -4282,9 +4289,20 @@ void menu_set_gpu_count(int count) {
 bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
-int menu_hdr_running() { return hdr_at_start; }
-bool scene_tonemap_on() { return dev.hdr && menu_hdr_running() == 2 && opts.hdr_tonemap == 1; }
-bool wonder_hdr_on() { return dev.hdr && menu_hdr_running() == 2; }
+int menu_hdr_requested() { return hdr_request_atomic.load(std::memory_order_acquire); }
+int menu_hdr_running() { return hdr_swap_state_load().active; }
+void menu_hdr_set_replay(int mode) { hdr_replay_mode.store(mode, std::memory_order_release); }
+bool scene_tonemap_on() { return wonder_hdr_on() && opts.hdr_tonemap == 1; }
+bool wonder_hdr_on() {
+    const HdrSwapState s = hdr_swap_state_load();
+    return s.active == 2 && s.swap_hdr;
+}
+bool wonder_hdr_programs_on() {
+    // (the frame being replayed has the float window's content: the HDR10 chain is installed and the host's ordered window
+    // flip made the replay content float; ACTIVE may already be Off during an On->Off handover while a queued float frame
+    // still needs the hdr/ programs, so it follows swap_hdr + the flip's replay mode, not the request/active switch alone)
+    return hdr_swap_state_load().swap_hdr && hdr_replay_mode.load(std::memory_order_acquire) == 2;
+}
 bool menu_hdr_on() { return opts.hdr != 0; }
 // (the tools off on the Debug tab: flight, the free camera and heart protection put away; -1, heart protection never set, is the
 // host's own HOS_OOT_PROTECT_HEARTS)
@@ -4978,8 +4996,9 @@ int pc_menu_text(int page, int index, const char* text) {
     menu_refresh = true;
     return MKWVK_PCM_DID_CHANGE;
 }
-/// (leaving PC Settings with a setting changed that takes a restart, aspect ratio, output resolution, HDR: the Insert menu's
-/// restart question, as closing the Insert menu asks it; Later keeps it from asking again until another such change)
+/// (leaving PC Settings with a setting changed that takes a restart, aspect ratio, output resolution: the Insert menu's
+/// restart question, as closing the Insert menu asks it; Later keeps it from asking again until another such change. HDR is
+/// live now, so it no longer asks.)
 int pc_menu_ask_restart() {
     std::lock_guard lk(menu_mu);
     restart_init();

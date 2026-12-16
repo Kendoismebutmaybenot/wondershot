@@ -57,7 +57,9 @@ enum { HOS_OPT_PROMPTS = 46 };
    makes the scene buffer RGBA16F only then, so Native HDR with the row on Vanilla keeps the game's R11G11B10F and the
    temporal upscalers, which take only that scene) */
 enum { HOS_OPT_HDR_TONEMAP = 47 };
-/* (Wonder build) HOS_OPT_WONDER_HDR_WINDOW, 900 (clear of the others): make the window textures float (vk_main.cpp wonder_hdr_window_wanted) */
+/* (Wonder build) HOS_OPT_WONDER_HDR_WINDOW, 900 (clear of the others): 1 while HDR is ACTIVE (Wonder HDR: the HDR10 swapchain
+   is installed and the host's window textures are to be float). Asked by host/nvn_native.c at each guest frame boundary to
+   flip the window textures live */
 enum { HOS_OPT_WONDER_HDR_WINDOW = 900 };
 /* (Wonder build) HOS_OPT_WONDER_MENU, 901, set by the host (nn_vi.c hos_wonder_scene_open): 1 while the Title stage (title, file
    select) is loaded. Its menus stay SDR: the final copy clamps at SDR white and the grading is off. The game's menu art has values
@@ -546,6 +548,11 @@ typedef struct MkwVkRenderer {
     int (*pc_menu_text)(int page, int index, const char *text);
     int (*pc_menu_listen)(void);
     int (*pc_menu_ask_restart)(void);
+    /* Version 50 (Wondershot live HDR): the host flipped its window textures to float (on 1) or back to their original SDR
+       formats (on 0), at a guest frame boundary (nvnWindowAcquireTexture). gpus/formats: each window texture's GPU storage
+       address and its new NVN format. Ordered with the submits: the replay updates its registered descriptors, drops the
+       old-format cached images for those addresses, and switches the programs' hdr/ override variant from the next frame */
+    void (*nvn_window_hdr)(int on, const uint64_t *gpus, const int32_t *formats, int n);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

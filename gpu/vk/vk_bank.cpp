@@ -233,6 +233,23 @@ void texture_released(uint64_t serial) {
         if (id >= 0 && (size_t)id < tex_regs.size()) tex_regs[id].released = true, slot_versions[id].fetch_add(1);
     reg_gen++;   // (after the slots' versions: the note at reg_gen)
 }
+void registrations_window_formats(const uint64_t* gpus, const int32_t* formats, int n) {
+    if (!gpus || !formats || n <= 0) return;
+    std::lock_guard lk(reg_mu);
+    bool bumped = false;
+    for (size_t id = 0; id < tex_regs.size(); id++) {
+        TexReg& r = tex_regs[id];
+        if (!r.ok) continue;
+        for (int i = 0; i < n; i++)
+            if (r.t.gpu == gpus[i] && r.t.d.format != formats[i]) {
+                r.t.d.format = formats[i];
+                slot_versions[id].fetch_add(1, std::memory_order_acq_rel);
+                bumped = true;
+                break;
+            }
+    }
+    if (bumped) reg_gen++;   // (after the slots' versions: the note at reg_gen)
+}
 bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
     std::lock_guard lk(reg_mu);
     if (id < 0 || (size_t)id >= tex_regs.size() || !tex_regs[id].ok) return false;

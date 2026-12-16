@@ -190,10 +190,13 @@ uint64_t output_preview_take_rebuilt_size();
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
 /// (longshot) The game's scene tone mapped by PsychoV35: HDR set to Native on an HDR display, and the Tone mapper row so
-int menu_hdr_running();       // HDR mode loaded at startup; menu changes apply on restart.
+int menu_hdr_requested();     // (Wondershot live HDR) the saved/menu requested mode: opts.hdr (0 Off, 1 hand-edited, 2 On)
+int menu_hdr_running();       // the ACTIVE rendering mode (0 Off, 1 legacy HDR10, 2 On); switched live by the presenter
+void menu_hdr_set_replay(int mode);   // the frame-content mode for programs: 2 while the window textures are float, else 0
 bool scene_tonemap_on();
 /// (Wonder build) HDR on (stored as Native) on an HDR10 swapchain: shader_overrides/hdr/ applies, the grading is pushed
 bool wonder_hdr_on();
+bool wonder_hdr_programs_on();   // (Wondershot live HDR) the frame actually being replayed has the float window and hdr/ programs
 bool wonder_hdr_window_wanted();
 bool wonder_menu_sdr_now();   // (vk_menu.cpp: HOS_OPT_WONDER_MENU, the title's menus kept SDR)   // (vk_main.cpp: HOS_OPT_WONDER_HDR_WINDOW)
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)

@@ -2690,9 +2690,16 @@ uint64_t oldest_unfinished() {
 // its wait, a present or hold_ms; the release follows it. ----
 void do_texture_released(const nvn_tex* t);
 void do_program_released(const nvn_prog* p);
+struct WindowHdrEvent {
+    int on = 0;
+    std::vector<uint64_t> gpus;
+    std::vector<int32_t> formats;
+};
+void do_window_hdr(const WindowHdrEvent& ev);
 std::mutex held_mu;   // (its own: sync_order_mu is held while whole submissions replay, and every release waited for them)
 std::vector<nvn_tex> held_tex_releases;    // (held_mu)
 std::vector<nvn_prog> held_prog_releases;  // (held_mu)
+std::vector<WindowHdrEvent> held_window_hdr;   // (held_mu: live HDR flips wait for stopped work, in order)
 std::atomic<int64_t> st_held_releases{0};
 /// Whether a stopped queue waits on an event whose value is guest memory's (never set by the stream or nvnEventSignal)
 bool waits_on_memory_event() {
@@ -2709,13 +2716,16 @@ void update_blocked() {
     if (!n) {   // (the stopped work has gone on: its releases now)
         std::vector<nvn_tex> ts;
         std::vector<nvn_prog> ps;
+        std::vector<WindowHdrEvent> hs;
         {
             std::lock_guard hl(held_mu);
             ts.swap(held_tex_releases);
             ps.swap(held_prog_releases);
+            hs.swap(held_window_hdr);
         }
         for (const nvn_tex& t : ts) do_texture_released(&t);
         for (const nvn_prog& p : ps) do_program_released(&p);
+        for (const WindowHdrEvent& h : hs) do_window_hdr(h);
     }
 }
 void log_order_stats() {
@@ -4284,6 +4294,18 @@ void do_texture_released(const nvn_tex* t) {
         if (t->output_preview == 3) output_preview_retired_serial.store(t->serial, std::memory_order_release);
     }
 }
+// (Wondershot live HDR, ordered with the submits and presents) A host window-texture flip took effect at its guest frame
+// boundary: update the registered descriptors' NVN formats, drop the old-format cached images at those addresses (deferred
+// destruction), and switch the programs' hdr/ override variant for the frames that follow. Earlier frames were replayed
+// before this job with the old state, so a frame is always drawn and presented with its own content's mode.
+void do_window_hdr(const WindowHdrEvent& ev) {
+    std::lock_guard lk(replay_mu);
+    mkwvk::registrations_window_formats(ev.gpus.data(), ev.formats.data(), (int)ev.gpus.size());
+    mkwvk::texture_window_formats_changed(ev.gpus.data(), ev.formats.data(), (int)ev.gpus.size());
+    menu_hdr_set_replay(ev.on ? 2 : 0);
+    logf("vk: HDR: window textures now %s: %zu textures' registrations updated, old images dropped", ev.on ? "R11G11B10F" : "SDR",
+         ev.gpus.size());
+}
 
 // ---- presents ----
 struct Frame {
@@ -4708,6 +4730,7 @@ bool write_png(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
 
 // (do_present: the game's picture is already HDR10, Native HDR taken. Read by present_image, and by vk_dlss.cpp, whose
 // feature is made for HDR colour while it is)
+thread_local VkFormat present_source_format = VK_FORMAT_UNDEFINED;   // (the presented texture's format, set from shown_format)
 std::atomic<bool> present_native_pq{false};
 // (Wonder build) HDR on and the window picture the float one (host/nvn_native.c wonder_hdr_window): SW1-style highlights,
 // mapped by hdr_encode.comp mode 2
@@ -5480,9 +5503,12 @@ void do_present(const nvn_tex* t, const int crop_in[4], uint64_t native_generati
         // would be a view of an RGBA8 image and take the SDR expansion, a flat, grey picture. The image's format is not asked as well:
         // an image first made as RGB10A2 under an RGBA8 picture would take an SDR picture for PQ)
         const VkFormat shown_format = t ? vk_format(t->d.format).format : VK_FORMAT_UNDEFINED;
+        present_source_format = shown_format;
         present_native_pq.store(tex && dev.hdr && menu_hdr_running() == 2 && shown_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32,
                                 std::memory_order_relaxed);
-        present_wonder_hdr.store(tex && dev.hdr && menu_hdr_running() == 2 && shown_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+        // (Wondershot live HDR) The presented picture's format is the truth for its encode (a float window is Wonder's mode 2
+        // even on the last handover frame after HDR was turned off; an SDR window on an HDR10 chain is plain SDR-in-HDR mode 3)
+        present_wonder_hdr.store(tex && dev.hdr && shown_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32,
                                  std::memory_order_relaxed);
         {   // (the presented picture's format, the game's and its image's, and the HDR path it takes, said when any of them
             // changes: what an HDR report needs)
@@ -5496,7 +5522,8 @@ void do_present(const nvn_tex* t, const int crop_in[4], uint64_t native_generati
                      dev.hdr ? "yes" : "no",
                      !dev.hdr ? "SDR" : present_wonder_hdr.load(std::memory_order_relaxed) ? "Wonder's float picture (RenoDX-style HDR)"
                      : present_native_pq.load(std::memory_order_relaxed) ? "the game's PQ picture (Native)"
-                                                                                        : "the SDR picture expanded to HDR10");
+                     : menu_hdr_running() == 1 ? "the SDR picture expanded to HDR10 (legacy mode 1)"
+                                               : "plain SDR-in-HDR (live handover)");
             }
         }
         direct_scale = tex && !dev.offscreen &&
@@ -6274,19 +6301,123 @@ static bool acquire_fence_ready() {
 }
 
 void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb, bool allow_scale) {
+    present_source_format = present_wonder_hdr.load(std::memory_order_relaxed) ? VK_FORMAT_B10G11R11_UFLOAT_PACK32
+                                                                               : VK_FORMAT_UNDEFINED;
     present_image_with_trial(src, sw, sh, crop, view, source_srgb, allow_scale, {});
 }
 
 namespace {
+// (Wondershot live HDR) Retry gate for an HDR request on an SDR swapchain (PR #3344's idea): after a failed try, ask again
+// only when the request, the window/size/surface, the display or Windows' HDR state changes (state checked once a second while
+// waiting). A resize to new dimensions is a change; the same failed request is never re-attempted every frame.
+struct HdrRetryGate {
+    bool have = false;
+    int requested = -1;
+    uint64_t window = 0, surface = 0;
+    uint32_t width = 0, height = 0;
+    int system = -2;
+    std::string display;
+    int64_t checked_present = -1000000;
+};
+const char* hdr_reason_text(HdrSdrWhy why) {
+    switch (why) {
+    case hdr_sdr_no_extension: return "no VK_EXT_swapchain_colorspace";
+    case hdr_sdr_os_off: return "HDR is off for this display in Windows' display settings";
+    case hdr_sdr_driver: return "Windows has HDR on, but the driver lists no HDR10 surface";
+    case hdr_sdr_unknown: return "the display lists no HDR10 surface (is HDR on in the display settings?)";
+    case hdr_sdr_swapchain_failed: return "the HDR10 swapchain could not be created";
+    default: return "HDR10 is not available";
+    }
+}
+// True when an attempt is allowed now; on true it records the attempted key. On false, a throttled check keeps the key fresh.
+bool hdr_retry_allowed(HdrRetryGate& g, int requested, int64_t presents) {
+    const uint64_t window = hdr_window_id();
+    const uint64_t surface = (uint64_t)(uintptr_t)dev.surface;
+    const uint64_t rz = dev.swap_resize.load(std::memory_order_acquire);
+    const uint32_t width = rz ? (uint32_t)(rz >> 32) : dev.swap_extent.width;
+    const uint32_t height = rz ? (uint32_t)rz : dev.swap_extent.height;
+    const bool basic = !g.have || requested != g.requested || window != g.window || surface != g.surface ||
+                       width != g.width || height != g.height;
+    const bool refresh = basic || presents - g.checked_present >= 60;
+    int system = g.system;
+    std::string display = g.display;
+    if (refresh) {
+        display.clear();
+        system = hdr_system_state(&display);
+        g.checked_present = presents;
+    }
+    const bool changed = basic || system != g.system || display != g.display;
+    if (changed) {
+        g.have = true, g.requested = requested, g.window = window, g.surface = surface;
+        g.width = width, g.height = height, g.system = system, g.display = std::move(display);
+    }
+    return changed;
+}
+void hdr_retry_gate_store(HdrRetryGate& g, int requested, uint32_t width, uint32_t height, int64_t presents) {
+    g = HdrRetryGate{};
+    g.have = true, g.requested = requested, g.window = hdr_window_id();
+    g.surface = (uint64_t)(uintptr_t)dev.surface;
+    g.width = width, g.height = height;
+    g.system = hdr_system_state(&g.display), g.checked_present = presents;
+}
 void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb, bool allow_scale, OutputTrialSource trial) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("present_image");
 #endif
     std::lock_guard lk(present_image_mu);
     if (dev.closing.load(std::memory_order_acquire)) return;   // (the close retired the swapchain on purpose: making one again would take the window from under the compositor's final frames)
-    static int hdr_was = -1;   // (the Insert menu's HDR as the swapchain was made for it; -1: not yet looked at)
-    const bool hdr_changed = hdr_was >= 0 && hdr_was != menu_hdr_running();   // (turned on or off: the swapchain's format)
-    if (hdr_was < 0) hdr_was = menu_hdr_running();
+    static HdrRetryGate hdr_gate;
+    static int64_t hdr_pending_since = -1;
+    const int hdr_req = menu_hdr_requested();
+    const int hdr_target = hdr_req == 0 ? 0 : (hdr_req == 1 ? 1 : 2);
+    // (the presented texture's format, set by do_present from t->d.format (shown_format): the present-side content truth)
+    const bool presented_float = present_source_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    HdrSwapState hdr_st = hdr_swap_state_load();
+    if (hdr_target != hdr_st.active && hdr_pending_since < 0) hdr_pending_since = presents;
+    bool hdr_off_ready = false, hdr_attempt_on = false;
+    const int hdr_active_before = hdr_st.active;
+    if (hdr_target == 0 && hdr_st.active != 0) {
+        // (On->Off: ACTIVE goes Off now so the host flips the window textures back at the next guest frame boundary; the
+        // float frames still queued stay on the HDR10 swapchain and are encoded with Wonder's mode 2 (presented format))
+        HdrSwapState ns = hdr_st;
+        ns.active = 0, ns.sdr_why = hdr_sdr_none;
+        hdr_swap_state_publish(ns);
+        logf("vk: HDR: off requested (mode %d), active off: content returns to SDR at the next guest frame boundary", hdr_req);
+        hdr_st = hdr_swap_state_load();
+    } else if (hdr_target != 0 && hdr_st.active != 0 && hdr_st.active != hdr_target) {
+        // (a hand-edited legacy 1 changing to/from 2 without leaving HDR10: no swapchain change, content follows the host flip)
+        HdrSwapState ns = hdr_st;
+        ns.active = hdr_target, ns.sdr_why = hdr_sdr_none;
+        hdr_swap_state_publish(ns);
+        hdr_swapchain_set_want(1);
+        logf("vk: HDR: active mode %d (requested %d), no swapchain change after %lld frames", hdr_target, hdr_req,
+             (long long)(hdr_pending_since >= 0 ? presents - hdr_pending_since : 0));
+        hdr_st = hdr_swap_state_load();
+        hdr_pending_since = -1;
+    }
+    if (hdr_target == 0 && hdr_st.swap_hdr && !presented_float) {
+        // (On->Off handover done: once the presented picture is SDR again (RGBA8), the SDR swapchain replaces the HDR10 one)
+        hdr_off_ready = true;
+        hdr_swapchain_set_want(0);
+    }
+    if (hdr_target != 0 && hdr_st.active == 0) {
+        if (hdr_st.swap_hdr && dev.hdr && dev.swapchain) {
+            // (off->on before the SDR handover finished: the HDR10 chain is still installed; just go active again)
+            HdrSwapState ns = hdr_st;
+            ns.active = hdr_target, ns.sdr_why = hdr_sdr_none;
+            hdr_swap_state_publish(ns);
+            hdr_swapchain_set_want(1);
+            logf("vk: HDR: switched on live (HDR10 chain already installed), mode %d after %lld frames", hdr_target,
+                 (long long)(hdr_pending_since >= 0 ? presents - hdr_pending_since : 0));
+            hdr_gate = HdrRetryGate{};
+            hdr_pending_since = -1;
+            hdr_st = hdr_swap_state_load();
+        } else if (hdr_retry_allowed(hdr_gate, hdr_req, presents)) {
+            // (Off->On: recreate the swapchain as HDR10 first; only if it succeeds does ACTIVE become On below)
+            hdr_attempt_on = true;
+            hdr_swapchain_set_want(hdr_target);
+        }
+    }
     static int vsync_was = -1;   // (the V-Sync row as the swapchain was made for it: its present mode)
     // (and frame generation's multiplier, swapchain_framegen: a spare image a frame; and swapchain_dlssg: FIFO under V-Sync
     // Auto with DLSS Frame Generation making the frames. It turns to no once, when NGX's answer at the first present is a no
@@ -6306,12 +6437,18 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         return;
     }
     const uint64_t want = dev.swap_resize.exchange(0, std::memory_order_acquire);
-    if (want || !dev.swapchain || reflex_swapchain_stale() || hdr_changed || vsync_changed) {   // (resized, gone, Reflex, HDR or V-Sync changed)
+    if (want || !dev.swapchain || reflex_swapchain_stale() || vsync_changed || hdr_off_ready || hdr_attempt_on) {   // (resized, gone, Reflex, V-Sync, or live HDR switching)
         present_thread_drain();   // (before the queue's lock: the presenter takes it)
         std::lock_guard qk(dev.present_mu);
         const uint32_t width = want ? (uint32_t)(want >> 32) : dev.swap_extent.width;
         const uint32_t height = want ? (uint32_t)want : dev.swap_extent.height;
         if (!create_swapchain(width, height)) {
+            if (hdr_attempt_on || hdr_active_before != 0) {
+                hdr_swapchain_set_want(0);   // (the existing swap_resize path recovers SDR; HDR retries only on a change)
+                hdr_retry_gate_store(hdr_gate, hdr_req, width, height, presents);
+                if (hdr_active_before != 0 || hdr_attempt_on)
+                    logf("vk: HDR: swapchain recreation failed%s: staying SDR", hdr_attempt_on ? " (HDR10 requested)" : " (HDR10 active)");
+            }
             output_preview_path.store(false, std::memory_order_release);
             // Retry without replacing a newer resize published while recreation was in progress.
             uint64_t empty = 0;
@@ -6319,7 +6456,47 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                                                    std::memory_order_release, std::memory_order_relaxed);
             return;   // (the old swapchain may already be retired; do not acquire or reset a frame fence)
         }
-        hdr_was = menu_hdr_running(), vsync_was = vsync_now;
+        if (hdr_attempt_on) {
+            HdrSwapState ns = hdr_swap_state_load();
+            if (ns.swap_hdr && dev.hdr) {
+                ns.active = hdr_target, ns.sdr_why = hdr_sdr_none;
+                hdr_swap_state_publish(ns);
+                hdr_swapchain_set_want(1);
+                const int64_t frames = hdr_pending_since >= 0 ? presents - hdr_pending_since : 0;
+                logf("vk: HDR: switched on live (HDR10 surface format %d), requested %d now active %d after %lld frames",
+                     (int)dev.swap_format, hdr_req, hdr_target, (long long)frames);
+                hdr_gate = HdrRetryGate{};
+                hdr_pending_since = -1;
+            } else {
+                hdr_swapchain_set_want(0);
+                const HdrSdrWhy why = ns.sdr_why;
+                const int64_t frames = hdr_pending_since >= 0 ? presents - hdr_pending_since : 0;
+                logf("vk: HDR: on requested (mode %d), but %s: staying SDR after %lld frames", hdr_req,
+                     hdr_reason_text(why), (long long)frames);
+                hdr_retry_gate_store(hdr_gate, hdr_req, dev.swap_extent.width, dev.swap_extent.height, presents);
+            }
+        } else if (hdr_off_ready) {
+            HdrSwapState ns = hdr_swap_state_load();
+            hdr_swapchain_set_want(0);
+            if (!ns.swap_hdr && !dev.hdr) {
+                ns.active = 0, ns.sdr_why = hdr_sdr_none;
+                hdr_swap_state_publish(ns);
+                const int64_t frames = hdr_pending_since >= 0 ? presents - hdr_pending_since : 0;
+                logf("vk: HDR: switched off live (SDR swapchain), requested %d now active 0 after %lld frames", hdr_req,
+                     (long long)frames);
+                hdr_gate = HdrRetryGate{};
+                hdr_pending_since = -1;
+            }
+        }
+        if (hdr_active_before != 0 && !hdr_attempt_on && !hdr_off_ready) {
+            // (an HDR10 recreation (resize/Reflex) fell back to SDR: never report HDR active; retry only on a later change)
+            const HdrSwapState ns = hdr_swap_state_load();
+            if (ns.active == 0 && !dev.hdr) {
+                logf("vk: HDR: HDR10 swapchain recreation fell back to SDR: %s", hdr_reason_text(ns.sdr_why));
+                hdr_retry_gate_store(hdr_gate, hdr_req, dev.swap_extent.width, dev.swap_extent.height, presents);
+            }
+        }
+        vsync_was = vsync_now;
     }
     // Resize or surface recovery can replace the chain after the display thread chose present-ahead.
     // A deferred pair needs two spare images before either one can be presented.
@@ -6485,7 +6662,11 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     const bool native_pq = present_native_pq.load(std::memory_order_relaxed);
     // (Wonder HDR: never through the 8-bit scale pass, which would clip the highlights; the HDR pass resamples it itself)
     const bool wonder_hdr = present_wonder_hdr.load(std::memory_order_relaxed);
-    const int hdr_mode = wonder_hdr ? 2 : native_pq ? 1 : 0;
+    // (Wondershot live HDR) On an HDR10 swapchain: mode 2 for Wonder's float picture, 1 for the game's own PQ, 0 only for the
+    // hand-edited legacy active 1 (SDR expanded, as before), else 3: a plain SDR-in-HDR handover frame (stays plain SDR at paper
+    // white, no expansion and no HDR grading), between the swapchain switch and the guest's window-texture flip
+    const bool legacy_hdr = dev.hdr && !wonder_hdr && !native_pq && menu_hdr_running() == 1;
+    const int hdr_mode = wonder_hdr ? 2 : native_pq ? 1 : legacy_hdr ? 0 : 3;
     const VkImage scaled = allow_scale && !wonder_hdr && src && view ? framegen_scale(f.cmd, view, src, sw, sh, crop, rect.w, rect.h, native_pq) : VK_NULL_HANDLE;
     // (longshot) the Insert menu's HDR: the picture (scaled, or the game's own with its crop) to HDR10, copied in as the SDR one is
     const int colour = menu_colour_vision_mode();
@@ -7122,7 +7303,7 @@ void do_program_released(const nvn_prog* p) {
 // waits (RX_VK_PRESENTS_AHEAD): the game is held at that when the replay falls behind. Finalized textures and programs
 // are queued too, in order with the work that may still use them.
 enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_TEXTURE_RELEASED, JOB_PROGRAM_RELEASED, JOB_REGISTER_TEXTURE, JOB_REGISTER_SAMPLER,
-               JOB_EVENT_SIGNAL };
+               JOB_EVENT_SIGNAL, JOB_WINDOW_HDR };
 struct Job {
     JobKind kind;
     std::vector<uint64_t> handles;
@@ -7140,6 +7321,7 @@ struct Job {
     bool has_crop = false;
     uint64_t output_generation = 0;
     nvn_prog prog;
+    WindowHdrEvent window_hdr;
     std::chrono::steady_clock::time_point queued;
     uint64_t cap_seq = 0;       // (RX_VK_MEM_CHECK: the number of the capture made with it, for its take to match; 0: none)
 };
@@ -7648,6 +7830,17 @@ void replay_thread_main() {
             drain(1);
             do_program_released(&j.prog);
             break;
+        case JOB_WINDOW_HDR:
+            if (present_held) held_present_run(true);   // (the frame before the flip is shown with its own content's mode)
+            if (blocked_n.load()) {
+                std::lock_guard hl(held_mu);
+                held_window_hdr.push_back(j.window_hdr);
+                st_held_releases++;
+                break;
+            }
+            drain(1);
+            do_window_hdr(j.window_hdr);
+            break;
         case JOB_REGISTER_TEXTURE: register_texture_copy(j.id, j.tex, j.has_view ? &j.view : nullptr); break;
         case JOB_REGISTER_SAMPLER: register_sampler_copy(j.id, j.samp); break;
         case JOB_EVENT_SIGNAL:   // (the CPU set an event: the stopped ones may go on)
@@ -7976,6 +8169,26 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     if (crop) std::memcpy(j.crop, crop, sizeof j.crop), j.has_crop = true;
     enqueue(std::move(j));
 }
+void window_hdr_of(int on, const uint64_t* gpus, const int32_t* formats, int n) {
+    if (!gpus || !formats || n <= 0) return;
+    WindowHdrEvent ev;
+    ev.on = on != 0;
+    ev.gpus.assign(gpus, gpus + n);
+    ev.formats.assign(formats, formats + n);
+    if (!async_on()) {
+        if (sync_waits_on() && blocked_n.load()) {
+            std::lock_guard hl(held_mu);
+            held_window_hdr.push_back(std::move(ev));
+            st_held_releases++;
+            return;
+        }
+        sync_drain(1);
+        return do_window_hdr(ev);
+    }
+    Job j{JOB_WINDOW_HDR};
+    j.window_hdr = std::move(ev);
+    enqueue(std::move(j));
+}
 void texture_released_of(const nvn_tex* t) {
     if (!t) return;
     tex_pages_add(t, -1);
@@ -8262,7 +8475,10 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_CHEAT_ACTION) return menu_take_cheat_action();
         if (id == HOS_OPT_CHEAT_CAMERA) return menu_free_camera();
         if (id == HOS_OPT_CHEAT_SPEED) return menu_link_speed();
-        if (id == HOS_OPT_HDR_NATIVE) return dev.hdr && menu_hdr_running() == 2;
+        if (id == HOS_OPT_HDR_NATIVE) {
+            const HdrSwapState s = hdr_swap_state_load();   // (Wondershot live HDR: ACTIVE, never the requested row)
+            return s.active == 2 && s.swap_hdr;
+        }
         if (id == HOS_OPT_WONDER_HDR_WINDOW) return wonder_hdr_window_wanted() ? 1 : 0;
         if (id == HOS_OPT_WONDER_PLAYER_DAMAGE) return opts.player_damage;
         if (id == HOS_OPT_HDR_TONEMAP) return scene_tonemap_on();
@@ -8316,6 +8532,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_set_texture_pool_size = set_texture_pool_size;
     t.nvn_texture_released = texture_released_of;
     t.nvn_program_released = program_released_locked;
+    t.nvn_window_hdr = window_hdr_of;
     t.nvn_program_created = programs_created;
     programs_life_on(), programs_load_at_create();
     t.nvn_read_texels = read_texels;

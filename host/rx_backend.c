@@ -688,6 +688,9 @@ void rx_wait_writebacks_reading(const void *p, uint64_t n) {
     vk ? vk->wait_writebacks_reading(p, n) : wgr_wait_writebacks_reading(p, n);
 }
 void rx_nvn_finish(void) { vk ? vk->nvn_finish() : wgr_nvn_finish(); }
+void rx_nvn_window_hdr(int on, const uint64_t *gpus, const int32_t *formats, int n) {
+    if (vk && vk->nvn_window_hdr) vk->nvn_window_hdr(on, gpus, formats, n);
+}
 static volatile LONG presents;   /* (the frames shown, for the camera jitter below) */
 static uint64_t control_picture;
 

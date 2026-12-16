@@ -219,6 +219,10 @@ void texture_complete_writes(uint64_t completed);
 /// Ages the cache by one present; images nothing used for a while go, after the work that last read them
 void texture_frame(uint64_t completed_value);
 void texture_released(const nvn_tex* t);
+/// (Wondershot live HDR) The window textures at these GPU addresses changed NVN format (RGBA8(_SRGB) <-> R11G11B10F): drop
+/// every cached image at those addresses (deferred destruction: the GPU may still use them) so texture_get and
+/// texture_for_present never alternate old and new formats at one address
+void texture_window_formats_changed(const uint64_t* gpus, const int32_t* formats, int n);
 /// (diagnostics: what guest memory holds of a texture's storage now, level by level, logged)
 void texture_log_guest(const Texture* t);
 /// (diagnostics, the replay's lock held) the textures the GPU wrote in [gpu, gpu + size), appended to out

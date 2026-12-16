@@ -2764,51 +2764,136 @@ NV(nvnWindowBuilderSetPresentInterval) { WB(P(0))->interval = I(1); }
 NV(nvnWindowBuilderGetNativeWindow) { RET(WB(P(0))->native); }
 NV(nvnWindowBuilderGetPresentInterval) { RET((uint32_t)WB(P(0))->interval); }
 static void detached_probe_capture(Ctx *c, const nvn_win *win);
-/* (Wonder build) HDR on (Insert menu HDR, stored as Native, on an HDR10 swapchain): the window textures, RGBA8 sRGB, become
-   R11G11B10F (same 4 bytes a pixel, so the guest's storage still lines up). The game's final copy (prog b7914ae65792d0c8) has no
-   saturate, so the float scene's highlights past 1.0 from the replaced tone mapper (shader_overrides/hdr/) reach the window, and
-   the UI drawn after it lands linear, as in SuperWonders' RGBA16F window. The present pass (vk_replay.cpp present_wonder_hdr,
-   hdr_encode.comp mode 2) maps it to HDR10. Decided once and applied to every window made (Window aspect makes a new one at
-   each resize): turning HDR on or off takes a restart */
-static uint64_t wonder_hdr_tex[4];
+/* (Wonder build, Wondershot live HDR) HDR on (Insert menu HDR On, stored as 2, on an HDR10 swapchain): the window textures,
+   RGBA8 sRGB or RGBA8 UNORM, become R11G11B10F (same 4 bytes a pixel, so the guest's storage still lines up). The game's final
+   copy (prog b7914ae65792d0c8) has no saturate, so the float scene's highlights past 1.0 from the replaced tone mapper
+   (shader_overrides/hdr/) reach the window, and the UI drawn after it lands linear, as in SuperWonders' RGBA16F window. The
+   present pass (vk_replay.cpp present_wonder_hdr, hdr_encode.comp mode 2) maps it to HDR10.
+   (Wondershot live HDR) The mode can be switched without a restart, at guest frame boundaries: the renderer's ACTIVE answer
+   (HOS_OPT_WONDER_HDR_WINDOW) is read at each nvnWindowAcquireTexture, every live window's textures are flipped both ways to
+   the ORIGINAL format each one had (RGBA8 vs RGBA8_SRGB remembered), the new formats are announced to the renderer in order,
+   and a new window made by a resize (the Window aspect remakes it) records its own originals and follows the current mode. */
+#define WONDER_HDR_WINDOWS 16
+typedef struct {
+    int live;
+    nvn_win *win;
+    int ntex;
+    uint64_t tex_guest[4];
+    nvn_tex *tex[4];
+    int32_t orig_format[4];
+    int is_float[4];
+} wonder_hdr_window_state;
+static wonder_hdr_window_state wonder_hdr_windows[WONDER_HDR_WINDOWS];
 static int wonder_hdr_decided, wonder_hdr_float;
-static void wonder_hdr_window(const nvn_win *o) {
-    int rx_option(int id, int otherwise);
+void rx_nvn_window_hdr(int on, const uint64_t *gpus, const int32_t *formats, int n);
+static int wonder_hdr_eligible(int32_t format) {
+    return format == NVN_FORMAT_RGBA8_SRGB || format == NVN_FORMAT_RGBA8 || format == NVN_FORMAT_R11G11B10F;
+}
+static void wonder_hdr_init_mode(void) {
     int hos_ini_option(const char *key, int otherwise);   /* (nn_applet.c) */
-    /* (from the options file, before the game draws anything into the window: switched later, the window's old RGBA8 images
-       stay at its address and the present picked them on alternate frames (vk_texture.cpp texture_for_present). The renderer is
-       not attached yet when the game makes its window, so rx_option can't be asked) */
-    if (!wonder_hdr_decided) {
-        wonder_hdr_decided = 1;
-        wonder_hdr_float = hos_ini_option("hdr", 0) == 2;
-        hos_log("nvn: Wonder HDR: window textures %s", wonder_hdr_float ? "to be float" : "kept (HDR off)");
+    if (wonder_hdr_decided) return;
+    wonder_hdr_decided = 1;
+    /* (from the options file, before the game draws anything into the window: the renderer is not attached yet when the game
+       makes its window, so rx_option can't be asked. A fresh launch with HDR in the saved mode keeps this exact start) */
+    wonder_hdr_float = hos_ini_option("hdr", 0) == 2;
+    hos_log("nvn: Wonder HDR: window textures %s", wonder_hdr_float ? "to be float" : "kept (HDR off)");
+}
+static void wonder_hdr_flip_slot(wonder_hdr_window_state *s, int want_float, uint64_t *gpus, int32_t *fmts, int *n, int *changed,
+                                 int *out_w, int *out_h) {
+    for (int i = 0; i < s->ntex && i < 4; i++) {
+        nvn_tex *t = s->tex[i];
+        if (!t || !wonder_hdr_eligible(s->orig_format[i])) continue;
+        const int32_t target = want_float ? NVN_FORMAT_R11G11B10F : s->orig_format[i];
+        if (t->d.format != target) {
+            t->d.format = target;
+            *changed = 1;
+        }
+        s->is_float[i] = target == NVN_FORMAT_R11G11B10F;
+        if (gpus && fmts && *n < WONDER_HDR_WINDOWS * 4) {
+            gpus[*n] = t->gpu;
+            fmts[*n] = target;
+            if (!*out_w) *out_w = (int)t->d.width, *out_h = (int)t->d.height;
+            (*n)++;
+        }
     }
-    (void)rx_option;
-    if (!wonder_hdr_float) return;
-    memset(wonder_hdr_tex, 0, sizeof wonder_hdr_tex);   /* (the window before this one's) */
-    for (int i = 0; i < o->ntex && i < 4; i++) {
+}
+static void wonder_hdr_window(const nvn_win *o) {
+    wonder_hdr_init_mode();
+    wonder_hdr_window_state *slot = NULL, *free_slot = NULL;
+    for (int k = 0; k < WONDER_HDR_WINDOWS; k++) {
+        if (wonder_hdr_windows[k].live && wonder_hdr_windows[k].win == (nvn_win *)o) { slot = &wonder_hdr_windows[k]; break; }
+        if (!wonder_hdr_windows[k].live && !free_slot) free_slot = &wonder_hdr_windows[k];
+    }
+    if (!slot) slot = free_slot ? free_slot : &wonder_hdr_windows[0];
+    memset(slot, 0, sizeof *slot);
+    slot->live = 1;
+    slot->win = (nvn_win *)o;
+    slot->ntex = o->ntex > 4 ? 4 : o->ntex;
+    for (int i = 0; i < slot->ntex; i++) {
         nvn_tex *t = (nvn_tex *)win_tex(o, i);
-        if (t->d.format != NVN_FORMAT_RGBA8_SRGB && t->d.format != NVN_FORMAT_RGBA8 &&
-            t->d.format != NVN_FORMAT_R11G11B10F) continue;
-        t->d.format = NVN_FORMAT_R11G11B10F;
-        wonder_hdr_tex[i] = o->tex[i];
-        if (!i) hos_log("nvn: Wonder HDR: window textures made R11G11B10F (%dx%d)", (int)t->d.width, (int)t->d.height);
+        slot->tex_guest[i] = o->tex[i];
+        slot->tex[i] = t;
+        const int32_t fmt = t->d.format;
+        slot->orig_format[i] = fmt != NVN_FORMAT_R11G11B10F ? fmt : NVN_FORMAT_RGBA8_SRGB;
+        slot->is_float[i] = fmt == NVN_FORMAT_R11G11B10F;
     }
+    uint64_t gpus[WONDER_HDR_WINDOWS * 4];
+    int32_t fmts[WONDER_HDR_WINDOWS * 4];
+    int n = 0, changed = 0, w = 0, h = 0;
+    if (wonder_hdr_float) wonder_hdr_flip_slot(slot, 1, gpus, fmts, &n, &changed, &w, &h);
+    else wonder_hdr_flip_slot(slot, 0, gpus, fmts, &n, &changed, &w, &h);
+    if (changed)
+        hos_log("nvn: Wonder HDR: window textures %s (%dx%d)", wonder_hdr_float ? "made R11G11B10F" : "back to RGBA8", w, h);
+    if (n && (changed || wonder_hdr_float)) rx_nvn_window_hdr(wonder_hdr_float, gpus, fmts, n);
+}
+static void wonder_hdr_window_forget(const nvn_win *o) {
+    for (int k = 0; k < WONDER_HDR_WINDOWS; k++)
+        if (wonder_hdr_windows[k].live && wonder_hdr_windows[k].win == (nvn_win *)o) wonder_hdr_windows[k].live = 0;
+}
+static void wonder_hdr_apply_all(int want_float) {
+    uint64_t gpus[WONDER_HDR_WINDOWS * 4];
+    int32_t fmts[WONDER_HDR_WINDOWS * 4];
+    int n = 0, changed = 0, w = 0, h = 0;
+    for (int k = 0; k < WONDER_HDR_WINDOWS; k++)
+        if (wonder_hdr_windows[k].live)
+            wonder_hdr_flip_slot(&wonder_hdr_windows[k], want_float, gpus, fmts, &n, &changed, &w, &h);
+    wonder_hdr_float = want_float;
+    if (changed || n) {
+        if (w)
+            hos_log("nvn: Wonder HDR: window textures %s (%dx%d)", want_float ? "made R11G11B10F" : "back to RGBA8", w, h);
+        else
+            hos_log("nvn: Wonder HDR: window textures %s%s", want_float ? "made R11G11B10F" : "back to RGBA8",
+                    n ? "" : " (no window yet)");
+    }
+    if (n) rx_nvn_window_hdr(want_float, gpus, fmts, n);
+}
+/* (at a guest frame boundary, before the next frame draws: the renderer's ACTIVE mode decides the window texture format) */
+static void wonder_hdr_sync(void) {
+    int rx_option(int id, int otherwise);
+    wonder_hdr_init_mode();
+    const int want = rx_option(HOS_OPT_WONDER_HDR_WINDOW, -1);
+    if (want < 0) return;   /* (renderer not attached yet) */
+    const int want_float = want ? 1 : 0;
+    if (want_float != wonder_hdr_float) wonder_hdr_apply_all(want_float);
 }
 /* (Wonder HDR) a render target view of a window texture that names its old RGBA8 format: the float one, so nothing sRGB-encodes
    or clips into it */
 static void wonder_hdr_view(uint64_t tex, nvn_view *v) {
-    if (!tex || !v->set_format || (v->format != NVN_FORMAT_RGBA8_SRGB && v->format != NVN_FORMAT_RGBA8)) return;
-    for (int i = 0; i < 4; i++)
-        if (wonder_hdr_tex[i] == tex) {
-            static int told_srgb, told_unorm;   /* (said once per kind: sRGB views store linear light in the float window) */
-            int *told = v->format == NVN_FORMAT_RGBA8_SRGB ? &told_srgb : &told_unorm;
-            if (!(*told)++)
-                hos_log("nvn: Wonder HDR: an %s view of a window texture drawn as R11G11B10F",
-                        v->format == NVN_FORMAT_RGBA8_SRGB ? "RGBA8 sRGB" : "RGBA8 UNORM");
-            v->format = NVN_FORMAT_R11G11B10F;
-            return;
-        }
+    if (!wonder_hdr_float || !tex || !v->set_format || (v->format != NVN_FORMAT_RGBA8_SRGB && v->format != NVN_FORMAT_RGBA8)) return;
+    for (int k = 0; k < WONDER_HDR_WINDOWS; k++) {
+        const wonder_hdr_window_state *s = &wonder_hdr_windows[k];
+        if (!s->live) continue;
+        for (int i = 0; i < s->ntex && i < 4; i++)
+            if (s->is_float[i] && s->tex_guest[i] == tex) {
+                static int told_srgb, told_unorm;   /* (said once per kind: sRGB views store linear light in the float window) */
+                int *told = v->format == NVN_FORMAT_RGBA8_SRGB ? &told_srgb : &told_unorm;
+                if (!(*told)++)
+                    hos_log("nvn: Wonder HDR: an %s view of a window texture drawn as R11G11B10F",
+                            v->format == NVN_FORMAT_RGBA8_SRGB ? "RGBA8 sRGB" : "RGBA8 UNORM");
+                v->format = NVN_FORMAT_R11G11B10F;
+                return;
+            }
+    }
 }
 NV(nvnWindowInitialize) {
     TIER_NV("window-init handle=%llx", (unsigned long long)U64(0));
@@ -2834,7 +2919,10 @@ NV(nvnWindowInitialize) {
     detached_probe_capture(c, o);
     RET(1);
 }
-NV(nvnWindowFinalize) { TIER_NV("window-free handle=%llx", (unsigned long long)U64(0)); }
+NV(nvnWindowFinalize) {
+    TIER_NV("window-free handle=%llx", (unsigned long long)U64(0));
+    if (P(0)) wonder_hdr_window_forget((const nvn_win *)P(0));
+}
 NV(nvnWindowSetDebugLabel) {}
 NV(nvnWindowSetNumActiveTextures) { nvn_win *o = (nvn_win *)P(0); if (I(1) < 2 || I(1) > o->ntex) die("%d active window textures", I(1)); o->active = I(1); }
 NV(nvnWindowGetNumActiveTextures) { const nvn_win *o = (const nvn_win *)P(0); RET((uint32_t)(o->active ? o->active : o->ntex)); }
@@ -2874,6 +2962,7 @@ NV(nvnWindowGetCrop) {
 NV(nvnWindowAcquireTexture) {
     nvn_win *o = (nvn_win *)P(0);
     nvn_sync *s = (nvn_sync *)P(1);
+    wonder_hdr_sync();   /* (Wondershot live HDR: safe guest frame boundary, before the next frame draws into a window texture) */
     *(int *)P(2) = o->active ? o->next++ % o->active : 0;
     {
 #ifdef TRACY_ENABLE

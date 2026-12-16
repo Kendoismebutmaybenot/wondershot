@@ -66,6 +66,9 @@ void register_sampler_copy(int id, const nvn_samp_par& p);
 /// The pointers' checks for a registration's copy (null when refused)
 const void* descriptor_ok(const void* p, size_t n);
 void texture_released(uint64_t serial);
+/// (Wondershot live HDR) registered texture slots at these GPU addresses now have these NVN formats (the host flipped a
+/// window texture at a guest frame boundary): the snapshots caches resolve to change, so bump their versions/generation
+void registrations_window_formats(const uint64_t* gpus, const int32_t* formats, int n);
 bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view);
 void cs_slot_counts(const NvnState& s, uint32_t* tex, uint32_t* img);   // (longshot) the compute program's slot counts
 /// (longshot) set while a seed compute program is translated: its control section, which the c0 layout is read from in place of

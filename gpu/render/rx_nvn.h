@@ -252,6 +252,9 @@ void rx_nvn_set_texture_pool_size(int n);
 void rx_nvn_texture_released(const nvn_tex *t);
 void rx_nvn_texture_created(const nvn_tex *t);
 void rx_nvn_program_released(const nvn_prog *p);
+/* (Wondershot live HDR) the host flipped its window textures (gpus/formats: each texture's GPU address and new NVN format);
+   in order with the submits; WebGPU: nothing */
+void rx_nvn_window_hdr(int on, const uint64_t *gpus, const int32_t *formats, int n);
 /* (longshot) a program was given its shaders (the Vulkan back end loads what it kept for it; WebGPU: nothing) */
 void rx_nvn_program_created(const nvn_prog *p);
 /* CPU reads / writes of a texture (ReadTexels / WriteTexels) */

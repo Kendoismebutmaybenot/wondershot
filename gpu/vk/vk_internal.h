@@ -52,7 +52,26 @@ void device_wait_idle_locked();
 // HDR off in Windows' display settings; HDR on there but the driver lists no HDR10 surface
 // (docs/user/common-issues.md); the display lists none and the system's setting is not known (Linux, or a Windows that doesn't say).
 // hdr_sdr_count: how many, for the log's and the menu's line for each
-enum HdrSdrWhy : int { hdr_sdr_none, hdr_sdr_no_extension, hdr_sdr_os_off, hdr_sdr_driver, hdr_sdr_unknown, hdr_sdr_count };
+// (hdr_sdr_swapchain_failed, Wondershot live HDR: the HDR10 swapchain could not be created, SDR kept)
+enum HdrSdrWhy : int { hdr_sdr_none, hdr_sdr_no_extension, hdr_sdr_os_off, hdr_sdr_driver, hdr_sdr_unknown,
+                       hdr_sdr_swapchain_failed, hdr_sdr_count };
+/// (Wondershot live HDR) The renderer's HDR state, one atomic snapshot for the renderer's threads, the host (MkwVkRenderer
+/// option HOS_OPT_WONDER_HDR_WINDOW / HDR_NATIVE) and the menu: active is the rendering mode really in use (0 Off, 1 the
+/// hand-edited legacy HDR10 swapchain with SDR window textures, 2 Wonder HDR: HDR10 swapchain and float window textures),
+/// swap_hdr whether the installed swapchain is HDR10, sdr_why why an HDR request is on an SDR swapchain (hdr_sdr_none when not)
+struct HdrSwapState {
+    int active = 0;
+    bool swap_hdr = false;
+    HdrSdrWhy sdr_why = hdr_sdr_none;
+};
+HdrSwapState hdr_swap_state_load();          // (vk_main.cpp: one relaxed/acquire atomic load)
+void hdr_swap_state_publish(HdrSwapState s); // (the presenting/startup thread publishes; readers see either whole state)
+int hdr_swapchain_want();                    // 0 SDR, 1/2 an HDR10 swapchain requested for the next creation
+void hdr_swapchain_set_want(int mode);
+/// (Wondershot live HDR) Windows' HDR state for the window's display (1 on, 0 off, -1 not known), naming the display; -1 with no
+/// VK_EXT_swapchain_colorspace. Asked when deciding whether a failed HDR request may retry (vk_replay.cpp)
+int hdr_system_state(std::string* display);
+uint64_t hdr_window_id();                    // (vk_main.cpp: the game window's handle/id, for the retry gate)
 
 /// (longshot) What a queue's lock tells the recorder thread (vk_recorder.h queue_lock_event, installed by vk_replay.cpp; null:
 /// nothing, as in the checks): 0 before the lock is taken (lock(), not try_lock()), 3 when it is held by another and the thread

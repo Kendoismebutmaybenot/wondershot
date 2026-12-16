@@ -954,6 +954,9 @@ void retire_swapchain() {
     dev.swap_images.clear();
     dev.swap_spare = 0;
     dev.swap_slots = 3;
+    // (Wondershot live HDR) no HDR10 chain is installed until create_swapchain publishes the replacement (PR #3344's rule)
+    dev.hdr = false;
+    dev.hdr_sdr_why = hdr_sdr_none;
 }
 
 bool invalidate_lost_surface(VkResult result) {
@@ -981,6 +984,76 @@ bool open_window_surface(bool log_failure);
 void window_size(uint32_t* width, uint32_t* height);
 int system_hdr_on(std::string* display);
 }
+
+// (Wondershot live HDR) The renderer's HDR state snapshot: one atomic word, whole to every reader (host option answers, menu,
+// the present thread). active: 0 Off, 1 hand-edited legacy HDR10 swapchain with SDR windows, 2 Wonder HDR live.
+namespace {
+std::atomic<uint32_t> hdr_swap_state_bits{0};
+std::atomic<int> hdr_swap_want{0};
+}
+HdrSwapState hdr_swap_state_load() {
+    const uint32_t b = hdr_swap_state_bits.load(std::memory_order_acquire);
+    HdrSwapState s;
+    s.active = (int)(b & 3u);
+    s.swap_hdr = (b & 4u) != 0;
+    s.sdr_why = (HdrSdrWhy)((b >> 3) & 15u);
+    return s;
+}
+void hdr_swap_state_publish(HdrSwapState s) {
+    const uint32_t why = (uint32_t)s.sdr_why < (uint32_t)hdr_sdr_count ? (uint32_t)s.sdr_why : 0u;
+    hdr_swap_state_bits.store((uint32_t)(s.active & 3) | (s.swap_hdr ? 4u : 0u) | (why << 3), std::memory_order_release);
+}
+int hdr_swapchain_want() { return hdr_swap_want.load(std::memory_order_acquire); }
+void hdr_swapchain_set_want(int mode) { hdr_swap_want.store(mode > 0 ? 2 : 0, std::memory_order_release); }
+int hdr_system_state(std::string* display) { return dev.swapchain_colorspace ? system_hdr_on(display) : -1; }
+
+namespace {
+// (Wondershot live HDR, from Longshot PR #3344's idea) The swapchain's format and why, chosen without publishing anything to
+// dev.hdr: create_swapchain publishes only once the replacement chain is installed. hdr_want: 0 SDR, nonzero an HDR10 surface
+struct HdrFormatPick {
+    VkSurfaceFormatKHR fmt{};
+    bool hdr = false;
+    HdrSdrWhy sdr_why = hdr_sdr_none;
+};
+HdrFormatPick pick_swapchain_format(const std::vector<VkSurfaceFormatKHR>& formats, VkSurfaceFormatKHR sdr, int hdr_want) {
+    HdrFormatPick out{sdr, false, hdr_sdr_none};
+    static int told = -1;   // (the HdrSdrWhy last said, hdr_sdr_none an HDR10 surface; -1 nothing yet, or HDR off since)
+    static std::string told_display;
+    if (!hdr_want) {
+        told = -1;   // (HDR off: the next on is said again)
+        told_display.clear();
+        return out;
+    }
+    for (const auto& f : formats)
+        if ((f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) &&
+            f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
+            out.fmt = f, out.hdr = true;
+    std::string display;   // (the display Windows was asked about, named in the line: a PC can have several)
+    if (!out.hdr) {
+        const int system_hdr = dev.swapchain_colorspace ? system_hdr_on(&display) : -1;
+        out.sdr_why = !dev.swapchain_colorspace ? hdr_sdr_no_extension
+                      : system_hdr == 0     ? hdr_sdr_os_off
+                      : system_hdr == 1     ? hdr_sdr_driver
+                                            : hdr_sdr_unknown;
+        if (!display.empty()) display = " (" + display + ")";
+    }
+    if ((int)out.sdr_why != told || display != told_display) {
+        told = out.sdr_why, told_display = display;
+        static const char* const why[] = {
+            "", " (no VK_EXT_swapchain_colorspace)", " (HDR is off for this display in Windows' display settings)",
+            (" though Windows has HDR on for this display: the graphics driver offers the game none (a clean reinstall of "
+             "the driver, then a restart: longshot.magicbean.dev/help)"),
+            " (is HDR on in the display settings?)", " (the HDR10 swapchain could not be created)"};
+        static_assert(sizeof why / sizeof *why == hdr_sdr_count, "create_swapchain: a line for each HdrSdrWhy");
+        if (out.hdr)
+            logf("vk: HDR: an HDR10 surface (format %d), paper white %d nits, peak %d nits", (int)out.fmt.format, opts.hdr_white,
+                 opts.hdr_peak);
+        else
+            logf("vk: HDR: the display%s lists no HDR10 surface%s: SDR", display.c_str(), why[out.sdr_why]);
+    }
+    return out;
+}
+} // namespace
 
 bool create_swapchain(uint32_t width, uint32_t height) {
     // (longshot, review) the drain's answer is not decoration: the presenter thread holds this
@@ -1036,43 +1109,14 @@ bool create_swapchain(uint32_t width, uint32_t height) {
             f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
             fmt = f;
     // (longshot) the Insert menu's HDR: a 10-bit HDR10 surface when the display lists one (Windows: "Use HDR" on in its display
-    // settings), the picture then written by framegen_hdr. Otherwise the SDR one above, and why (dev.hdr_sdr_why: Windows'
+    // settings), the picture then written by framegen_hdr. Otherwise the SDR one above, and why (HdrSdrWhy: Windows'
     // own setting tells "HDR off" from "the driver lists none with HDR on", as NVIDIA's can), said
-    // again when the reason or the display asked about changes, and when the menu's HDR was turned off in between
-    dev.hdr = false;
-    dev.hdr_sdr_why = hdr_sdr_none;
-    static int told = -1;   // (the HdrSdrWhy last said, hdr_sdr_none an HDR10 surface; -1 nothing yet, or HDR off since)
-    static std::string told_display;
-    if (!menu_hdr_running()) told = -1;
-    if (menu_hdr_running()) {
-        for (const auto& f : formats)
-            if ((f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) &&
-                f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
-                fmt = f, dev.hdr = true;
-        std::string display;   // (the display Windows was asked about, named in the line: a PC can have several)
-        if (!dev.hdr) {
-            const int system_hdr = dev.swapchain_colorspace ? system_hdr_on(&display) : -1;
-            dev.hdr_sdr_why = !dev.swapchain_colorspace ? hdr_sdr_no_extension
-                              : system_hdr == 0     ? hdr_sdr_os_off
-                              : system_hdr == 1     ? hdr_sdr_driver
-                                                    : hdr_sdr_unknown;
-            if (!display.empty()) display = " (" + display + ")";
-        }
-        if ((int)dev.hdr_sdr_why != told || display != told_display) {
-            told = dev.hdr_sdr_why, told_display = display;
-            static const char* const why[] = {
-                "", " (no VK_EXT_swapchain_colorspace)", " (HDR is off for this display in Windows' display settings)",
-                (" though Windows has HDR on for this display: the graphics driver offers the game none (a clean reinstall of "
-                 "the driver, then a restart: longshot.magicbean.dev/help)"),
-                " (is HDR on in the display settings?)"};
-            static_assert(sizeof why / sizeof *why == hdr_sdr_count, "create_swapchain: a line for each HdrSdrWhy");
-            if (dev.hdr)
-                logf("vk: HDR: an HDR10 surface (format %d), paper white %d nits, peak %d nits", (int)fmt.format, opts.hdr_white,
-                     opts.hdr_peak);
-            else
-                logf("vk: HDR: the display%s lists no HDR10 surface%s: SDR", display.c_str(), why[dev.hdr_sdr_why]);
-        }
-    }
+    // again when the reason or the display asked about changes, and when the HDR request was turned off in between.
+    // (Wondershot live HDR) Keep the candidate local: dev.hdr/dev.hdr_sdr_why stay the previous chain's until the new one is
+    // installed (HDR PR #3344), so a failed creation never reports HDR active.
+    const int hdr_want = hdr_swapchain_want();
+    const HdrFormatPick hdr_pick = pick_swapchain_format(formats, fmt, hdr_want);
+    fmt = hdr_pick.fmt;
     // mailbox when the driver has it (latest frame, no tear). The game paces itself (nn_vi.c).
     n = 0;
     result = vkGetPhysicalDeviceSurfacePresentModesKHR(dev.physical, dev.surface, &n, nullptr);
@@ -1201,6 +1245,21 @@ bool create_swapchain(uint32_t width, uint32_t height) {
         ci.pNext = &format_list;
     }
     reflex_swapchain_info(ci);   // (NVIDIA Reflex: latency mode on)
+    // (Wondershot live HDR) The HDR10 attempt that failed goes back to SDR here: the old chain is already retired (oldSwapchain),
+    // so a working SDR chain at the same size replaces it, one attempt only, and HDR stays off (active 0) with the reason.
+    auto failed_hdr_fallback = [&]() -> bool {
+        if (!hdr_want || hdr_want == -1) return false;
+        logf("vk: HDR: the HDR10 swapchain could not be created: falling back to SDR");
+        hdr_swapchain_set_want(0);
+        if (!create_swapchain(width, height)) {
+            hdr_swap_state_publish({0, false, hdr_sdr_swapchain_failed});
+            dev.hdr_sdr_why = hdr_sdr_swapchain_failed;
+            return false;
+        }
+        hdr_swap_state_publish({0, false, hdr_sdr_swapchain_failed});
+        dev.hdr_sdr_why = hdr_sdr_swapchain_failed;
+        return true;
+    };
     VkSwapchainKHR sc;
     if (dev.swapchain) fg_latency_swapchain_gone();   // (oldSwapchain: RX_VK_FG_LATENCY_LOG's waits on it end first)
     result = vkCreateSwapchainKHR(dev.device, &ci, nullptr, &sc);
@@ -1210,16 +1269,16 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     if (result != VK_SUCCESS) {
         logf("vk: vkCreateSwapchainKHR failed (VkResult %d, extent %ux%u, format %d, usage %#x, mode %d, images %u)",
              (int)result, width, height, (int)fmt.format, ci.imageUsage, (int)mode, ci.minImageCount);
-        return false;
+        return failed_hdr_fallback();
     }
     if (vkGetSwapchainImagesKHR(dev.device, sc, &n, nullptr) != VK_SUCCESS || !n) {
         vkDestroySwapchainKHR(dev.device, sc, nullptr);
-        return false;
+        return failed_hdr_fallback();
     }
     std::vector<VkImage> images(n);
     if (vkGetSwapchainImagesKHR(dev.device, sc, &n, images.data()) != VK_SUCCESS || !n) {
         vkDestroySwapchainKHR(dev.device, sc, nullptr);
-        return false;
+        return failed_hdr_fallback();
     }
     images.resize(n);
     std::vector<VkSemaphore> rendered(n, VK_NULL_HANDLE);
@@ -1229,7 +1288,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
             for (auto made : rendered)
                 if (made) vkDestroySemaphore(dev.device, made, nullptr);
             vkDestroySwapchainKHR(dev.device, sc, nullptr);
-            return false;
+            return failed_hdr_fallback();
         }
     }
     dev.swapchain = sc;
@@ -1239,6 +1298,22 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     dev.swap_images = std::move(images);
     dev.swap_spare = n > caps.minImageCount ? n - caps.minImageCount : 0;
     dev.swap_slots = slots_made;
+    // (Wondershot live HDR) publish the installed chain's HDR state now, with the active mode that was in effect (the caller
+    // that turns HDR on publishes active 2 after this returns true with dev.hdr true)
+    dev.hdr = hdr_pick.hdr;
+    dev.hdr_sdr_why = hdr_pick.hdr ? hdr_sdr_none : hdr_pick.sdr_why;
+    {
+        HdrSwapState s = hdr_swap_state_load();
+        s.swap_hdr = dev.hdr;
+        if (!dev.hdr) {
+            s.active = 0;   // (an SDR swapchain can never be HDR-active)
+            if (hdr_pick.sdr_why != hdr_sdr_none) s.sdr_why = hdr_pick.sdr_why;
+            else if (!(s.sdr_why == hdr_sdr_swapchain_failed && menu_hdr_requested() != 0)) s.sdr_why = hdr_sdr_none;
+        } else {
+            s.sdr_why = hdr_sdr_none;
+        }
+        hdr_swap_state_publish(s);
+    }
     logf("vk: swapchain %ux%u, %u images, %s (V-Sync %s)", width, height, n,
          mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo",
          vsync == 1 ? "On" : vsync == 2 ? "Off" : "Auto");
@@ -1315,15 +1390,12 @@ int system_hdr_on(std::string* display) {
     return -1;
 }
 } // namespace
-/// (Wonder build) whether the window textures are to be the float ones (host/nvn_native.c wonder_hdr_window): HDR on in the menu,
-/// and Windows' HDR on for the game's display (or not known). Asked when the game makes its window, before the swapchain exists,
-/// so dev.hdr can't say yet
+/// (Wonder build) (Wondershot live HDR) whether the window textures are to be the float ones (host/nvn_native.c): the ACTIVE
+/// rendering mode (published only once the HDR10 swapchain is really installed). Asked by the host at each guest frame boundary
+/// through HOS_OPT_WONDER_HDR_WINDOW; never from the saved request alone.
 bool wonder_hdr_window_wanted() {
-    if (menu_hdr_running() != 2) return false;
-    if (dev.hdr) return true;
-    const int system = system_hdr_on(nullptr);
-    logf("vk: Wonder HDR: the window asked for; Windows HDR %s", system > 0 ? "on" : system == 0 ? "off: the SDR window kept" : "unknown");
-    return system != 0;
+    const HdrSwapState s = hdr_swap_state_load();
+    return s.active == 2 && s.swap_hdr;
 }
 namespace {
 // (longshot) longshot --prepare-shaders (a builder, after a build): the same work with no game, its progress as
@@ -1914,8 +1986,37 @@ void auto_profile() {
     menu_auto_for_gpu(p, hw);
 }
 
+namespace {
+/// (Wondershot live HDR) After the initial swapchain exists: ACTIVE begins in the saved mode when this display supports it; a
+/// saved request the display cannot honour stays SDR (ACTIVE 0) with its reason, and the host flips the window textures at
+/// the next guest frame boundary. Starting in the saved mode that works builds the same state a fresh launch always had.
+void hdr_startup_publish() {
+    HdrSwapState s = hdr_swap_state_load();
+    const int req = menu_hdr_requested();
+    if (dev.offscreen) {
+        s.active = 0, s.swap_hdr = false, s.sdr_why = hdr_sdr_none;
+        hdr_swapchain_set_want(0);
+    } else if (!dev.hdr) {
+        s.active = 0, s.swap_hdr = false;
+        if (req != 0 && s.sdr_why == hdr_sdr_none) s.sdr_why = hdr_sdr_unknown;
+        hdr_swapchain_set_want(0);
+        if (req != 0)
+            logf("vk: HDR: on requested (mode %d), but this display has no HDR10 swapchain: staying SDR (startup)", req);
+    } else {
+        s.active = req == 2 ? 2 : req == 1 ? 1 : 0;
+        s.swap_hdr = true, s.sdr_why = hdr_sdr_none;
+        hdr_swapchain_set_want(s.active != 0 ? 1 : 0);
+    }
+    hdr_swap_state_publish(s);
+    menu_hdr_set_replay(s.active == 2 ? 2 : 0);
+    logf("vk: HDR: active mode %d at startup (%s)", s.active, s.active == 2 ? "Wonder HDR" : s.active == 1 ? "legacy HDR10" : "SDR");
+}
+} // namespace
+
 int start(void* hwnd) {
     main_window = (HWND)hwnd;
+    // (Wondershot live HDR) the initial swapchain follows the saved request; hdr_startup_publish settles ACTIVE after it exists
+    hdr_swapchain_set_want(menu_hdr_requested() != 0 ? 1 : 0);
     {   // (which switches the run has set, and any RX_ name set that is none: switches.h)
 #ifdef _WIN32
         const char* const* env = _environ;
@@ -1930,6 +2031,7 @@ int start(void* hwnd) {
         dev.swap_extent = {1920, 1080};
         dev.swap_format = VK_FORMAT_R8G8B8A8_UNORM;
         logf("vk: no window: presents render offscreen (%ux%u)", dev.swap_extent.width, dev.swap_extent.height);
+        hdr_startup_publish();
         if (!started_up()) return 0;
         pipeline_cache_play();   // (play begins: what is made from now on goes into the play files)
         return 1;
@@ -1959,6 +2061,7 @@ int start(void* hwnd) {
         }
         if (!made) return 0;
     }
+    hdr_startup_publish();
 #else
     const MkwVkWindow* w = (const MkwVkWindow*)hwnd;
     prep_window = w;
@@ -1986,6 +2089,7 @@ int start(void* hwnd) {
             return 0;
         }
     }
+    hdr_startup_publish();
 #endif
     if (!started_up()) {
         logf("vk: renderer startup failed after window and swapchain initialization");
@@ -2200,6 +2304,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
 
 namespace mkwvk {
 HWND app_window() { return main_window; }   // (longshot: the Insert menu's Fullscreen row)
+uint64_t hdr_window_id() { return (uint64_t)(uintptr_t)main_window; }   // (Wondershot live HDR: the retry gate's window identity)
 
 /// (longshot) The refresh rate of the display the window is on, in mHz; 0 when not known (frame generation's Auto). Asked
 /// again once a second at most: the window may move to another display, and Windows' answer costs a few system calls
