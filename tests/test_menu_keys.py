@@ -279,6 +279,8 @@ static bool env_holds(const int*) { return false; }
 static Out player_custom_output{};
 static Out output_at(int) { return {1280, 800}; }
 static int aspect_started, ultrawide_read;
+static std::string aspect_key_read;
+static std::string aspect_text_value(int) { return "16:9"; }
 static std::recursive_mutex options_save_mu;
 static int aspect_window_value() { return -1; }
 constexpr int HOS_WONDER_WINDOW_ASPECT = 2;

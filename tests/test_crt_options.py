@@ -129,6 +129,10 @@ void yoshi_save(FILE*) {}
 bool yoshi_load_line(const char*, const char*) { return false; }
 bool aspect_follows_host(int) { return false; }
 int aspect_started = 0, ultrawide_read = 1;
+static std::string aspect_key_read;
+static std::string aspect_text_value(int) { return "16:9"; }
+static int aspect_publish_live(int) { return 0; }
+int restart_slot_of(const Row&) { return -1; }
 void logf(const char*, ...) {}
 
 namespace ur = mkwvk::upscaler_rows;

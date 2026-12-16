@@ -720,6 +720,7 @@ def main():
     cut = "\n".join([block(menu, "struct TextField {"), between(menu, "enum { kTextGoOn", "\n") + "\n",
                      block(menu, "int text_edit("), block(menu, "void text_set("),
                      output_engine(ROOT, "Out shown_output()"),   # (the output module's, #1633)
+                     between(menu, "std::string aspect_key_read;", "/// The aspect= text for the row's value:"),
                      block(menu, "void outputs_sync("), block(menu, "int row_restart_value("),
                      block(menu, "int restart_slot_of("), block(menu, "bool restart_changed("),
                      block(menu, "void restart_values("),

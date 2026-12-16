@@ -501,6 +501,31 @@ static void pcm_rebind_rows(Ctx *c, uint64_t screen) {
     }
 }
 
+/* (an External change while a page stays open: the Insert menu can change the same settings over it) A digest of the item
+   values of the rows bound to parts now: hos_pcm_frame refreshes the game's text boxes when it changes. */
+static uint64_t pcm_items_hash(Ctx *c, uint64_t screen) {
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < PCM_PARTS; i++) {
+        const uint64_t part = pcm_parts[i].part;
+        if (!part || pcm_parts[i].mode == PCM_MODE_NONE) continue;
+        const int option = (int)recomp_load32(c, part + 0x248);
+        MkwVkPcItem it;
+        memset(&it, 0, sizeof it);
+        if (option < PCM_ID || !rx_pc_menu_item(pcm_page, option - PCM_ID, &it)) continue;
+        const char *fields[] = {it.key, it.label, it.value, it.note};
+        const int ints[] = {it.kind, it.flags, it.raw};
+        for (size_t f = 0; f < sizeof fields / sizeof *fields; f++)
+            for (const unsigned char *p = (const unsigned char *)fields[f]; *p; p++) h = (h ^ *p) * 1099511628211ull;
+        for (size_t f = 0; f < sizeof ints / sizeof *ints; f++) {
+            uint32_t v = (uint32_t)ints[f];
+            for (int b = 0; b < 4; b++) h = (h ^ ((v >> (8 * b)) & 0xffu)) * 1099511628211ull;
+        }
+    }
+    return h;
+}
+static uint64_t pcm_items_seen;
+static int pcm_items_poll;
+
 /* A page asked for: shown at the screen's next update, the cursor then on row pos */
 static void pcm_queue(int page, int pos) {
     pcm_queued = 1, pcm_go_page = page, pcm_go_pos = pos;
@@ -537,6 +562,7 @@ static void pcm_switch(Ctx *c, uint64_t screen) {
             pcm_stack[pcm_depth - 1].top = (int)recomp_load32(c, was + 0x9c);
     }
     pcm_page = pcm_go_page;
+    pcm_items_seen = 0, pcm_items_poll = 0;
     if (pcm_page == PCM_STOCK) pcm_depth = 0;
     if (!again) pcm_cursor_at = -1, pcm_cursor_key[0] = 0;   /* (the same page refilled: pcm_repage's row kept) */
     pcm_focus_want = pcm_go_pos > 0 ? pcm_go_pos : 0, pcm_focus_step = 0, pcm_focus_tries = 0, pcm_focus_top = -1, pcm_hold_row = -1;
@@ -942,6 +968,17 @@ void hos_pcm_frame(Ctx *c, uint64_t screen) {
         pcm_input_quiet--;
     }
     pcm_slider_repeat(c, screen);
+    /* (the Insert menu changed a shown value over this page: refresh the game's own row texts, every few frames) */
+    if (hos_pcm_custom && !pcm_queued && !pcm_listening && pcm_focus_want < 0) {
+        if (++pcm_items_poll >= 6) {
+            pcm_items_poll = 0;
+            const uint64_t h = pcm_items_hash(c, screen);
+            if (pcm_items_seen && h != pcm_items_seen) pcm_refresh(c, screen);
+            pcm_items_seen = h;
+        }
+    } else {
+        pcm_items_poll = 0;
+    }
     pcm_hide_row_values(c, screen);
 }
 void hos_pcm_state(Ctx *c, uint64_t self) {

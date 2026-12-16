@@ -107,6 +107,8 @@ Out player_custom_output{0, 0};
 Out output_at(int) { return {1280, 800}; }
 int parse_output(const char*) { return 0; }
 int aspect_started = 0, ultrawide_read = 1;
+std::string aspect_key_read;
+std::string aspect_text_value(int) { return "16:9"; }
 // Only ordinary numeric aspect values and non-Yoshi rows are in these cases.
 int aspect_window_value() { return -1; }
 constexpr int HOS_WONDER_WINDOW_ASPECT = 2;

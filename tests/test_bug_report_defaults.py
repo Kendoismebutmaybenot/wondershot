@@ -15,6 +15,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from menu_model_fixture import menu_text, output_engine  # noqa: E402
+from srccut import between  # noqa: E402
 
 
 def definition(text, name):
@@ -123,7 +124,7 @@ Row rows[] = {
 ''' + rows + r'''
 };
 int ultrawide_read = 1;
-''' + definition(menu, "void outputs_sync") + r'''
+''' + between(menu, "std::string aspect_key_read;", "static double aspect_shape_ratio(int v) {") + "\n" + definition(menu, "void outputs_sync") + r'''
 static bool pending_restart;
 bool restart_changed(const Row& r) { return pending_restart && r.value == &opts.output_res; }
 bool dlss_fg_forced_here = false; // RX_VK_DLSS_FG=1 fixes Frame generation by at DLSS FG (vk_dlss.cpp dlss_fg_forced)

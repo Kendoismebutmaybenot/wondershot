@@ -785,19 +785,64 @@ const char* cheat_button_text(int i) {
 }
 
 int ultrawide_read = 1;   // (ultrawide= as read: saved again while HOS_OUTPUT_RES holds the Output resolution and the row is as it was)
+std::string aspect_key_read;   // (the saved aspect= line, "" when absent)
+double aspect_saved_ratio = 16.0 / 9.0;
+int aspect_saved_ratio_valid = 0;
+std::string aspect_saved_shape;
+static std::string aspect_ratio_shape_name(double r) {
+    return dm::ratio_name({(uint32_t)(r * 10000.0 + 0.5), 10000});
+}
+static int aspect_index_for_ratio(double r) {
+    const std::string name = aspect_ratio_shape_name(r);
+    const std::vector<dm::Shape>& shapes = output_shapes();
+    for (int i = 0; i < (int)shapes.size(); i++)
+        if (shapes[i].name == name) return i;
+    int best = -1;
+    double off = 0.05;
+    for (int i = 0; i < (int)shapes.size(); i++) {
+        const double d = fabs(shapes[i].r / r - 1.0);
+        if (d < off) off = d, best = i;
+    }
+    return best >= 0 ? best : aspect_index("16:9");
+}
+static double aspect_shape_ratio(int v) {
+    const std::vector<dm::Shape>& shapes = output_shapes();
+    if (shapes.empty()) return 16.0 / 9.0;
+    v = std::clamp(v, 0, (int)shapes.size() - 1);
+    return shapes[v].r;
+}
+/// The aspect= text for the row's value: "window", "monitor", or the picture's ratio (N:M).
+static std::string aspect_text_value(int v) {
+    if (v >= 0 && v == aspect_window_value()) return "window";
+    if (v == aspect_monitor_value() || aspect_is_monitors(v)) return "monitor";
+    const std::string shape = aspect_shape(v);
+    double r = aspect_shape_ratio(v);
+    if (aspect_saved_ratio_valid && aspect_saved_shape == shape) r = aspect_saved_ratio;
+    char b[32];
+    hos_aspect_text_format(r, b, sizeof b);
+    return b;
+}
+/// Publish an Aspect ratio choice to the host. Returns 1 when the live path applies it (or it is the applied choice),
+/// 0 when the change keeps its restart prompt (Window mode, or wide_ui shapes a restart needs).
+static int aspect_publish_live(int v) {
+    const bool window = v >= 0 && v == aspect_window_value();
+    const bool monitor = !window && (v == aspect_monitor_value() || aspect_is_monitors(v));
+    double r = 0.0;
+    if (!window && !monitor) {
+        r = aspect_shape_ratio(v);
+        const std::string shape = aspect_shape(v);
+        if (aspect_saved_ratio_valid && aspect_saved_shape == shape) r = aspect_saved_ratio;
+        aspect_saved_ratio = r, aspect_saved_ratio_valid = 1, aspect_saved_shape = shape;
+    } else {
+        aspect_saved_ratio_valid = 0, aspect_saved_shape.clear();
+    }
+    if (!host || host->version < 52 || !host->wonder_aspect_set) return 0;
+    return host->wonder_aspect_set(window ? 1 : monitor ? 2 : 0, r) != 0;
+}
 /// (longshot) The Aspect ratio and Output resolution rows' ends from the screen's sizes and the player's own (known once the
 /// options and HOS_OUTPUT_RES are read), and the Aspect ratio of the size chosen: a size of a shape of its own is that shape,
 /// a 16:9 one is the monitor's shape or 16:9, as ultrawide= says (menu_init, before restart_init: what the run starts with)
 void outputs_sync() {
-    // The native Wonder startup may widen a saved 16:9 size to the monitor's
-    // shape. Reflect that resolved framebuffer instead of saving 16:9 over it.
-    if (!opts.handheld && host && host->version >= 44 && host->wonder_wide_size) {
-        const uint64_t running = host->wonder_wide_size();
-        const Out selected = output_at(opts.output_res);
-        if (running && !hos_output_own_shape(selected.w, selected.h) &&
-            hos_output_own_shape((uint32_t)running, (uint32_t)(running >> 32)))
-            opts.output_res = output_choice_of((uint32_t)running, (uint32_t)(running >> 32));
-    }
     const std::vector<dm::Shape> shapes = output_shapes();
     for (Row& r : rows) {
         if (r.value == &opts.output_res) r.hi = last_choice();
@@ -806,8 +851,46 @@ void outputs_sync() {
     ultrawide_read = std::clamp(opts.ultrawide, 0, (int)HOS_WONDER_WINDOW_ASPECT);
     const int window = aspect_window_value();
     const char* force_window = getenv("HOS_WINDOW_ASPECT");
-    const bool follow = window >= 0 && (force_window ? !env_value_off(force_window) : ultrawide_read == HOS_WONDER_WINDOW_ASPECT);
-    opts.ultrawide = aspect_started = follow ? window : aspect_of_choice(opts.output_res, ultrawide_read);
+    int parsed_window = 0, parsed_monitor = 0;
+    double parsed_ratio = 0.0;
+    const int have_aspect = !aspect_key_read.empty() &&
+                             hos_aspect_text_parse(aspect_key_read.c_str(), &parsed_window, &parsed_monitor, &parsed_ratio);
+    if (aspect_key_read.empty()) {
+        if (!opts.handheld && host && host->version >= 44 && host->wonder_wide_size) {
+            const uint64_t running = host->wonder_wide_size();
+            const Out selected = output_at(opts.output_res);
+            if (running && !hos_output_own_shape(selected.w, selected.h) &&
+                hos_output_own_shape((uint32_t)running, (uint32_t)(running >> 32)))
+                opts.output_res = output_choice_of((uint32_t)running, (uint32_t)(running >> 32));
+        }
+    }
+    if (have_aspect) {
+        if (parsed_window) {
+            opts.ultrawide = window >= 0 ? window : aspect_index("16:9");
+            aspect_saved_ratio_valid = 0, aspect_saved_shape.clear();
+        } else if (parsed_monitor) {
+            const std::string ms = monitor_shape();
+            if (!ms.empty()) opts.ultrawide = aspect_index(ms);
+            else if (aspect_monitor_value() >= 0) opts.ultrawide = aspect_monitor_value();
+            else opts.ultrawide = aspect_index("16:9");
+            aspect_saved_ratio_valid = 0, aspect_saved_shape.clear();
+        } else {
+            opts.ultrawide = aspect_index_for_ratio(parsed_ratio);
+            aspect_saved_ratio = parsed_ratio, aspect_saved_ratio_valid = 1, aspect_saved_shape = aspect_shape(opts.ultrawide);
+        }
+        aspect_started = opts.ultrawide;
+    } else {
+        const bool follow = window >= 0 && (force_window ? !env_value_off(force_window) : ultrawide_read == HOS_WONDER_WINDOW_ASPECT);
+        opts.ultrawide = aspect_started = follow ? window : aspect_of_choice(opts.output_res, ultrawide_read);
+        if (!opts.handheld && host && host->version >= 44 && host->wonder_wide_size && !follow) {
+            const uint64_t running = host->wonder_wide_size();
+            if (running) {
+                aspect_saved_ratio = (double)(uint32_t)running / (double)(running >> 32);
+                aspect_saved_ratio_valid = 1;
+                aspect_saved_shape = aspect_shape(opts.ultrawide);
+            }
+        }
+    }
     output_started = opts.output_res;
     std::string list;
     for (const dm::Shape& s : shapes) list += (list.empty() ? "" : ", ") + s.name;
@@ -1063,6 +1146,7 @@ void save() {
             mine |= key == "sprint_auto_bind" || key.rfind("player_pad", 0) == 0;   // (Wondershot: the pads' names by player, written below)
             mine |= key == "fullscreen_monitor_id";
             mine |= key == "fullscreen_monitor_name";
+            mine |= key == "aspect";   // (Wondershot: the aspect= line written below)
             // (and the Mesh shaders row's line, no longer read (gpu/vk/mesh_mode.h): dropped, not kept for nothing)
             mine |= key == "mesh_shaders";
             // (and the VRAM budget row's, removed: one rule by the card, texture_budget.h and mirror_budget.h)
@@ -1090,6 +1174,7 @@ void save() {
                 const int setting = unchanged ? ultrawide_read :
                     v >= 0 && v == aspect_window_value() ? HOS_WONDER_WINDOW_ASPECT : aspect_follows_host(v) ? 1 : 0;
                 fprintf(f, "%s=%d\n", ini_key(r), setting);
+                fprintf(f, "aspect=%s\n", aspect_text_value(v).c_str());
             } else if (r.value && r.value != &opts.game_lang && r.value != &output_pick && r.value != &monitor_pick &&
                        r.value != &opts.ctl_player && r.value != &opts.wonder_motion && !yoshi_transient(r.value)) { // Device choices are saved by ID below. (The Controls page's player: not saved)
                 fprintf(f, "%s=%d\n", ini_key(r), saved_value(r.value));
@@ -1296,6 +1381,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     // (longshot) Frame generation by where DLSS FG cannot run: FSR 3.1 FG (0; a 2 is the same) and Built-in FG (1)
     if (r.value == &opts.framegen_by && !framegen_by_dlss_offered()) v = (v % 2 + 2) % 2;
     if (stops_at_ends(r)) v = std::min(std::max(v, r.lo), r.hi);   // (a scale: it stops at its ends)
+    bool aspect_live = false;
     if (r.value == &opts.preset) {
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;
         apply_preset(*r.value);
@@ -1303,11 +1389,10 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;   // (Game language: written when the row is left, game_lang_tick)
         // (live HDR: the presenter reads this and logs the switch; it completes on the game's next frame)
         if (r.value == &opts.hdr) hdr_request_atomic.store(*r.value, std::memory_order_release);
-        // (another shape: the Output resolution moves to one of its sizes, the screen's own when it has that shape)
-        if (r.value == &opts.ultrawide) {
-            const int out = output_for_aspect(*r.value);
-            if (out != opts.output_res) opts.output_res = out, env_release(&opts.output_res);
-        }
+        // (Wondershot live aspect: the picture follows the chosen shape; the Output resolution is left as the player
+        // chose it. The host applies it at its next frame boundary, or keeps the restart prompt when it cannot match a
+        // fresh launch, e.g. the wide_ui layouts.)
+        if (r.value == &opts.ultrawide) aspect_live = aspect_publish_live(*r.value) != 0;
         if (!r.preset_exempt) {   // (rows no preset sets: the controls, the window, the counter...)
             // (Custom, still the preset it came from in opts.budget: Minimum's mip trimming on a small card stays with it)
             opts.preset = 0; // Custom
@@ -1321,6 +1406,11 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.dlss_model)
         temporal_reset_failure();
     prompts_at_once(r);   // (longshot)
+    // (Wondershot live aspect: a change the live path applies is no longer pending a restart; a refused one stays)
+    if (r.value == &opts.ultrawide && aspect_live) {
+        const int slot = restart_slot_of(r);
+        if (slot >= 0) restart_state.restart_value(slot, *r.value);
+    }
     {   // (a row that takes a restart, or a preset that sets one: asked again at the next close)
         int now[mr::kMax];
         restart_values(now);
@@ -1495,6 +1585,15 @@ static void apply_custom_output(unsigned w, unsigned h, bool has_size) {
     }
     aspect_started = started_monitor ? aspect_monitor_value() : aspect_index(started_shape);
     opts.ultrawide = aspect_of_choice(opts.output_res, follow_host);
+    if (opts.ultrawide >= 0 && opts.ultrawide != aspect_window_value() && opts.ultrawide != aspect_monitor_value() &&
+        !(aspect_is_monitors(opts.ultrawide) && monitor_shape().empty())) {
+        aspect_saved_ratio = aspect_shape_ratio(opts.ultrawide);
+        aspect_saved_ratio_valid = 1;
+        aspect_saved_shape = aspect_shape(opts.ultrawide);
+    } else {
+        aspect_saved_ratio_valid = 0;
+        aspect_saved_shape.clear();
+    }
     for (Row& r : rows) {
         if (r.value == &opts.output_res) r.hi = last_choice();
         if (r.value == &opts.ultrawide) r.hi = aspect_last();
@@ -4069,6 +4168,9 @@ void menu_init() {
     static bool done;
     if (done) return;
     done = true;
+    aspect_key_read.clear();
+    aspect_saved_ratio_valid = 0;
+    aspect_saved_shape.clear();
     for (auto& count : item_counts) count.store(-1, std::memory_order_relaxed);
     bool has_options = false, legacy_dlaa = false;
     bool has_output = false;   // (an output_res= line: the Output resolution chosen; none: hos_output_default, as the host)
@@ -4124,6 +4226,11 @@ void menu_init() {
             has_output |= !strcmp(line, "output_res");
             v2 |= !strcmp(line, "options_version");
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
+            if (!strcmp(line, "aspect")) {
+                char* val = eq + 1;
+                val[strcspn(val, "\r\n")] = 0;
+                aspect_key_read = val;
+            }
             if (!strcmp(line, "dynamic_resolution")) old_dynres = atoi(eq + 1);
             if (!strcmp(line, "menu_size") && atoi(eq + 1) == 0) menu_auto = true;
             if (!strcmp(line, "gpu_device_id")) gpu_saved_card.assign(eq + 1, strcspn(eq + 1, " \t\r\n"));   // (menu_set_gpu_count)

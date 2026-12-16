@@ -159,7 +159,7 @@ int main(int argc, char **argv) {
     } else {
         const int index = output_shape_of(6);
         const std::string shape = display_modes::ratio_name(size_of(custom_output));
-        if (shape == "16:9" || hos_wonder_native_aspect(custom_output.w, custom_output.h))
+        if (shape == "16:9" || shape == "16:10" || hos_wonder_native_aspect(custom_output.w, custom_output.h))
             assert(index >= 0 && output_shapes()[index].name == shape);
         else assert(std::none_of(output_shapes().begin(), output_shapes().end(),
                                  [&](const auto& entry) { return entry.name == shape; }));
