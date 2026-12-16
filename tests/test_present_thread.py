@@ -53,7 +53,7 @@ def main():
     image = block(replay, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb, bool allow_scale, OutputTrialSource trial) {")
     need("present_copy_done = f.done;\n    present_out(index, qk, trial, preview_path);\n    present_copy_done = VK_NULL_HANDLE;" in image,
          "present_image does not let its present (and only it) be handed over")
-    for site in ("reflex_swapchain_stale() || hdr_changed || vsync_changed) {", "if (res == VK_ERROR_OUT_OF_DATE_KHR) {"):
+    for site in ("reflex_swapchain_stale() || vsync_changed || hdr_off_ready || hdr_attempt_on) {", "if (res == VK_ERROR_OUT_OF_DATE_KHR) {"):
         at = image[image.index(site):]
         need(at.index("present_thread_drain();") < at.index("std::lock_guard qk(dev.present_mu);"),
              "present_image remakes the swapchain without first waiting for the presenter, outside the queue's lock")

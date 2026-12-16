@@ -100,14 +100,37 @@ constexpr uint64_t VK_NULL_HANDLE=0;
 constexpr int VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO=1, VK_SUCCESS=0;
 constexpr VkResult VK_ERROR_SURFACE_LOST_KHR = -1000000000;
 constexpr int VK_PRESENT_MODE_MAILBOX_KHR=1, VK_PRESENT_MODE_IMMEDIATE_KHR=2;
+constexpr int VK_FORMAT_UNDEFINED=0, VK_FORMAT_B10G11R11_UFLOAT_PACK32=122;
+using VkFormat=int;
+#include <string>
+enum HdrSdrWhy : int { hdr_sdr_none, hdr_sdr_no_extension, hdr_sdr_os_off, hdr_sdr_driver, hdr_sdr_unknown, hdr_sdr_swapchain_failed, hdr_sdr_count };
+struct HdrSwapState { int active=0; bool swap_hdr=false; HdrSdrWhy sdr_why=hdr_sdr_none; };
 struct VkSemaphoreCreateInfo { int type; };
 struct Extent { uint32_t width,height; };
 struct Device { int device=1;uint64_t swapchain=0;int swap_format=0;Extent swap_extent{};bool swap_mutable=false;std::atomic<uint32_t> swap_spare{0};std::atomic<uint32_t> swap_slots{3};
     std::vector<VkImage> swap_images;std::vector<VkSemaphore> swap_rendered;
     std::atomic<uint64_t> swap_resize{0};std::mutex present_mu;uint64_t swapchain_generation=0;
     std::atomic<bool> closing{false};   // (vk_internal.h: the close retired the chain; present_image must not make another)
+    bool hdr=false; HdrSdrWhy hdr_sdr_why=hdr_sdr_none;
     int instance=1;uint64_t surface=1;bool present_queue_supported=true; } dev;
-struct { int hdr=0, framegen=0; } opts;   // (the Insert menu's HDR and Frame generation rows: present_image remakes the swapchain when they change)
+struct { int hdr=0, framegen=0; } opts;   // (the Insert menu's HDR and Frame generation rows)
+static HdrSwapState hdr_state;
+HdrSwapState hdr_swap_state_load() { return hdr_state; }
+void hdr_swap_state_publish(HdrSwapState s) { hdr_state = s; }
+static int hdr_want_global=0;
+int hdr_swapchain_want() { return hdr_want_global; }
+void hdr_swapchain_set_want(int v) { hdr_want_global = v > 0 ? 2 : 0; }
+int hdr_system_state(std::string*) { return -1; }
+uint64_t hdr_window_id() { return 1; }
+int64_t presents=0;
+thread_local VkFormat present_source_format=VK_FORMAT_UNDEFINED;
+int menu_hdr_requested() { return opts.hdr; }
+void menu_hdr_set_replay(int) {}
+bool wonder_hdr_on() { return false; }
+struct HdrRetryGate { bool have=false; int requested=-1; uint64_t window=0,surface=0; uint32_t width=0,height=0; int system=-2; std::string display; int64_t checked_present=-1000000; };
+bool hdr_retry_allowed(HdrRetryGate& g, int r, int64_t p) { if (g.have && g.requested==r) return false; g.have=true; g.requested=r; return true; }
+void hdr_retry_gate_store(HdrRetryGate& g, int r, uint32_t w, uint32_t h, int64_t p) { (void)w; (void)h; (void)p; g.have=true; g.requested=r; }
+const char* hdr_reason_text(HdrSdrWhy) { return "no HDR10"; }
 unsigned image_count=4, made=0, fail_at=0;uint64_t serial=1000;
 int query_result=0,data_result=0;uint64_t destroyed_swapchain=0;
 bool idle=false, bad_destroy=false; std::set<uint64_t> live,used;
@@ -116,7 +139,6 @@ unsigned surfaces_destroyed=0;
 uint64_t next_chain=0;int create_result=0;bool bad_chain=false;
 struct CreateInfo {uint64_t oldSwapchain=0;unsigned imageUsage=1,minImageCount=4,flags=0;const void* pNext=nullptr;};
 // (longshot: the overlays' mutable sRGB swapchain, vk_main.cpp: its format list, never used by these formats)
-using VkFormat=int;
 constexpr int VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO=2, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT=16,
     VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR=4;
 struct VkImageFormatListCreateInfo {int sType;const void* pNext=nullptr;uint32_t viewFormatCount=0;const VkFormat* pViewFormats=nullptr;};
@@ -165,12 +187,16 @@ void vkDestroySurfaceKHR(int, uint64_t surface, void*) {
     if (!surface || !chains.empty() || !live.empty() || !idle) bad_destroy=true;
     ++surfaces_destroyed;
 }
+bool create_swapchain(uint32_t width, uint32_t height);
 ''' + retire + '\n' + loss + r'''
 bool recreate() {
     uint32_t n=0,width=640,height=480; struct {int format=1;} fmt;
     struct {uint32_t minImageCount=2;} caps;   // (the surface's: present ahead holds images past it, vk_framegen.cpp)
     CreateInfo ci;int mode=0;VkResult result;
     const uint32_t slots_made=6;   // (vk_main.cpp: present_slots_for's count for the chain, computed before the cut)
+    int hdr_want=hdr_want_global;
+    struct HdrPick { bool hdr=false; HdrSdrWhy sdr_why=hdr_sdr_none; } hdr_pick;
+    hdr_pick.hdr = hdr_want != 0;
 ''' + tail + r'''
     reflex_swapchain_created(sc);
     return true;
@@ -178,7 +204,7 @@ bool recreate() {
 uint64_t pack(unsigned w,unsigned h) {return (uint64_t(w)<<32)|h;}
 unsigned called_width=0,called_height=0,acquires=0;
 bool preflight_fail=false,stale=false;uint64_t newer_resize=0;
-bool create_swapchain(unsigned width,unsigned height) {
+bool create_swapchain(uint32_t width,uint32_t height) {
     called_width=width;called_height=height;
     if(!swapchain_made_ready())return false;   // (the real source's first statement, pinned by the assert above)
     if(newer_resize)dev.swap_resize.store(newer_resize);

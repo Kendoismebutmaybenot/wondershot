@@ -41,6 +41,7 @@ def definition(text, name):
 
 FIXTURE = r"""
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -83,6 +84,7 @@ static int setenv(const char* name, const char* value, int) { return _putenv_s(n
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 /* OPTIONS */
+std::atomic<int> hdr_request_atomic{0};   // (live HDR: set_row mirrors opts.hdr)
 Options opts;
 std::mutex options_save_mu;
 /* TABS */

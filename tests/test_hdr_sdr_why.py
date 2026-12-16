@@ -47,9 +47,11 @@ enum VkFormat { VK_FORMAT_B8G8R8A8_UNORM = 44, VK_FORMAT_A2R10G10B10_UNORM_PACK3
 enum VkColorSpaceKHR { VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0, VK_COLOR_SPACE_HDR10_ST2084_EXT = 1000104008 };
 struct VkSurfaceFormatKHR { VkFormat format; VkColorSpaceKHR colorSpace; };
 /* ENUM */
-struct Device { bool swapchain_colorspace = true, hdr = false; HdrSdrWhy hdr_sdr_why = hdr_sdr_none; } dev;
-struct Options { int hdr = 1, hdr_white = 200, hdr_peak = 1000; } opts;
-bool menu_hdr_running() { return opts.hdr != 0; } // Each HDR choice below stands for a fresh startup.
+/* STATE */
+struct Device { bool swapchain_colorspace = true; } dev;
+struct Options { int hdr_white = 200, hdr_peak = 1000; } opts;
+static HdrSwapState state{HdrSwapState{}};
+HdrSwapState hdr_swap_state_load() { return state; }
 int windows_says = -1;   // (system_hdr_on's answer: 1 on, 0 off, -1 not known)
 const char* windows_display = "Screen A";   // (and the display it names)
 int system_hdr_on(std::string* display) {
@@ -66,75 +68,85 @@ void logf(const char* fmt, ...) {
     va_end(a);
     said = b, lines++;
 }
-VkFormat pick(const std::vector<VkSurfaceFormatKHR>& formats) {
-    VkSurfaceFormatKHR fmt = formats[0];
+struct HdrFormatPick {
+    VkSurfaceFormatKHR fmt{};
+    bool hdr = false;
+    HdrSdrWhy sdr_why = hdr_sdr_none;
+};
 /* PICK */
-    return fmt.format;
-}
 /* HINT */
 int main() {
     const std::vector<VkSurfaceFormatKHR> sdr{{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}};
     std::vector<VkSurfaceFormatKHR> hdr = sdr;
     hdr.push_back({VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT});
+    auto pick = [&](const std::vector<VkSurfaceFormatKHR>& formats, int want) {
+        HdrFormatPick p = pick_swapchain_format(formats, formats[0], want);
+        state = {0, false, p.sdr_why};
+        return p;
+    };
     // (an HDR10 surface: taken, nothing to explain)
-    CHECK(pick(hdr) == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && dev.hdr && dev.hdr_sdr_why == hdr_sdr_none);
+    HdrFormatPick p = pick(hdr, 2);
+    CHECK(p.fmt.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && p.hdr && p.sdr_why == hdr_sdr_none);
     CHECK(lines == 1 && std::strstr(said.c_str(), "an HDR10 surface (format 64)"));
     CHECK(hn_hdr(1, -1) == nullptr);
     // (Windows has HDR on, the driver lists none: the driver is named, not the setting)
     windows_says = 1;
-    CHECK(pick(sdr) == VK_FORMAT_B8G8R8A8_UNORM && !dev.hdr && dev.hdr_sdr_why == hdr_sdr_driver);
+    p = pick(sdr, 2);
+    CHECK(p.fmt.format == VK_FORMAT_B8G8R8A8_UNORM && !p.hdr && p.sdr_why == hdr_sdr_driver);
     CHECK(lines == 2 && std::strstr(said.c_str(), "though Windows has HDR on") && std::strstr(said.c_str(), "graphics driver") &&
           !std::strstr(said.c_str(), "is HDR on in the display settings?"));
     CHECK(std::strstr(said.c_str(), "the display (Screen A) lists no HDR10 surface"));   // (the display asked about is named)
     CHECK(std::strstr(said.c_str(), "clean reinstall"));                                  // (and what to do)
     CHECK(hn_hdr(1, -1) && std::strstr(hn_hdr(1, -1), "Windows has HDR on") && hn_hdr(2, -1) == hn_hdr(1, -1));
     CHECK(hn_hdr(0, -1) == nullptr);   // (the row Off: no word on it)
-    pick(sdr);   // (the swapchain made again, the same answer: not said again)
+    pick(sdr, 2);   // (the swapchain made again, the same answer: not said again)
     CHECK(lines == 2);
     // (the window moved to another display, the same answer there: said for that one, and for the first when it is back)
     windows_display = "Screen B";
-    pick(sdr);
+    pick(sdr, 2);
     CHECK(lines == 3 && std::strstr(said.c_str(), "the display (Screen B) lists"));
     windows_display = "Screen A";
-    pick(sdr);
+    pick(sdr, 2);
     CHECK(lines == 4);
     lines = 2;
     // (Windows has HDR off)
     windows_says = 0;
-    pick(sdr);
-    CHECK(dev.hdr_sdr_why == hdr_sdr_os_off && lines == 3 && std::strstr(said.c_str(), "HDR is off for this display"));
+    p = pick(sdr, 2);
+    CHECK(p.sdr_why == hdr_sdr_os_off && lines == 3 && std::strstr(said.c_str(), "HDR is off for this display"));
     CHECK(std::strstr(hn_hdr(1, -1), "HDR is off for this display"));
     // (not known: the question as before)
     windows_says = -1;
-    pick(sdr);
-    CHECK(dev.hdr_sdr_why == hdr_sdr_unknown && lines == 4 && std::strstr(said.c_str(), "is HDR on in the display settings?"));
+    p = pick(sdr, 2);
+    CHECK(p.sdr_why == hdr_sdr_unknown && lines == 4 && std::strstr(said.c_str(), "is HDR on in the display settings?"));
     CHECK(std::strstr(hn_hdr(1, -1), "Is HDR on in the display settings?"));
     // (no VK_EXT_swapchain_colorspace: Windows not asked)
     dev.swapchain_colorspace = false, windows_says = 1;
-    pick(sdr);
-    CHECK(dev.hdr_sdr_why == hdr_sdr_no_extension && lines == 5 && std::strstr(said.c_str(), "no VK_EXT_swapchain_colorspace"));
+    p = pick(sdr, 2);
+    CHECK(p.sdr_why == hdr_sdr_no_extension && lines == 5 && std::strstr(said.c_str(), "VK_EXT_swapchain_colorspace"));
     CHECK(std::strstr(said.c_str(), "the display lists no HDR10 surface"));   // (no display asked about: none named)
     CHECK(std::strstr(hn_hdr(1, -1), "VK_EXT_swapchain_colorspace"));
     // (HDR turned on in Windows while the game runs: said again)
     dev.swapchain_colorspace = true;
-    pick(hdr);
-    CHECK(dev.hdr && lines == 6 && std::strstr(said.c_str(), "an HDR10 surface"));
+    p = pick(hdr, 2);
+    CHECK(p.hdr && lines == 6 && std::strstr(said.c_str(), "an HDR10 surface"));
     // (the menu's HDR off: SDR with no reason, no line)
-    opts.hdr = 0;
-    CHECK(pick(hdr) == VK_FORMAT_B8G8R8A8_UNORM && !dev.hdr && dev.hdr_sdr_why == hdr_sdr_none && lines == 6);
+    p = pick(hdr, 0);
+    CHECK(p.fmt.format == VK_FORMAT_B8G8R8A8_UNORM && !p.hdr && p.sdr_why == hdr_sdr_none && lines == 6);
     CHECK(hn_hdr(0, -1) == nullptr);
     // (and on again, the same surface: said again, so a log read later has the line for this try)
-    opts.hdr = 1;
-    pick(hdr);
-    CHECK(dev.hdr && lines == 7 && std::strstr(said.c_str(), "an HDR10 surface"));
-    pick(hdr);
+    p = pick(hdr, 2);
+    CHECK(p.hdr && lines == 7 && std::strstr(said.c_str(), "an HDR10 surface"));
+    pick(hdr, 2);
     CHECK(lines == 7);
+    // (a swapchain creation failure has its own hint)
+    state = {0, false, hdr_sdr_swapchain_failed};
+    CHECK(hn_hdr(2, -1) && std::strstr(hn_hdr(2, -1), "HDR10 swapchain"));
     // (every line the hint can show is among the variants the menu measures, and they end)
     int variants = 0;
     while (hn_hdr(1, variants)) variants++;
     CHECK(variants == hdr_sdr_count - 1);
     for (int why = hdr_sdr_no_extension; why < hdr_sdr_count; why++) {
-        dev.hdr_sdr_why = (HdrSdrWhy)why;
+        state.sdr_why = (HdrSdrWhy)why;
         bool listed = false;
         for (int k = 0; k < variants; k++) listed |= hn_hdr(1, -1) == hn_hdr(1, k);
         CHECK(listed);
@@ -216,22 +228,22 @@ def main():
     enum = re.search(r"enum HdrSdrWhy : int \{[^}]*\};", internal)
     if not enum:
         raise SystemExit("FAIL: vk_internal.h has no enum HdrSdrWhy (why the swapchain is SDR with HDR on)")
-    swap = block(main_cpp, "bool create_swapchain(")
-    begin = swap.find("    dev.hdr = false;\n")
-    end = swap.find("    // mailbox when the driver has it")
-    if begin < 0 or end < begin:
-        raise SystemExit("FAIL: create_swapchain's HDR lines (from dev.hdr = false; to the present mode) are not found")
-    pick = swap[begin:end]
+    state = re.search(r"struct HdrSwapState \{[^}]*\};", internal)
+    if not state:
+        raise SystemExit("FAIL: vk_internal.h has no HdrSwapState snapshot")
+    pick = block(main_cpp, "HdrFormatPick pick_swapchain_format(")
     if "system_hdr_on(&display)" not in pick:
-        raise SystemExit("FAIL: create_swapchain does not ask Windows whether HDR is on when no HDR10 surface is listed")
+        raise SystemExit("FAIL: pick_swapchain_format does not ask Windows whether HDR is on when no HDR10 surface is listed")
+    if "dev.hdr = false;" in pick:
+        raise SystemExit("FAIL: pick_swapchain_format publishes dev.hdr before the replacement swapchain is installed")
     # (the row is the HDR module's, gpu/vk/menu/hdr.cpp (#1633): its hint is hn_hdr, which vk_menu.cpp gives it)
     hdr = (ROOT / "gpu" / "vk" / "menu" / "hdr.cpp").read_text(encoding="utf-8")
     if not re.search(r'\.key = "hdr",\s*\.label = "HDR",.*?\.value = &opts\.hdr,.*?\.hint = hdr_sdr_hint,', hdr, re.S) or \
             "const char* hdr_sdr_hint(int v, int variant) { return hn_hdr(v, variant); }" not in menu:
         raise SystemExit("FAIL: the HDR row does not show hn_hdr's line (why it stays SDR)")
     hint = block(menu, "const char* hn_hdr(int v, int variant) {")
-    compile_and_run(args.cxx, FIXTURE.replace("/* ENUM */", enum.group(0)).replace("/* PICK */", pick)
-                    .replace("/* HINT */", hint), "why")
+    compile_and_run(args.cxx, FIXTURE.replace("/* ENUM */", enum.group(0)).replace("/* STATE */", state.group(0))
+                    .replace("/* PICK */", pick).replace("/* HINT */", hint), "why")
 
     if os.name == "nt":
         begin = main_cpp.find("#ifdef _WIN32\n// (longshot) Windows 11 24H2's advanced colour info")

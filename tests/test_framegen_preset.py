@@ -46,12 +46,14 @@ def definition(text, name):
 FIXTURE = r"""
 #include "upscaler_rows.h"
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 /* OPTIONS */
+std::atomic<int> hdr_request_atomic{0};   // (live HDR: set_row mirrors opts.hdr)
 Options opts;
 bool debug_warning = false;
 int debug_warning_choice = 0;

@@ -78,6 +78,7 @@ FIXTURE = r'''
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 /* OPTIONS */
+std::atomic<int> hdr_request_atomic{0};   // (live HDR: set_row mirrors opts.hdr)
 Options opts;
 /* TABS */
 /* ROW */

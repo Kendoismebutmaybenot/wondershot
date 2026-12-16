@@ -44,6 +44,7 @@ FIXTURE = r'''
 #include "upscaler_rows.h"
 #include "auto_settings.h"
 #include "monitor_choice.h"
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -73,6 +74,7 @@ int failures = 0, checks = 0;
 void menu_debug_rows(int, int) { CHECK(false); }
 /* OPTIONS */
 /* AUTO_PRESET */
+std::atomic<int> hdr_request_atomic{0};   // (live HDR: set_row mirrors opts.hdr)
 Options opts;
 std::mutex options_save_mu;
 bool debug_warning = false;

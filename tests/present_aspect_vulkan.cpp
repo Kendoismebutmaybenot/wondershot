@@ -19,6 +19,7 @@ VkPhysicalDevice physical;
 VkPhysicalDeviceMemoryProperties memory_props;
 struct { VkExtent2D swap_extent; bool hdr = false; std::vector<VkImageView> swap_views = std::vector<VkImageView>(1); } dev;
 std::atomic<bool> present_native_pq{false}, present_wonder_hdr{false};
+int menu_hdr_running() { return 0; }
 float display_aspect;
 float get_aspect() { return display_aspect; }
 struct Host { float (*aspect_ratio)(); } host_object{get_aspect};

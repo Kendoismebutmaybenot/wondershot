@@ -60,13 +60,17 @@ def wiring():
         fails.append("a program made without its scene_tonemap")
     if "if (p.scene_tonemap) {" not in shader or "SceneToneMapPass(fs->program)" not in shader:
         fails.append("translate_into does not run the pass for p.scene_tonemap")
+    if 'hash_bytes("wonderhdr", 9, base_key)' not in shader or "frag_override_file_hdr(base_key)" not in shader or \
+            "hdr_variant_key(base_key, hdr_override)" not in shader:
+        fails.append("the live HDR override variant is not part of the program identity")
     guard = shader.find("Shader::Optimization::GuardFragmentOutputs(fs->program")
     if not (0 <= shader.find("SceneToneMapPass(fs->program)") < guard):
         fails.append("the pass after the NaN guard: its output unguarded")
     if "picks.clear();\n            prog_fast[0].on = prog_fast[1].on = false;" not in shader:
         fails.append("the picks not dropped when the tone mapper changes")
-    if "bool scene_tonemap_on() { return dev.hdr && menu_hdr_running() == 2 && opts.hdr_tonemap == 1; }" not in menu:
-        fails.append("scene_tonemap_on does not follow the latched HDR mode")
+    if "bool scene_tonemap_on() { return wonder_hdr_on() && opts.hdr_tonemap == 1; }" not in menu or \
+            "return s.active == 2 && s.swap_hdr;" not in menu:
+        fails.append("scene_tonemap_on does not follow the ACTIVE HDR mode")
     # Wondershot does not expose Longshot's tone mapper control. Preserve the
     # compiler coverage without requiring a legacy menu row.
     hdr = (VK / "menu" / "hdr.cpp").read_text(encoding="utf-8")

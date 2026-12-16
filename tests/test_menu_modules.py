@@ -69,7 +69,7 @@ int main() {
     CHECK(value_of("graphics", "hdr") == "On" && value_of("graphics", "hdr_paper_white") == "200 nits" &&
           value_of("graphics", "hdr_peak_brightness") == "1000 nits" && value_of("graphics", "hdr_contrast") == "100%");
     CHECK(!strcmp(tx_hdr(0), "Off") && !strcmp(tx_hdr(2), "On"));
-    CHECK(menu::find("hdr") && menu::find("hdr")->preset_exempt && menu::find("hdr")->restart);
+    CHECK(menu::find("hdr") && menu::find("hdr")->preset_exempt && !menu::find("hdr")->restart);   // (live switching: no restart)
     const auto* aa = menu::find("anti_aliasing");
     CHECK(g.find("handheld_profile anti_aliasing") < g.find("#screen"));
     CHECK(aa && aa->value == &opts.anti_aliasing && aa->lo == 0 && aa->hi == 1 && aa->preset_exempt && !aa->restart);

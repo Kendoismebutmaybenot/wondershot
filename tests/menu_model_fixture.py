@@ -265,8 +265,8 @@ def renderer_stand_ins(root=None):
         out.insert(-1, "namespace i18n { bool game_lang_installed(int) { return true; } }")
     if not re.search(r"\bconst char\* hdr_sdr_hint\(", section):
         out.insert(-1, "const char* hdr_sdr_hint(int, int) { return nullptr; }")
-    if not re.search(r"\bbool menu_hdr_on\(", section):
-        out.insert(-1, "bool menu_hdr_on() { return opts.hdr != 0; }")
+    if not re.search(r"\bbool wonder_hdr_on\(", section):
+        out.insert(-1, "bool wonder_hdr_on() { return false; }")
     return "\n" + "\n".join(out) + "\n"
 
 

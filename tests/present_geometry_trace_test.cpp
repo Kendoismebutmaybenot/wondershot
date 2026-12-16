@@ -28,6 +28,7 @@ struct {
     std::vector<VkImageView> swap_views{17};
 } dev;
 std::atomic<bool> present_native_pq{false};
+int menu_hdr_running() { return 0; }
 #ifdef TEST_WONDER_HDR
 std::atomic<bool> present_wonder_hdr{false};
 #endif

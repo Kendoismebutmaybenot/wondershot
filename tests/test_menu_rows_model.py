@@ -43,7 +43,7 @@ static int failures = 0;
 static std::vector<std::string> logged;
 
 namespace mkwvk {
-bool menu_hdr_on() { return false; }
+bool wonder_hdr_on() { return false; }
 void logf(const char* fmt, ...) {
     char line[512];
     va_list ap;

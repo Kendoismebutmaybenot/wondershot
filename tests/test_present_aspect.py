@@ -58,6 +58,7 @@ bool colour_vision_sdr(int, VkImageView, uint32_t, uint32_t, const int*, VkImage
 }
 std::atomic<bool> present_native_pq{false};
 std::atomic<bool> present_wonder_hdr{false};
+int menu_hdr_running() { return 0; }   // (legacy mode off in these fixtures)
 struct { int hdr_contrast = 100; } opts;
 struct Host { float (*aspect_ratio)(); };
 Host* host;
@@ -92,7 +93,8 @@ void full_barrier(int) { ++hdr_barriers; }
 VkImageView framegen_scaled_view() { return 117; }
 VkImage framegen_hdr(int, VkImageView view, uint32_t, uint32_t, const int* crop, uint32_t w, uint32_t h, int mode, int colour = 0) {
     CHECK(colour == 0);
-    CHECK(view == (filtered ? 117u : 7u) && mode == int(present_native_pq.load()));
+    CHECK(view == (filtered ? 117u : 7u) &&
+          mode == (present_wonder_hdr.load() ? 2 : present_native_pq.load() ? 1 : menu_hdr_running() == 1 ? 0 : 3));
     if (filtered) CHECK(crop == nullptr);
     ++hdr_calls; hdr_w = w; hdr_h = h;
     return hdr_ready ? 101 : VK_NULL_HANDLE;

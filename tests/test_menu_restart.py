@@ -110,6 +110,16 @@ def sources():
         fields = [f.strip() for f in re.sub(r'"(?:[^"\\]|\\.)*"|//[^\n]*', '""', entry).split(",")]
         if len(fields) < 9 or fields[8] != "true":
             raise SystemExit("vk_menu.cpp: %s is not marked as taking a restart" % row.split(",")[0])
+    # (Wondershot live HDR: the HDR row applies at once, so it no longer takes a restart or asks to reopen the game)
+    hdr = (ROOT / "gpu" / "vk" / "menu" / "hdr.cpp").read_text(encoding="utf-8")
+    at = hdr.find('.key = "hdr", .label = "HDR"')
+    if at < 0:
+        raise SystemExit("gpu/vk/menu/hdr.cpp: the HDR row is missing")
+    entry = hdr[at:hdr.index("})", at)]
+    if ".restart = true" in entry:
+        raise SystemExit("gpu/vk/menu/hdr.cpp: the HDR row still takes a restart")
+    if "after a restart" in entry:
+        raise SystemExit("gpu/vk/menu/hdr.cpp: the HDR row's help still says after a restart")
     # (the Profile row was "Handheld profile": its key stays the one host/nn_applet.c reads, and its values say Docked and Handheld)
     if not re.search(r'&opts\.handheld\)\s*return\s*"handheld_profile"', function(menu, "const char* ini_key(const Row& r) {")):
         raise SystemExit("ini_key: the Profile row is not saved as handheld_profile (host/nn_applet.c would not read it)")
