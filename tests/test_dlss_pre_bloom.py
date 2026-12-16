@@ -33,7 +33,7 @@ def check_sources():
     switches = (vk / "switches.def").read_text(encoding="utf-8")
 
     # (every draw, after its descriptors listed what it samples and before its pass: the hook ends the open pass itself)
-    hook = "const bool pre_recorded = temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);"
+    hook = "const bool pre_recorded = temporal_pre_bloom(cmd, code_key(p), gfx_sampled(), at.color, at.n);"
     assert draw.count(hook) == 1, "vk_draw.cpp: draw() gives each draw to temporal_pre_bloom once"
     assert draw.index("if (!same_desc) gfx_sampled() = draw_sampled();") < draw.index(hook) < \
         draw.index("writes = draw_hazards(cmd, p, s, at"), "draw(): the hook after the descriptors, before the pass"

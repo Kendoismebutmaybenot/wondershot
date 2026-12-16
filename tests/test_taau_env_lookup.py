@@ -55,7 +55,8 @@ struct Desc { unsigned count=1; int format=23; };
 struct Info { std::vector<Desc> texture_descriptors, image_descriptors; };
 struct Stage { Info info; };
 struct NvnState {};
-struct Program { uint64_t key; std::vector<Stage> stages; };
+struct Program { uint64_t key; std::vector<Stage> stages; uint64_t key_base = 0; };
+inline uint64_t code_key(const Program& p) { return p.key_base ? p.key_base : p.key; }
 struct Texture { int format=VK_FORMAT_B10G11R11_UFLOAT_PACK32; };
 static Texture texture;
 static Texture input_texture{VK_FORMAT_R16G16B16A16_SFLOAT};

@@ -492,7 +492,8 @@ FIXTURE = r"""
 using namespace mkwvk;
 namespace draw_fixture {
 struct { DevicePolicy policy; } dev;
-struct Program { uint64_t key; };
+struct Program { uint64_t key; uint64_t key_base = 0; };
+inline uint64_t code_key(const Program& p) { return p.key_base ? p.key_base : p.key; }
 bool open;
 std::string events;
 void logf(const char*, ...) {}

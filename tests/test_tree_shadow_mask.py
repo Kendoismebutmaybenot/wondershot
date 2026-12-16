@@ -42,7 +42,7 @@ def main():
     # (the tree-shadow pass's draw sets the guard, and only when the weight is on: 0 leaves the frame as main draws it)
     guard = draw[draw.index("struct MaskGuard"):]
     guard = guard[:guard.index("record_draw(")]
-    if "p.key == 0x3427a1dbefd5e02cull" not in guard or "mask_weight(); mw > 0" not in guard:
+    if "code_key(p) == 0x3427a1dbefd5e02cull" not in guard or "mask_weight(); mw > 0" not in guard:
         raise SystemExit("the mask blend does not follow the tree-shadow pass, or ignores RX_VK_MASK_BLEND=0")
     if "~MaskGuard() { if (cmd) mask_stabilize(" not in guard:
         raise SystemExit("the mask is not evened out at the end of that draw")

@@ -682,7 +682,7 @@ void ensure_layout(Program& p) {
     vkCreatePipelineLayout(dev.device, &pi, nullptr, &layout);
     p.push_stages = stages;
     for (const Stage& st : p.stages) p.uses_render_area |= st.info.uses_render_area;
-    p.uses_push = p.uses_render_area || wonder_pause_clip_program(p.key);
+    p.uses_push = p.uses_render_area || wonder_pause_clip_program(code_key(p));
     for (const Stage& st : p.stages) p.uses_push |= st.info.uses_rescaling_uniform;
     // (the page table: compute, and (EvilOOT) the graphics stages, which follow global memory as the fallback)
     for (const Stage& st : p.stages) p.uses_push |= st.info.uses_global_memory;
@@ -3240,7 +3240,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
     }
 #ifdef _WIN32
     // AMD's optimizer can leave this cloth color pipeline pending after its depth pass has drawn.
-    if (p.key == 0x5fa56485a6b07619ull) {
+    if (code_key(p) == 0x5fa56485a6b07619ull) {
         VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         props.pNext = &driver;
@@ -4529,7 +4529,7 @@ bool dump_ssbo_wanted(uint64_t key) {
 }
 /// (and the GPU's copies of them, before or after the dispatch)
 void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
-    if (!dump_on() || !dump_ssbo_wanted(p.key)) return;
+    if (!dump_on() || !dump_ssbo_wanted(code_key(p))) return;
     uint32_t sb = 0;
     for (const VkWriteDescriptorSet& w : dw().writes) {
         if (w.descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || !w.pBufferInfo) continue;
@@ -4661,7 +4661,7 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                     if (!sized && end > addr)
                         size = std::min<uint64_t>(end - addr, d.is_written ? (1ull << 20) : (8ull << 20)) & ~3ull, bare = true;
                 }
-                if (d.is_written) memory_writer_key(p.key);   // (RX_VK_LOG_RB_WRITERS: the program a written page is from)
+                if (d.is_written) memory_writer_key(code_key(p));   // (RX_VK_LOG_RB_WRITERS: the program a written page is from)
                 const uint64_t base = addr & ~(salign - 1);
                 uint64_t n = std::max<uint64_t>(((size + (addr - base)) + 3) & ~3ull, 16);
                 {   // (longshot, RX_VK_SSBO_STRETCH=1: a read-only buffer bound to its pool's end, up to 64 MB. Lichii bf3f395c9: the grass's
@@ -4723,7 +4723,7 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                     static std::mutex lm;
                     static std::unordered_set<uint64_t> told;
                     static const bool stats_env = getenv("RX_VK_DRAW_STATS") != nullptr;
-                    if (stats_env && stats_prog_wanted(p.key)) {
+                    if (stats_env && stats_prog_wanted(code_key(p))) {
                         const size_t n_desc = (size_t)(&d - info.storage_buffers_descriptors.data());
                         std::lock_guard lk(lm);
                         const uint64_t tk = p.key ^ ((uint64_t)ns << 56) ^ ((uint64_t)n_desc << 48) ^ ((uint64_t)k << 40);
@@ -4739,7 +4739,7 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                     const nvn_p_bind_buf* ub = d.cbuf_index >= 3 && d.cbuf_index < 3 + 16
                                                    ? &s.ubo[std::clamp(ns, 0, kNvnStages - 1)][d.cbuf_index - 3] : nullptr;
                     const bool none = !(addr && plausible);
-                    stats_note_bind(p.key, ns, none ? 0 : base, none ? size : n, d.is_written, d.count > 1, d.cbuf_index, off, addr,
+                    stats_note_bind(code_key(p), ns, none ? 0 : base, none ? size : n, d.is_written, d.count > 1, d.cbuf_index, off, addr,
                                     none && ub ? ub->addr : (uint64_t)(uintptr_t)b.buffer, none && ub ? ub->size : b.offset);
                 }
                 static std::atomic<int> table_told{0}, table_seen{0};
@@ -4779,14 +4779,14 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                         }
                     }
                 }
-                if (watch_prog() && p.key == watch_prog()) {   // (RX_VK_WATCH_PROG=<key>: that program's bindings)
+                if (watch_prog() && code_key(p) == watch_prog()) {   // (RX_VK_WATCH_PROG=<key>: that program's bindings)
                         watch_note("vk: watch %016llx: ssbo %u (c%u+%#x%s) addr %#llx size %#llx -> buffer %p offset %#llx range %#llx; grid %u %u %u",
                              (unsigned long long)p.key, k, (unsigned)d.cbuf_index, off, d.is_written ? ", written" : "",
                              (unsigned long long)addr, (unsigned long long)size, (void*)b.buffer,
                              (unsigned long long)b.offset, (unsigned long long)n, s.grid[0], s.grid[1], s.grid[2]);
                 }
                 if (slow_desc_timing()) slow_descriptor(t0, d.is_written ? "storage buffer (written)" : "storage buffer", base, n);
-                if (dump_on() && dump_ssbo_wanted(p.key)) {   // (RX_VK_DUMP_SSBO: where it is, and what the CPU's memory holds)
+                if (dump_on() && dump_ssbo_wanted(code_key(p))) {   // (RX_VK_DUMP_SSBO: where it is, and what the CPU's memory holds)
                     std::vector<uint32_t> words((size_t)std::min<uint64_t>(n, 65536) / 4);
                     size_t nz = 0;
                     const bool read = b && addr && !words.empty() && host->gpu_read(base, words.data(), words.size() * 4);
@@ -4802,7 +4802,7 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                     static const char* peek = getenv("RX_VK_PEEK_PROG");
                     static std::atomic<int> peeked{0};
                     char hex[24];
-                    if (peek) snprintf(hex, sizeof hex, "%016llx", (unsigned long long)p.key);   // (only with the switch: once per buffer per draw)
+                    if (peek) snprintf(hex, sizeof hex, "%016llx", (unsigned long long)code_key(p));   // (only with the switch: once per buffer per draw)
                     if (peek && addr && !strncmp(hex, peek, strlen(peek)) && peeked++ < 60) {
                         uint32_t w[8]{}, q[8]{};
                         const bool ok = host->gpu_read(addr, w, sizeof w);
@@ -4838,7 +4838,7 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                 if (b && d.is_written) {
                     const auto t1 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     const uint64_t guest = host->gpu_guest(base);
-                    memory_check_writer(1, p.key);   // (RX_VK_MEM_CHECK: a storage buffer this program writes)
+                    memory_check_writer(1, code_key(p));   // (RX_VK_MEM_CHECK: a storage buffer this program writes)
                     if (guest) memory_stamp_gpu(guest, n);
                     if (slow_desc_timing()) slow_descriptor(t1, "stamp", base, n);
                 }
@@ -4927,7 +4927,7 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                 }
                 if (dump_on()) dump_input('t', (uint32_t)(out.imgs.size() - 0), handle, view ? tex : nullptr);
                 if (view && tex && trace_tex_wanted(tex)) trace_tex_hit = tex;
-                if (log_img_wanted(p.key)) {
+                if (log_img_wanted(code_key(p))) {
                     static std::atomic<int> told{0};
                     if (told++ < 40)
                         logf("vk: img prog %016llx texture %u: handle %#x, shader integer %d type %d depth %d, view format "
@@ -4937,14 +4937,14 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                              tex ? tex->depth : 0, tex ? tex->layers : 0, tex ? tex->levels : 0, tex ? (int)tex->sparse : 0,
                              (void*)view);
                 }
-                if (dump_on() && view && tex && dump_sampled_wanted(p.key)) {
+                if (dump_on() && view && tex && dump_sampled_wanted(code_key(p))) {
                     static std::unordered_set<uint32_t> done;
                     static int last_seq = 0;
                     if (dump_seq() < last_seq) done.clear();
                     last_seq = dump_seq();
                     if (done.size() < 96 && done.insert(tex->id).second) dump_sampled().push_back(tex);
                 }
-                if (watch_prog() && p.key == watch_prog())
+                if (watch_prog() && code_key(p) == watch_prog())
                     watch_note("vk: watch %016llx: texture %u handle %#x -> #%u %#llx %ux%ux%u image %p view %p%s",
                                (unsigned long long)p.key, k, handle, tex ? tex->id : 0, (unsigned long long)(tex ? tex->gpu : 0),
                                tex ? tex->width : 0, tex ? tex->height : 0, tex ? tex->layers : 0, tex ? (void*)tex->image : nullptr,
@@ -4980,7 +4980,7 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
                 if (view && tex) draw_sampled().push_back(tex);
-                if (log_img_wanted(p.key)) {
+                if (log_img_wanted(code_key(p))) {
                     static std::atomic<int> told{0};
                     if (told++ < 16)
                         logf("vk: img prog %016llx image %u: handle %#x, shader integer %d format %d (view as %d), "
@@ -5274,7 +5274,7 @@ void set_checkpoint(VkCommandBuffer cmd, uint32_t i, uint32_t seq) {
 void checkpoint(VkCommandBuffer cmd, const Program& p, char kind) {
     if (!checkpoints_on()) return;
     const uint32_t seq = ++checkpoint_n, i = (seq - 1) & 0xFFFF;
-    checkpoints[i] = {p.key, texture_frame_no(), seq, kind};
+    checkpoints[i] = {code_key(p), texture_frame_no(), seq, kind};
     set_checkpoint(cmd, i, seq);
 }
 const char* checkpoint_kind(char c) {
@@ -5341,7 +5341,7 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         const float ra[4] = {(float)at->width, (float)at->height, 0.0f, 0.0f};
         std::memcpy(data + Shader::Backend::SPIRV::RENDERAREA_LAYOUT_OFFSET, ra, sizeof ra);
     }
-    if (wonder_pause_clip_program(p.key))
+    if (wonder_pause_clip_program(code_key(p)))
         std::memcpy(data + Shader::Backend::SPIRV::WONDER_PAUSE_CLIP_PUSH_OFFSET, pause_clip.data(), 16);
     vkCmdPushConstants(cmd, p.layout, p.push_stages, 0, kPushSize, data);
 }
@@ -5866,10 +5866,10 @@ TLS_OBJECT(wonder_pause_layout, WonderPauseLayout)
 
 
 static bool wonder_panel(const NvnState& s, const Program& p) {
-    const bool strip = p.key == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 8, 8);
-    const bool backdrop = p.key == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 640, 640);
-    const bool footer = p.key == 0xb8137d604f8f3c66ULL;
-    const bool menu_edge = p.key == 0xdb4df6bed55689e8ULL &&
+    const bool strip = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 8, 8);
+    const bool backdrop = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 640, 640);
+    const bool footer = code_key(p) == 0xb8137d604f8f3c66ULL;
+    const bool menu_edge = code_key(p) == 0xdb4df6bed55689e8ULL &&
                            wonder_sampled_size(0, 16, 16) && wonder_sampled_size(1, 2, 2);
     if (!(strip || backdrop || footer || menu_edge)) return false;
     const nvn_p_bind_buf& uniform = s.ubo[0][0];
@@ -5895,7 +5895,7 @@ static bool wonder_panel(const NvnState& s, const Program& p) {
 // Full-screen copies and world programs keep the native viewport.
 static float wonder_ui_scale(const NvnState& s, const Targets& at, const Program& p) {
     if (!wonder_native_ui_target(at)) return 1.0f;
-    switch (p.key) {
+    switch (code_key(p)) {
     case 0x4700efac4017f0a2ULL: // menu profile badge background
         if (!wonder_sampled_size(0, 16, 16) || !wonder_sampled_size(1, 1920, 2)) return 1.0f;
         break;
@@ -5955,10 +5955,10 @@ static bool wonder_top_left_hud(Pass& ps, const NvnState& s, const Targets& at, 
     const auto& uniform = s.ubo[0][0];
     if (!uniform.addr) return false;
     // The counters, including their animated digits, arrive as one layout texture.
-    const bool counters = p.key == 0x17eae0d5631a64d9ULL && (at.height / 6) &&
+    const bool counters = code_key(p) == 0x17eae0d5631a64d9ULL && (at.height / 6) &&
                           wonder_sampled_size(0, at.width * 2 / 3, at.height / 6);
-    const bool badge = p.key == 0xd882b3cd96787bbaULL;
-    const bool badge_picture = ps.wonder_hud_badge && p.key == 0x17eae0d5631a64d9ULL;
+    const bool badge = code_key(p) == 0xd882b3cd96787bbaULL;
+    const bool badge_picture = ps.wonder_hud_badge && code_key(p) == 0x17eae0d5631a64d9ULL;
     if (counters || badge || badge_picture) {
         float model[8]{};
         if (uniform.size < 0x40 + sizeof model || !ub_read(uniform.addr + 0x40, model, sizeof model)) return false;
@@ -5969,11 +5969,11 @@ static bool wonder_top_left_hud(Pass& ps, const NvnState& s, const Targets& at, 
         return badge_position;
     }
     if (!ps.wonder_hud_badge) return false;
-    if (p.key == 0xf71d3090df626f8aULL) {
+    if (code_key(p) == 0xf71d3090df626f8aULL) {
         const auto& textures = gfx_sampled();
         return !textures.empty() && textures[0] && textures[0]->width == 29 && textures[0]->height == 29;
     }
-    if (p.key == 0xde55dda9ee11d53aULL) {
+    if (code_key(p) == 0xde55dda9ee11d53aULL) {
         float transform[8]{};
         return uniform.size >= sizeof transform && ub_read(uniform.addr, transform, sizeof transform) &&
                transform[3] < -800.0f && transform[7] > 390.0f;
@@ -6047,8 +6047,8 @@ void wonder_drawn_note(const NvnState& s, const Targets& at) {
 // backdrop 1920 x 1080 at 0, 0). Pictures (other sizes) are left alone.
 struct WonderBand { bool full_height = false; };
 bool wonder_full_width_band(const NvnState& s, const Program& p, WonderBand& out) {
-    const bool fill = p.key == 0x76644328dc442686ULL;
-    const bool pattern = p.key == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 640, 640);
+    const bool fill = code_key(p) == 0x76644328dc442686ULL;
+    const bool pattern = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 640, 640);
     if (!fill && !pattern) return false;
     const auto& u = s.ubo[0][0];
     float model[8]{}, quad[4]{};
@@ -6118,7 +6118,7 @@ struct WonderBox { float cx = 0, cy = 0, x0 = 0, x1 = 0, y0 = 0, y1 = 0; };
 bool wonder_layout_box(const NvnState& s, const Program& p, WonderBox& b) {
     const auto& u = s.ubo[0][0];
     if (!u.addr) return false;
-    switch (p.key) {
+    switch (code_key(p)) {
     case 0xde55dda9ee11d53aULL: case 0x59d456a771f4bd6dULL: case 0xf5af8e0021111a48ULL: case 0x4ec3eb6f3380885fULL:
     case 0x3678d4e334c59348ULL: {
         float t[8]{};
@@ -6223,8 +6223,8 @@ bool wonder_map_hud(Pass& ps, const NvnState& s, const Program& p) {
     constexpr float kMapGroupRight = -580.0f;
     constexpr float kMapGroupBottom = 440.0f, kMapGroupTop = 520.0f;
     const auto& u = s.ubo[0][0];
-    if (u.size >= 0x220 && (p.key == 0x17eae0d5631a64d9ULL || p.key == 0xd882b3cd96787bbaULL ||
-                            p.key == 0x46cbdd20fb67741aULL)) {
+    if (u.size >= 0x220 && (code_key(p) == 0x17eae0d5631a64d9ULL || code_key(p) == 0xd882b3cd96787bbaULL ||
+                            code_key(p) == 0x46cbdd20fb67741aULL)) {
         float m[8]{};
         if (!ub_read(u.addr + 0x40, m, sizeof m)) return false;
         if (wonder_sampled_size(0, 44, 88) && m[3] == kMapBarX && m[7] == kMapBarY)
@@ -6235,8 +6235,8 @@ bool wonder_map_hud(Pass& ps, const NvnState& s, const Program& p) {
     // Glyph transforms here are pre-scaled by the font's basis; the measured
     // translations remain the same even for hidden (zero-scale) counters.
     constexpr float kMapGlyphX = -600.0f, kMapGlyphYMin = 825.0f, kMapGlyphYMax = 860.0f;
-    if (ps.wonder_map_hud && u.size == 128 && (p.key == 0x59d456a771f4bd6dULL || p.key == 0xde55dda9ee11d53aULL ||
-                                               p.key == 0xf5af8e0021111a48ULL || p.key == 0x4ec3eb6f3380885fULL)) {
+    if (ps.wonder_map_hud && u.size == 128 && (code_key(p) == 0x59d456a771f4bd6dULL || code_key(p) == 0xde55dda9ee11d53aULL ||
+                                               code_key(p) == 0xf5af8e0021111a48ULL || code_key(p) == 0x4ec3eb6f3380885fULL)) {
         float g[8]{};
         return ub_read(u.addr, g, sizeof g) && g[3] <= kMapGlyphX && g[7] >= kMapGlyphYMin && g[7] <= kMapGlyphYMax;
     }
@@ -6265,14 +6265,14 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     }
     const float ui_scale = mesh ? 1.0f : wonder_ui_scale(s, live_at, p);
     float ui_shift = ui_scale < 1.0f ? ps.wonder_pause_left : 0.0f;
-    if (ui_scale < 1.0f && p.key == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 72, 72)) {
+    if (ui_scale < 1.0f && code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 72, 72)) {
         // The selection pointer is drawn later, after the course info pass.
         const WonderPauseCursor& pause = wonder_pause_cursor();
         if (at.color[0] && pause.target == at.color[0]->id && pause.frame == texture_frame_no())
             ui_shift = pause.shift;
     }
     float ui_x = std::min(ui_scale, 1.0f), ui_y = std::min(1.0f / ui_scale, 1.0f);
-    const bool pause_backdrop = live && !mesh && ui_scale == 1.0f && p.key == 0xfc83575fd66091b9ULL &&
+    const bool pause_backdrop = live && !mesh && ui_scale == 1.0f && code_key(p) == 0xfc83575fd66091b9ULL &&
         wonder_native_ui_target(live_at) && wonder_sampled_size(0, 2, 2) && wonder_sampled_size(1, 640, 640);
     WonderPauseLayout* pause_layout = nullptr;
     if (live && (ui_scale > 1.0f || pause_backdrop) && live_at.width * 9 < live_at.height * 16 && at.n && at.color[0]) {
@@ -6376,12 +6376,12 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     if (pause_layout) {
         const auto plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
         WonderBox box;
-        const bool controls = (p.key == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 72, 72)) ||
-                              p.key == 0x1c8d131150e8ad07ULL ||
+        const bool controls = (code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 72, 72)) ||
+                              code_key(p) == 0x1c8d131150e8ad07ULL ||
                               (wonder_layout_box(s, p, box) && box.cx < wonder_plan::kPauseSplitUnits && box.cy < -400.0f);
         // The preview frame starts the details, before the offscreen course-title draws.
         // Back/Select and the cursor still belong to the controls.
-        if (p.key == 0x090a7e2988df84a8ULL || p.key == 0x3d70b798dc89fea8ULL) pause_layout->details = true;
+        if (code_key(p) == 0x090a7e2988df84a8ULL || code_key(p) == 0x3d70b798dc89fea8ULL) pause_layout->details = true;
         const bool details = pause_layout->details && !controls;
         const float k = details ? plan.k : plan.pause_k;
         ui_x = wonder_plan::kLayoutW * k / (float)live_at.width;
@@ -6395,14 +6395,14 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         auto& card = wonder_map_card();
         const auto frame = texture_frame_no();
         const auto target = at.color[0]->id;
-        if (p.key == 0x76644328dc442686ULL && wonder_sampled_size(0, 88, 276)) {
+        if (code_key(p) == 0x76644328dc442686ULL && wonder_sampled_size(0, 88, 276)) {
             WonderBox box;
             // The frame is two pieces cut from the same atlas; the first is 342 units wide.
             if (wonder_layout_box(s, p, box) && std::abs((box.x1 - box.x0) - 342.0f) < 1.0f)
                 card = {frame, target, box.cx + 44.0f, box.cy, true};
         }
         if (map_hud) card.active = false;
-        if (card.active && card.frame == frame && card.target == target && wonder_pause_clip_program(p.key)) {
+        if (card.active && card.frame == frame && card.target == target && wonder_pause_clip_program(code_key(p))) {
             const float w = (float)live_at.width, h = (float)live_at.height;
             const auto dst = wonder_plan::map_card(w, h, wonder_plan::plan(w, h), card.cx, card.cy);
             ui_x = wonder_plan::kLayoutW * dst.k / w;
@@ -6410,7 +6410,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             ui_left = dst.x, ui_top = dst.y;
             card_clip = std::abs(ui_left) > 0.01f || std::abs(ui_top) > 0.01f || ui_x != 1.0f || ui_y != 1.0f;
             ui_key = 6000.0f + ui_x + 0.001f * ui_y;
-            if (p.key == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 48, 48)) {
+            if (code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 48, 48)) {
                 WonderBox box;
                 if (wonder_layout_box(s, p, box) && box.cy < card.cy && std::abs(box.cx - card.cx) > 150.0f)
                     card.active = false; // the final difficulty star
@@ -6430,8 +6430,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     // The circle between them (17eae0d5 sampling 256 x 256 at the same scale) gets the same clip space without growing: a
     // tall window's canvas sits low in the window, and the open circle's corners above it were cut (build 4's probe: a band of
     // world over the circle).
-    const bool iris_circle = p.key == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 256, 256);
-    if (live && ui_scale != 1.0f && !top_left_hud && p.key == 0x17eae0d5631a64d9ULL && (wonder_sampled_size(0, 8, 8) || iris_circle)) {
+    const bool iris_circle = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 256, 256);
+    if (live && ui_scale != 1.0f && !top_left_hud && code_key(p) == 0x17eae0d5631a64d9ULL && (wonder_sampled_size(0, 8, 8) || iris_circle)) {
         float m[8]{}, q[4]{};
         const auto& u = s.ubo[0][0];
         widen = u.addr && u.size >= 0x220 && ub_read(u.addr + 0x40, m, sizeof m) && ub_read(u.addr + 0x210, q, sizeof q) &&
@@ -6450,7 +6450,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     vw *= ui_x;
     vh *= ui_y;
     const bool expand_pause_clip = !widen && ui_shift < 0.0f && !top_left_hud && vx > 0.0f &&
-                                   wonder_pause_clip_program(p.key);
+                                   wonder_pause_clip_program(code_key(p));
     if (expand_pause_clip) {
         // Widen clip space to the screen edge while retaining each vertex's screen position.
         const float expanded_width = vw + vx;
@@ -6502,7 +6502,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         return v;
     }();
     const bool fp = dump_on() && at.depth && depth_aspect(at.depth_format) && !footprint.empty() &&
-                    std::find(footprint.begin(), footprint.end(), p.key) != footprint.end();
+                    std::find(footprint.begin(), footprint.end(), code_key(p)) != footprint.end();
     // the viewport upside down (negative height): NVN's NDC has +y up, Vulkan's down
     d.vp = {vx, vy + vh, vw, -vh, std::clamp(s.depth_near, 0.0f, 1.0f), std::clamp(s.depth_far, 0.0f, 1.0f)};
     d.sc = {{0, 0}, {at.width, at.height}};
@@ -7282,7 +7282,7 @@ void probe_draw(const NvnState& s, const Program& p, int pass_draws) {
         static const char* want = getenv("RX_VK_PROBE_UBO");
         if (!want) return;
         char hex[24];
-        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)p.key);
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)code_key(p));
         bool hit = false;
         for (const char* q = want; *q && !hit;) {
             const char* e = q;
@@ -7511,7 +7511,7 @@ void log_dump_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
         }
         return v;
     }();
-    if (want.empty() || (want[0] != 1 && std::find(want.begin(), want.end(), p.key) == want.end())) return;
+    if (want.empty() || (want[0] != 1 && std::find(want.begin(), want.end(), code_key(p)) == want.end())) return;
     char line[4096];
     int n = snprintf(line, sizeof line, "vk: dump-draw %03d prog %016llx prim %d count %d first %d inst %d bv %d bi %d idx %d/%d ibuf %#llx",
                      dump_seq(), (unsigned long long)p.key, d.prim, d.count, d.first, d.instances, d.base_vertex, d.base_instance,
@@ -8105,7 +8105,7 @@ struct StatsQuery {
     StatsQuery(VkCommandBuffer c, const Program& p, const DrawArgs& d) { begin(c, p, d, false, nullptr); }
     /// a compute dispatch: its grid, or its indirect arguments (12 bytes, read back as a draw's)
     StatsQuery(VkCommandBuffer c, const Program& p, uint64_t indirect, uint32_t x, uint32_t y, uint32_t z) {
-        if (stats_dir()) watch_note(p.key, indirect);
+        if (stats_dir()) watch_note(code_key(p), indirect);
         DrawArgs d{};
         d.indirect = indirect;
         const uint32_t grid[3] = {x, y, z};
@@ -8117,7 +8117,7 @@ struct StatsQuery {
         if (at < 0 || (int64_t)texture_frame_no() != at || stats_written.load(std::memory_order_relaxed)) return;
         const uint32_t i = stats_used.fetch_add(1);
         if (i >= kStatsQueries) return;
-        stats_meta[i] = {p.key, (uint8_t)d.mesh, (uint8_t)(d.indirect != 0), (uint8_t)d.indexed, 0, d.count, d.instances, d.max,
+        stats_meta[i] = {code_key(p), (uint8_t)d.mesh, (uint8_t)(d.indirect != 0), (uint8_t)d.indexed, 0, d.count, d.instances, d.max,
                          d.stride, d.count_addr, d.indirect, {}, 0, (uint8_t)dispatch, {}, 0, 0};
         std::memcpy(stats_meta[i].codes, p.codes, sizeof stats_meta[i].codes);
         if (grid) std::memcpy(stats_meta[i].grid, grid, sizeof stats_meta[i].grid);
@@ -9456,16 +9456,16 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     // (ultrawide's menu sides: the world's lighting composite was asked for, even if a skip or a pipeline not yet made leaves this
     // draw out below: the world is drawn, it is no menu. vk_framegen.cpp wide_sides)
-    if (cp->key == 0x1a7482c0ec9991eaULL) world_drawn_at.store(presents_now, std::memory_order_relaxed);
-    if (cp->key == 0x02ff9920c2571cc2ULL) wheel_drawn_at.store(presents_now, std::memory_order_relaxed);
-    if (dev.policy.maxwell_bc4_pass_split && cp->key == 0xdc5db6b9f2ab0da3ull) {
+    if (code_key(*cp) == 0x1a7482c0ec9991eaULL) world_drawn_at.store(presents_now, std::memory_order_relaxed);
+    if (code_key(*cp) == 0x02ff9920c2571cc2ULL) wheel_drawn_at.store(presents_now, std::memory_order_relaxed);
+    if (dev.policy.maxwell_bc4_pass_split && code_key(*cp) == 0xdc5db6b9f2ab0da3ull) {
         static std::atomic<bool> told{false};
         if (!told.exchange(true, std::memory_order_relaxed))
             logf("vk: Quadro M2000M: ending the pass before Deku Tree BC4 web draw %016llx",
                  (unsigned long long)cp->key);
         end_pass(cmd);
     }
-    if (skip_live(cp->key)) return;   // (EvilOOT, RX_VK_SKIP_FILE)
+    if (skip_live(code_key(*cp))) return;   // (EvilOOT, RX_VK_SKIP_FILE)
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: draws too, their native code keys logged once; =-: none)
         // (OoT's 53509044401d78d2, by default only while its targets have no view: 128 draws, once while an area loads, that render
         // the slices of two 64^3 BC4 noise volumes through raw RGBA16UI views. Those views were not made (no attachment usage) and
@@ -9473,7 +9473,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // the foliage's LOD crossfade leaves trees bare at mid distance. Where the driver takes the usage (vk_texture.cpp) the views are made and the pass is sized in blocks
         // (targets()); it runs there, and is still left out where they are not)
         static const bool default_list = !getenv("RX_VK_SKIP_PROG");
-        if (default_list && cp->key == 0x53509044401d78d2ull && !at.n) {
+        if (default_list && code_key(*cp) == 0x53509044401d78d2ull && !at.n) {
             static std::atomic<int> told{0};
             if (told++ < 2)
                 logf("vk: draws of program %016llx left out: its targets have no view (RX_VK_SKIP_PROG=- runs them anyway)",
@@ -9498,7 +9498,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             return v;
         }();
         for (const auto& [value, mask] : skip_keys)
-            if ((cp->key & mask) == value) {
+            if ((code_key(*cp) & mask) == value) {
                 static std::atomic<int> told{0};
                 if (told++ < 8) logf("vk: draws of program %016llx left out (RX_VK_SKIP_PROG); its code:%s", (unsigned long long)cp->key,
                                      program_code_keys(s).c_str());
@@ -9679,13 +9679,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         float w = 0;
         ~MaskGuard() { if (cmd) mask_stabilize(cmd, tex, level, layer, w); }
     } mask_guard;
-    if (p.key == 0x3427a1dbefd5e02cull && at.n > 0 && at.color[0])
+    if (code_key(p) == 0x3427a1dbefd5e02cull && at.n > 0 && at.color[0])
         if (const float mw = mask_weight(); mw > 0) {
             // Assign fields without a temporary whose destructor would dispatch early.
             mask_guard.cmd = cmd; mask_guard.tex = at.color[0];
             mask_guard.level = at.color_level[0]; mask_guard.layer = at.color_layer[0]; mask_guard.w = mw;
         }
-    if (!record_progs().empty() && std::find(record_progs().begin(), record_progs().end(), p.key) != record_progs().end())
+    if (!record_progs().empty() && std::find(record_progs().begin(), record_progs().end(), code_key(p)) != record_progs().end())
         record_draw(s, p, d, at);
     // (RX_VK_DUMP_EACH=<key>,...: in a dump, the pass ends after each draw of those programs, so every one of them is
     // read back on its own)
@@ -9708,7 +9708,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }();
         // (a key of 1: every draw into a target at least 2048 wide; 2,<width in hex>: every draw into targets that wide)
         if (!each.empty() && dump_on() &&
-            (std::find(each.begin(), each.end(), p.key) != each.end() ||
+            (std::find(each.begin(), each.end(), code_key(p)) != each.end() ||
              (each[0] == 1 && at.width >= 2048) || (each[0] == 2 && each.size() > 1 && at.width == each[1])))
             each_guard.cmd = cmd;
     }
@@ -9744,9 +9744,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 if (d.is_written) return true;
         return false;
     }();
-    const bool native_ui = (p.key == 0x17eae0d5631a64d9ULL || p.key == 0xdb4df6bed55689e8ULL ||
-                            p.key == 0xfc83575fd66091b9ULL || p.key == 0x9e9aa65dde5f8e57ULL ||
-                            p.key == 0x4700efac4017f0a2ULL) &&
+    const bool native_ui = (code_key(p) == 0x17eae0d5631a64d9ULL || code_key(p) == 0xdb4df6bed55689e8ULL ||
+                            code_key(p) == 0xfc83575fd66091b9ULL || code_key(p) == 0x9e9aa65dde5f8e57ULL ||
+                            code_key(p) == 0x4700efac4017f0a2ULL) &&
                            wonder_native_ui_target(at);
     const bool need_writer = p.fallback || native_ui;
     // This is the resolved 3D scene input to Wonder's tone mapper. The tone-mapped picture,
@@ -9761,7 +9761,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt &&
         (at.width | (at.height << 16)) == (uint32_t)wonder_render_size())
         pair = {at.color[0],at.depth,texture_frame_no(),texture_destroy_generation()};
-    const bool tone = p.key == 0x9c39b1dd1e1bad88ULL && !wonder_menu_sdr_now();
+    const bool tone = code_key(p) == 0x9c39b1dd1e1bad88ULL && !wonder_menu_sdr_now();
     const bool temporal = tone && wonder_active();
     const bool want_smaa = tone && !temporal && menu_smaa_enabled();
     SmaaSource smaa;
@@ -9797,7 +9797,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (dump_on()) log_dump_draw(s, p, d);
     PROF_HOT(PROF_CMDS);
-    texture_watch_prog(p.key);
+    texture_watch_prog(code_key(p));
     if (!same_desc) gfx_sampled() = draw_sampled();
     // (longshot) NVIDIA DLAA before the game's bloom and tone map: the frame's draws into the scene and those that read it, and
     // at the bloom's first draw DLAA on the scene, before this draw reads it (vk_temporal.cpp, pre_bloom.h). Its passes and
@@ -9805,7 +9805,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // all of its again, as after the network's stand-in (temporal_stand_in). Kept, a draw of the scene's size (the tone
     // map, where DLAA ran before it) would take the actor motion's upright viewport for the game's upside-down one
     // (dynamic_state) and draw the 3D upside down
-    const bool pre_recorded = temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);
+    const bool pre_recorded = temporal_pre_bloom(cmd, code_key(p), gfx_sampled(), at.color, at.n);
     if (pre_recorded) cb.reset();
     VkImageView filtered_scene = VK_NULL_HANDLE;
     // Wonder can tone-map in place. Read the scene after ending its pass, then give the tone
@@ -9917,23 +9917,23 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // frame that captures it for blur. Submenus also draw a ribbon, but only
     // after drawing their own contents. Inserting an opaque backdrop there
     // would cover that content.
-    const bool lobby_background = ultrawide && p.key == 0x17eae0d5631a64d9ULL &&
+    const bool lobby_background = ultrawide && code_key(p) == 0x17eae0d5631a64d9ULL &&
                                   ps.wonder_lobby_draw == WonderLobbyDraw::Header &&
                                   wonder_sampled_size(0, 8, 8) && wonder_panel(s, p) &&
                                   wonder_lobby_background(cmd, at);
-    const bool lobby_header = ultrawide && p.key == 0xdb4df6bed55689e8ULL &&
+    const bool lobby_header = ultrawide && code_key(p) == 0xdb4df6bed55689e8ULL &&
                               ps.wonder_lobby_draw == WonderLobbyDraw::Map &&
                               wonder_sampled_size(0, 16, 16) && wonder_sampled_size(1, 2, 2);
     const bool lobby_map =
-        (p.key == 0xb37500e0e1cae0f5ULL && at.width == 480 && at.height == 270) ||
-        (p.key == 0xad0d9c6df3c43c99ULL && wonder_native_ui_target(at)) ||
-        (ultrawide && p.key == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 82, 61));
+        (code_key(p) == 0xb37500e0e1cae0f5ULL && at.width == 480 && at.height == 270) ||
+        (code_key(p) == 0xad0d9c6df3c43c99ULL && wonder_native_ui_target(at)) ||
+        (ultrawide && code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 82, 61));
     ps.wonder_lobby_draw = lobby_header ? WonderLobbyDraw::Header :
                           lobby_map ? WonderLobbyDraw::Map : WonderLobbyDraw::Other;
-    if (ultrawide && p.key == 0xfc83575fd66091b9ULL &&
+    if (ultrawide && code_key(p) == 0xfc83575fd66091b9ULL &&
         wonder_sampled_size(0, 2, 2) && wonder_sampled_size(1, 640, 640))
         wonder_place_pause_controls(ps, at);
-    if (p.key == 0x090a7e2988df84a8ULL) ps.wonder_pause_left = 0.0f;
+    if (code_key(p) == 0x090a7e2988df84a8ULL) ps.wonder_pause_left = 0.0f;
 
     probe_draw(s, p, ps.draws);   // (longshot: RX_VK_PROBE)
     gprof_run(cmd, p.key);   // (RX_VK_PASS_TIMING=2)
@@ -9972,7 +9972,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     } else {
         st_desc_reused++;
     }
-    if (watched(p.key)) {   // (RX_VK_WATCH_PROG: the draw's state, 80 lines)
+    if (watched(code_key(p))) {   // (RX_VK_WATCH_PROG: the draw's state, 80 lines)
         static std::atomic<int> n{0};
         if (n++ < 80) {
             char line[600];
@@ -10043,12 +10043,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     StatsQuery stats_query(cmd, p, d);   // (EvilOOT, RX_VK_DRAW_STATS)
     OccGuard occ(cmd, d);   // (longshot: after stats_query, so it ends first, inside the pass; begun by occ.issue())
-    if (stats_frame_now() && stats_prog_wanted(p.key)) {   // (and the wanted programs' buffers: a mesh draw's stages, fragment)
-        for (const int stage : {6, 7, 1}) stats_dump_stage(p.key, s, stage);
+    if (stats_frame_now() && stats_prog_wanted(code_key(p))) {   // (and the wanted programs' buffers: a mesh draw's stages, fragment)
+        for (const int stage : {6, 7, 1}) stats_dump_stage(code_key(p), s, stage);
         // (and as the GPU holds them, after it: RX_VK_GPU_DUMP=1 only; its bindings can sync a pool's mirror mid-frame, and
         // the culling chain then measured as broken)
         static const bool gpu_dump_on = env_on("RX_VK_GPU_DUMP");
-        if (stats_query.cmd && gpu_dump_on) stats_query.state = &s, stats_query.prog = p.key;
+        if (stats_query.cmd && gpu_dump_on) stats_query.state = &s, stats_query.prog = code_key(p);
     }
     if (d.mesh) {
         if (p.fallback) {   // (longshot: the generated vertex stage reads the records; one vertex a corner)
@@ -10789,7 +10789,7 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
 bool fsr3_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     if (p.stages.empty() || !fsr3_inputs::wanted()) return false;
     const Stage& st = p.stages[0];
-    if (!gameplay_network(p.key) && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
+    if (!gameplay_network(code_key(p)) && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
                                       st.info.image_descriptors.size() == 1))
         return false;
     if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return false;
@@ -10809,7 +10809,7 @@ bool fsr3_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
         input_view = texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_R16G16B16A16_SFLOAT);
         output_view = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
-    return fsr3_upscale(cmd, p.key, gameplay_network(p.key), in, input_view, out, output_view, level);
+    return fsr3_upscale(cmd, code_key(p), gameplay_network(code_key(p)), in, input_view, out, output_view, level);
 }
 /// (longshot) A temporal upscaler (NVIDIA DLSS, AMD FSR 4: vk_temporal.cpp) in place of the gameplay upscale network, when
 /// one is on and its inputs are as expected: the network's input as it samples it, its output's storage view
@@ -10821,7 +10821,7 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
     // (Off: the network's stretch; with no engine, frame generation's inputs alone: temporal_fg_inputs, the network runs)
     if ((!temporal_wanted() && !temporal_off() && !temporal_fg_inputs()) || p.stages.empty()) return false;
     const Stage& st = p.stages[0];
-    if (!gameplay_network(p.key) && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
+    if (!gameplay_network(code_key(p)) && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
                                       st.info.image_descriptors.size() == 1))
         return false;
     if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return false;
@@ -10841,7 +10841,7 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
         in_view = texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_R16G16B16A16_SFLOAT);
         out_view = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
-    const bool done = temporal_upscale(cmd, p.key, gameplay_network(p.key), in, in_view, out, out_view, level);
+    const bool done = temporal_upscale(cmd, code_key(p), gameplay_network(code_key(p)), in, in_view, out, out_view, level);
     // (its actor motion may have drawn with a pipeline, viewport and descriptors of its own: the next draw sets all of its again)
     bound().reset();
     return done;
@@ -10852,7 +10852,7 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
 static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* level) {
     if (p.stages.empty() || !fsr3fi::frames_wanted()) return nullptr;
     const Stage& st = p.stages[0];
-    const bool known = gameplay_network(p.key);
+    const bool known = gameplay_network(code_key(p));
     if (!known && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
                     st.info.image_descriptors.size() == 1))
         return nullptr;
@@ -10875,7 +10875,7 @@ static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* l
 static void route_network_drawn(const NvnState& s, const Program& p) {
     if (p.stages.empty() || !upscale_route::wanted()) return;
     const Stage& st = p.stages[0];
-    const bool known = gameplay_network(p.key);
+    const bool known = gameplay_network(code_key(p));
     if (!known && !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 &&
                     st.info.image_descriptors.size() == 1))
         return;
@@ -10933,7 +10933,7 @@ static bool temporal_rejected_network(VkCommandBuffer cmd, uint64_t key, Texture
     return true;
 }
 bool taau_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
-    if (!taau_key(p.key) || !dev.push_descriptor || !vkCmdPushDescriptorSetKHR || p.stages.empty()) return false;
+    if (!taau_key(code_key(p)) || !dev.push_descriptor || !vkCmdPushDescriptorSetKHR || p.stages.empty()) return false;
     const Stage& st = p.stages[0];
     if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return false;
     size_t ntex = 0;   // (build_descriptors' image infos: the textures', then the images')
@@ -10960,12 +10960,12 @@ bool taau_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
         return false;
     }
     const char* keys = getenv("RX_VK_TAAU_KEYS") ? getenv("RX_VK_TAAU_KEYS") : "fd029a317a9a4b94";
-    if (!typed_upscale(cmd, input_view, output_view, out, level, p.key, keys, true)) return false;
+    if (!typed_upscale(cmd, input_view, output_view, out, level, code_key(p), keys, true)) return false;
     if (upscale_route::wanted()) {   // (its input's size, for the footer: FXAA over a linear upscale, in the network's place)
         Texture* input = nullptr;
         if (const uint32_t h = handle_of(s, st, st.info.texture_descriptors[0], 0))
             texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &input);
-        route_publish(upscale_route::Route::StandIn, gameplay_network(p.key), input, out, level, upscaler_rows::GAME, true);
+        route_publish(upscale_route::Route::StandIn, gameplay_network(code_key(p)), input, out, level, upscaler_rows::GAME, true);
     }
     return true;
 }
@@ -11430,7 +11430,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     static thread_local bool warm_seen = false;
     bool warming_apart = false;   // (the pass after the translation runs: warm_compute compiles)
     const auto warm_compute = [&](Program& p) {
-        if (!warm_cs || taau_key(p.key) || (apart && !warming_apart)) return;
+        if (!warm_cs || taau_key(code_key(p)) || (apart && !warming_apart)) return;
         if (!apart && only && !only->count(p.key)) return;
         ensure_layout(p);
         // (as a dispatch, a load and the precompile ask for it: the same pin, so the same pipeline in the caches)
@@ -11776,7 +11776,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         static thread_local bool off = (ub_thread_off(), true);
         (void)off;
         program_cache_borrow(computes[i], [&](Program& p) {
-            if (!p.compute || p.failed || p.stages.empty() || !p.stages[0].module || stop() || taau_key(p.key)) return;
+            if (!p.compute || p.failed || p.stages.empty() || !p.stages[0].module || stop() || taau_key(code_key(p))) return;
             ensure_layout(p);
             VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (as a dispatch and a load ask for it)
             precompile_compute_quick(ci);
@@ -12929,9 +12929,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     const bool slow_network = cp && !cp->failed && !cp->stages.empty() &&
                               (movie_upscale_policy::use_linear(movie_upscale_mode(),
                                   movie_networks_slow.load(std::memory_order_relaxed), movie_keep_all_networks(),
-                                  cp->stages[0].info.uses_cooperative_matrix, gameplay_network(cp->key)) ||
+                                  cp->stages[0].info.uses_cooperative_matrix, gameplay_network(code_key(*cp))) ||
                                (force_stub && cp->stages[0].info.uses_cooperative_matrix &&
-                                (force_stub >= 2 || !gameplay_network(cp->key))));
+                                (force_stub >= 2 || !gameplay_network(code_key(*cp)))));
     if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, compute_code_key(s))) {
         // (a gameplay upscale's picture, as the dispatch below copies its own: frame generation's HUD mark)
         if (stub_picture && fsr3fi::frames_wanted()) framegen_hud_before(cmd, stub_picture, 0);
@@ -12943,7 +12943,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         static const char* skip = getenv("RX_VK_SKIP_PROG");
         if (skip) {
             char hex[24];
-            snprintf(hex, sizeof hex, "%016llx", (unsigned long long)cp->key);
+            snprintf(hex, sizeof hex, "%016llx", (unsigned long long)code_key(*cp));
             for (const char* q = skip; *q;) {
                 const char* e = q;
                 while (*e && *e != ',') e++;
@@ -12953,12 +12953,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
     }
     dclock.key = cp->key;
-    texture_watch_prog(cp->key);
+    texture_watch_prog(code_key(*cp));
     {   // (longshot, RX_VK_LOG_PUSH=<key prefix>: once, that program's push constants and the c0 words it reads)
         static const char* want = getenv("RX_VK_LOG_PUSH");
         static bool done;
         char hex[24];
-        if (want && !done) snprintf(hex, sizeof hex, "%016llx", (unsigned long long)cp->key);   // (only with the switch: once per dispatch)
+        if (want && !done) snprintf(hex, sizeof hex, "%016llx", (unsigned long long)code_key(*cp));   // (only with the switch: once per dispatch)
         if (want && !done && !strncmp(hex, want, strlen(want))) {
             done = true;
             char line[1600];
@@ -12979,7 +12979,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     // (compute_pipeline is written by the build worker and the precompile's threads while dispatches read it: always atomically)
     const auto cpipe = [&p] { return std::atomic_ref<VkPipeline>(p.compute_pipeline).load(std::memory_order_acquire); };
     if (use.on) use.pipeline(cpipe() != VK_NULL_HANDLE, false);
-    if (!cpipe() && !taau_key(p.key) && p.compute_state.load(std::memory_order_acquire) != 2) {
+    if (!cpipe() && !taau_key(code_key(p)) && p.compute_state.load(std::memory_order_acquire) != 2) {
         int none = 0;
         // (a program read from the cache without its code, vk_progcache.cpp: its module made now, by the dispatch that starts its
         // pipeline. One whose code does not read is failed, and left out below. On Windows Intel the compiler's gate is only
@@ -13081,7 +13081,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
         if (p.failed || !cpipe()) SKIP_HERE();
     }
-    if (!cpipe() && !taau_key(p.key)) {
+    if (!cpipe() && !taau_key(code_key(p))) {
         if (!program_cache_complete(p)) SKIP_HERE();   // (read without its code: see above)
         pcache_init();
         VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (RX_VK_NOOPT=1, as for graphics pipelines above)
@@ -13211,14 +13211,14 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                         stats_ptrs2.push_back({p.key, e[i].addr, v});
             }
         }
-        if (stats_prog_wanted(p.key)) stats_dump_stage(p.key, s, 5);   // (with each buffer's non-zero words)
+        if (stats_prog_wanted(code_key(p))) stats_dump_stage(code_key(p), s, 5);   // (with each buffer's non-zero words)
     }
-    if (stats_dir()) watch_note_sb(p.key, s);   // (RX_VK_WATCH_SB)
+    if (stats_dir()) watch_note_sb(code_key(p), s);   // (RX_VK_WATCH_SB)
     {
         StatsQuery stats_query(cmd, p, indirect, x, y, z);   // (EvilOOT, RX_VK_DRAW_STATS)
         {   // (RX_VK_GPU_DUMP=1 with RX_VK_DRAW_STATS_PROGS: the wanted dispatches' storage buffers as the GPU holds them after)
             static const bool gpu_dump_on = env_on("RX_VK_GPU_DUMP");
-            if (gpu_dump_on && stats_query.cmd && stats_prog_wanted(p.key)) stats_query.state = &s, stats_query.prog = p.key;
+            if (gpu_dump_on && stats_query.cmd && stats_prog_wanted(code_key(p))) stats_query.state = &s, stats_query.prog = code_key(p);
         }
         if (indirect) {
             BufferRef args = gpu_buffer_bind(indirect, 12, false);
@@ -13236,7 +13236,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                 grid_patch_at = UINT64_MAX;
             }
             checkpoint(cmd, p, 'i');   // (a device lost's report names it: a grid read from GPU memory)
-            if (dump_on() && dump_ssbo_wanted(p.key)) {   // (RX_VK_DUMP_SSBO: the grid as the GPU holds it, and where)
+            if (dump_on() && dump_ssbo_wanted(code_key(p))) {   // (RX_VK_DUMP_SSBO: the grid as the GPU holds it, and where)
                 char what[128];
                 snprintf(what, sizeof what, "%03d prog %016llx indirect grid at %#llx", dump_seq(), (unsigned long long)p.key,
                          (unsigned long long)indirect);
@@ -13249,7 +13249,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     framegen_hud_before(cmd, picture, picture_level);   // (the game's own network drew the gameplay upscale)
     route_network_drawn(s, p);
-    if (dump_on() && dump_ssbo_wanted(p.key)) dump_ssbos(cmd, p, "after");
+    if (dump_on() && dump_ssbo_wanted(code_key(p))) dump_ssbos(cmd, p, "after");
     if (gprof_on()) {
         char label[96];
         snprintf(label, sizeof label, "dispatch %s prog %016llx", indirect ? "indirect" : "", (unsigned long long)p.key);

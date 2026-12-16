@@ -139,6 +139,10 @@ struct Program {
     uint64_t code_words = 0;
 };
 
+/// (Wondershot live HDR) A program's code identity: the base key before the hdr/ override variant hash. Code that
+/// identifies a game shader by its key compares this; cache and pipeline identities keep Program::key so the variants stay apart.
+inline uint64_t code_key(const Program& p) { return p.key_base ? p.key_base : p.key; }
+
 enum class ProgramKind { Graphics, Compute, Mesh };
 
 /// The program variant for the bound state (translated at first use; null when it does not translate).

@@ -31,7 +31,8 @@ struct StageInfo {
     std::vector<Descriptor> texture_descriptors, image_descriptors;
 };
 struct Stage { StageInfo info; };
-struct Program { uint64_t key; std::vector<Stage> stages; };
+struct Program { uint64_t key; std::vector<Stage> stages; uint64_t key_base = 0; };
+inline uint64_t code_key(const Program& p) { return p.key_base ? p.key_base : p.key; }
 struct NvnState {};
 namespace fsr3fi {
 bool enabled = true;

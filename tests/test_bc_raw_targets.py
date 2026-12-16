@@ -68,7 +68,7 @@ class BcRawTargetTests(unittest.TestCase):
     def test_the_noise_pass_is_left_out_only_while_its_targets_have_no_view(self):
         line = re.search(r'const char\* list = .*RX_VK_SKIP_PROG.*;', self.draw).group(0)
         self.assertNotIn("53509044401d78d2", line)
-        self.assertRegex(self.draw, r"default_list && cp->key == 0x53509044401d78d2ull && !at\.n")
+        self.assertRegex(self.draw, r"default_list && code_key\(\*cp\) == 0x53509044401d78d2ull && !at\.n")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,8 @@ No game or GPU: the retry gate and the fallback/install snippets are compiled fr
   - a failed HDR10 swapchain recreation falls back to SDR with ACTIVE off and reason hdr_sdr_swapchain_failed (or leaves the
     existing swap_resize retry path when SDR also fails), and an SDR install never publishes HDR active;
   - the hdr/ override variant has its own program key, the SDR variant keeps the base key (and the override file name), and
-    the picks are cleared when the variant/mode changes;
+    the picks are cleared when the variant/mode changes; code_key(Program) identifies the game shader for expectations, hooks
+    and comparisons (the tone mapper stays recognised with HDR active), while cache/pipeline identities keep Program::key;
   - the hand-edited hdr=1 legacy mode: swapchain HDR10, SDR window textures, no Wonder HDR programs, and mode 3 handover encode
     for live switching (mode 2 unchanged for the float picture).
 """
@@ -234,6 +235,49 @@ int main() {
         source = source.replace("HB", hb).replace("HV", hv)
         compile_run(cxx, source, tmp, "variant")
 
+        # ---- code identity: the hdr/ variant still identifies the game shader (the tone mapper and hooks) ----
+        draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
+        helper = next((line.strip() for line in shader_h.splitlines()
+                       if line.strip().startswith("inline uint64_t code_key(const Program& p)")), None)
+        if helper != "inline uint64_t code_key(const Program& p) { return p.key_base ? p.key_base : p.key; }":
+            raise SystemExit("FAIL: vk_shader.h has no code_key(Program) helper")
+        tone_lines = [line.strip() for line in draw.splitlines() if "const bool tone =" in line]
+        tone_line = "const bool tone = code_key(p) == 0x9c39b1dd1e1bad88ULL && !wonder_menu_sdr_now();"
+        if tone_lines != [tone_line]:
+            raise SystemExit("FAIL: vk_draw.cpp's tone mapper identification is not by code_key")
+        source = r"""
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+struct Program { uint64_t key = 0; uint64_t key_base = 0; };
+HELPER
+HB
+HV
+static bool sdr_menu = false;
+bool wonder_menu_sdr_now() { return sdr_menu; }
+bool tone_of(const Program& p) {
+    TONE_LINE
+    return tone;
+}
+int main() {
+    const uint64_t base = 0x9c39b1dd1e1bad88ULL;
+    const Program sdr{base, base};
+    const Program hdr{hdr_variant_key(base, true), base};
+    const Program unset{base, 0};
+    const Program other{hdr_variant_key(base ^ 1, true), base ^ 1};
+    assert(hdr.key != base && sdr.key == base);
+    assert(code_key(sdr) == base && code_key(hdr) == base && code_key(unset) == base && code_key(other) != base);
+    // (with HDR active the tone mapper is still recognised, and not while the SDR menu is shown)
+    assert(tone_of(sdr) && tone_of(hdr) && !tone_of(other));
+    sdr_menu = true;
+    assert(!tone_of(sdr) && !tone_of(hdr));
+    std::puts("PASS: the hdr/ variant's program key still identifies the tone mapper by its code key");
+    return 0;
+}
+"""
+        source = source.replace("HELPER", helper).replace("HB", hb).replace("HV", hv).replace("TONE_LINE", tone_line)
+        compile_run(cxx, source, tmp, "code_identity")
+
         # ---- the hdr/ override directory is listed once, not fopen'd on every pick ----
         hk = function_at(shader, "std::unordered_set<uint64_t> hdr_override_keys() {")
         hf = function_at(shader, "bool frag_override_file_hdr(uint64_t key) {")
@@ -272,12 +316,35 @@ int main() {
         subprocess.run([str(exe)], cwd=cwd, check=True)
 
     if "p->key_base = base_key;" not in shader or "p->hdr_variant = hdr_override;" not in shader or \
-            "p.key_base ? p.key_base : p.key" not in shader or "frag_override(p.key_base ? p.key_base : p.key, p.hdr_variant, fspirv)" not in shader:
+            "frag_override(code_key(p), p.hdr_variant, fspirv)" not in shader or \
+            "wonder_pause_clip_program(code_key(p))" not in shader:
         raise SystemExit("FAIL: Program does not remember its base key / hdr override variant for file lookup")
+    # (every program path sets key_base: pick, mesh, seed, seed variant; cache reads; the answers-only stand-ins need no key)
+    progcache = (ROOT / "gpu/vk/vk_progcache.cpp").read_text(encoding="utf-8")
+    if shader.count("p->key_base = key;") != 2 or "p->key_base = cs->key;" not in shader or "p->key_base = p->key;" not in shader or \
+            progcache.count("p->key_base = key;") != 2 or "p.key_base = key;" not in progcache:
+        raise SystemExit("FAIL: a Program construction/load path does not set key_base")
     if "wonder_hdr_programs_on() ? 2 : 0" not in shader or 'wonderhdr' not in shader:
         raise SystemExit("FAIL: program picks are not cleared/selected on the live HDR mode change")
-    if "if (p.hdr_push) return;" not in (ROOT / "gpu/vk/vk_progcache.cpp").read_text(encoding="utf-8"):
+    if "if (p.hdr_push) return;" not in progcache:
         raise SystemExit("FAIL: hdr/ override programs are not kept out of the program cache")
+    # (no game-shader comparison by Program::key remains in gpu/vk: constant compares and switches use code_key)
+    compare = re.compile(r"(?:\b[A-Za-z_]\w*\s*(?:\.|->)\s*key)\s*(?:==|!=)\s*0x[0-9a-fA-F]{8,}")
+    switching = re.compile(r"switch\s*\(\s*\w+\s*(?:\.|->)\s*key\s*\)")
+    offenders = []
+    for path in sorted((ROOT / "gpu/vk").rglob("*")):
+        if path.suffix not in (".cpp", ".h"):
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if compare.search(line) or switching.search(line):
+                offenders.append("%s:%d" % (path.relative_to(ROOT), n))
+    if offenders:
+        raise SystemExit("FAIL: Program key constant comparison left in gpu/vk: " + ", ".join(offenders))
+    for bad in ("wonder_pause_clip_program(p.key)", "gameplay_network(p.key)", "gameplay_network(cp->key)",
+                "taau_key(p.key)", "texture_watch_prog(p.key)", "texture_watch_prog(cp->key)",
+                "temporal_pre_bloom(cmd, p.key"):
+        if bad in draw:
+            raise SystemExit("FAIL: vk_draw.cpp still identifies a game program by Program::key: " + bad)
     print("PASS: live HDR failure handling, retry gating, recovery, program variants and handover mode wiring")
 
 

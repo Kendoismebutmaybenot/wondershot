@@ -26,7 +26,8 @@ FIXTURE = r'''
 #include <string>
 using VkCommandBuffer = uint64_t;
 constexpr uint64_t VK_NULL_HANDLE = 0;
-struct Program { uint64_t key; uint64_t codes[4]; };
+struct Program { uint64_t key; uint64_t codes[4]; uint64_t key_base = 0; };
+inline uint64_t code_key(const Program& p) { return p.key_base ? p.key_base : p.key; }
 struct DrawArgs {
     bool mesh = false, indexed = false;
     uint64_t indirect = 0, count_addr = 0;

@@ -23,6 +23,8 @@ fixture = r'''
 using VkCommandBuffer=uint64_t;
 constexpr VkCommandBuffer VK_NULL_HANDLE=0;
 struct Texture {};
+struct Program { uint64_t key; uint64_t key_base = 0; };
+inline uint64_t code_key(const Program& p) { return p.key_base ? p.key_base : p.key; }
 struct {VkCommandBuffer cmd=0;uint64_t buffer=0;} draw_predicate_binding;
 void logf(const char*,...) {}
 float weight=.85f;
@@ -32,7 +34,7 @@ void mask_stabilize(VkCommandBuffer cmd,Texture* tex,uint32_t level,uint32_t lay
  assert(cmd==1&&tex&&level==2&&layer==3&&w==weight);events.push_back(2);
 }
 void production_draw(uint64_t key,int targets,bool enabled){
- struct {uint64_t key;}p{key};Texture texture;
+ Program p{key};Texture texture;
  struct {bool render_enabled;}s{enabled};
  struct {int n;Texture* color[1];uint32_t color_level[1],color_layer[1];}at{targets,{&texture},{2},{3}};
  VkCommandBuffer cmd=1;

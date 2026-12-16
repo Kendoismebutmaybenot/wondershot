@@ -1304,17 +1304,17 @@ bool frag_override(uint64_t key, bool hdr_variant, std::vector<uint32_t>& spv) {
     logf("vk: fragment program %s: shader_overrides/%s%s.frag.spv used (%zu words)", hex, hdr ? "hdr/" : "", hex, spv.size());
     return hdr;
 }
-void dump_ir(const Program& p, const char* stage, const Shader::IR::Program& prog, uint64_t code_key = 0) {
+void dump_ir(const Program& p, const char* stage, const Shader::IR::Program& prog, uint64_t stage_code_key = 0) {
     static const char* want = getenv("RX_VK_IR");
     if (!want) return;
     char key[24], alt[24];
-    snprintf(key, sizeof key, "%016llx", (unsigned long long)p.key);
-    snprintf(alt, sizeof alt, "%016llx", (unsigned long long)code_key);   // (longshot: or the stage code's own key)
+    snprintf(key, sizeof key, "%016llx", (unsigned long long)code_key(p));
+    snprintf(alt, sizeof alt, "%016llx", (unsigned long long)stage_code_key);   // (longshot: or the stage code's own key)
     bool match = false;
     for (const char* q = want; *q;) {
         const char* e = q;
         while (*e && *e != ',') e++;
-        if (e > q && (!strncmp(key, q, (size_t)(e - q)) || (code_key && !strncmp(alt, q, (size_t)(e - q))))) match = true;
+        if (e > q && (!strncmp(key, q, (size_t)(e - q)) || (stage_code_key && !strncmp(alt, q, (size_t)(e - q))))) match = true;
         q = *e ? e + 1 : e;
     }
     if (!match) return;
@@ -1660,7 +1660,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             // same key)
             for (int i = 0; i < 16; i++) vrt.generic_input_types[i] = attribute_type_of(s.vattr[i]);
             vrt.previous_stage_stores.mask.set();
-            vrt.wonder_pause_clip = wonder_pause_clip_program(p.key);
+            vrt.wonder_pause_clip = wonder_pause_clip_program(code_key(p));
             vrt.convert_depth_mode = host->depth_minus_w() != 0;
             // Deku Tree web: with DontInline, NVIDIA's compiled vertex shader substitutes the grid-origin
             // load result for the grid dimensions in the coordinate clamps. The SPIR-V names the right result.
@@ -1719,7 +1719,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 std::vector<uint32_t> fspirv = Shader::Backend::SPIRV::EmitSPIRV(profile_graphics(VK_SHADER_STAGE_FRAGMENT_BIT), frt, fs->program, bindings);
                 // (Wonder build: RX_VK_DUMP_FRAG, shader_overrides/[hdr/]<key>.frag.spv; the file is named by the base key,
                 // while the hdr/ variant has its own program key (p.key) so both variants coexist across a live switch)
-                p.hdr_push = frag_override(p.key_base ? p.key_base : p.key, p.hdr_variant, fspirv);
+                p.hdr_push = frag_override(code_key(p), p.hdr_variant, fspirv);
                 dump_ir(p, "fragment", fs->program);
                 Stage f;
                 f.nvn_stage = 1;

@@ -707,6 +707,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
         Reader r{payload, payload + payload_size};
         auto p = std::make_unique<Program>();
         p->key = key;
+        p->key_base = key;
         get_head(r, *p);
         p->variant = answers_hash(*p);
         const uint64_t n = r.count(1);
@@ -812,6 +813,7 @@ std::unique_ptr<Program> program_cache_read_light(FILE* in, std::mutex* mu, uint
     Reader r{front.data() + 16, front.data() + front.size()};
     auto p = std::make_unique<Program>();
     p->key = key;
+    p->key_base = key;
     get_head(r, *p);
     p->variant = answers_hash(*p);
     if (r.get<uint64_t>() != 1 || r.bad || !p->compute) return nullptr;   // (one stage: a compute program's)
@@ -1391,6 +1393,7 @@ void program_cache_each(const std::function<void(const KeptProgram&)>& fn) {
                 Reader r{payload, payload + payload_size};
                 Program p;
                 p.key = key;
+                p.key_base = key;
                 get_head(r, p);   // (the whole head: reading past only part of it took the fallback's fields for the stage count)
                 k.key = key, k.variant = answers_hash(p), k.mesh = p.mesh, k.at = d.at;
                 const uint64_t n = r.count(1);
