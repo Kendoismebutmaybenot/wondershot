@@ -12,7 +12,7 @@ def main():
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
     host = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    state = host[host.index("float hos_aspect_ratio = 0;"):host.index("static float wonder_span_169;")]
+    state = host[host.index("float hos_aspect_ratio = 0;"):host.index("static float wonder_span_169;") + len("static float wonder_span_169;")]
     setup = host[host.index("/* The aspect= line of the settings file, when present. */"):host.index("int hos_camera_trace_enabled(")]
     fixture = r'''
 #include <assert.h>
@@ -23,6 +23,8 @@ def main():
 #define IMAGE_BASE 0
 #define SM_CXSCREEN 0
 #define SM_CYSCREEN 1
+typedef int64_t LONG64;
+volatile LONG64 hos_present_count = 0;
 static uint8_t memory[0x3aa0570 + 4];
 static uint8_t *A64_MEM = memory;
 char hos_wonder_wide_ui_dir[1024];
@@ -37,7 +39,21 @@ uint64_t hos_wonder_live_pixels(void) { return window_pixels; }
 int hos_output_handheld(void) { return handheld; }
 uint32_t test_output_w = 2560, test_output_h = 1440;
 uint32_t hos_output_size(int height) { return height ? test_output_h : test_output_w; }
-int hos_ini_option(const char *key, int fallback) { (void)key; (void)fallback; return follow; }
+int hos_ini_option(const char *key, int fallback) {
+    if (key && !strcmp(key, "ultrawide") && test_options_file[0]) {
+        FILE *f = fopen(test_options_file, "r");
+        if (f) {
+            char line[160];
+            const size_t n = strlen(key);
+            int found = 0, have = 0;
+            while (fgets(line, sizeof line, f))
+                if (!strncmp(line, key, n) && line[n] == '=') have = 1, found = atoi(line + n + 1);
+            fclose(f);
+            if (have) return found;
+        }
+    }
+    return key && !strcmp(key, "ultrawide") ? follow : fallback;
+}
 void hos_monitor_prepare(void) {}
 int hos_monitor_screen_size(int *w, int *h) { *w = sw; *h = sh; return sw && sh; }
 int GetSystemMetrics(int which) { return which ? sh : sw; }
@@ -62,6 +78,36 @@ static void check_aspect(const char *text, unsigned exp_w, unsigned exp_h, unsig
     test_options_file = "";
     assert((uint32_t)hos_wonder_wide_size == exp_w && (hos_wonder_wide_size >> 32) == exp_h);
     assert((uint64_t)exp_w * exp_h <= 3840ULL * 2160);
+    assert(wonder_span_169 == 0.0f);
+    const float tall = hos_wonder_vertical_span(exp_w, exp_h);
+    assert(fabsf(wonder_view_h - tall) < 1e-5f);
+    assert(fabsf(wonder_view_w - tall * ((float)exp_w / exp_h) * (9.0f / 16.0f)) < 1e-4f);
+}
+/* Old option files without aspect= keep the output's own picture (bit-identical to the boot before the live path):
+   compare each with the legacy hos_wonder_output_size() math. */
+static void check_old(unsigned w, unsigned h, int ultrawide, unsigned mw, unsigned mh) {
+    static char path[256] = "";
+    snprintf(path, sizeof path, "aspect-old-options.ini");
+    FILE *f = fopen(path, "w");
+    assert(f);
+    fprintf(f, "ultrawide=%d\noptions_version=6\n", ultrawide);
+    fclose(f);
+    uint32_t original = 0x3fe38e3b;
+    memcpy(memory + 0x2c71b14, &original, 4);
+    hos_wonder_wide_size = hos_wide_out = 0;
+    test_options_file = path;
+    follow = ultrawide; handheld = 0; window_pixels = 0; sw = (int)mw; sh = (int)mh;
+    test_output_w = w; test_output_h = h;
+    wonder_wide_init(sizeof memory, w, h);
+    remove(path);
+    test_options_file = "";
+    unsigned ew = w, eh = h;
+    hos_wonder_output_size(&ew, &eh, ultrawide, mw, mh);
+    if ((uint32_t)hos_wonder_wide_size != ew || (hos_wonder_wide_size >> 32) != eh)
+        fprintf(stderr, "old file %ux%u ultrawide %d screen %ux%u: got %ux%u want %ux%u\n",
+                w, h, ultrawide, mw, mh, (unsigned)hos_wonder_wide_size, (unsigned)(hos_wonder_wide_size >> 32), ew, eh);
+    assert((uint32_t)hos_wonder_wide_size == ew && (hos_wonder_wide_size >> 32) == eh);
+    assert(wonder_span_169 == 0.0f);
 }
 static void check(unsigned w, unsigned h, int monitor, unsigned mw, unsigned mh, unsigned ew, unsigned eh) {
     uint32_t original = 0x3fe38e3b;
@@ -138,6 +184,14 @@ int main(void) {
     check_aspect("aspect=16:10\n", 2304, 1440, 2560, 1440);
     check_aspect("aspect=4:3\n", 1920, 1440, 2560, 1440);
     check_aspect("aspect=48:9\n", 6528, 1224, 2560, 1440);
+    // (Review round 1) Old option files without aspect= start at bit-identical pictures to be7ee9f, including outputs whose
+    // width is not the rounded multiple of 8 (1366x768 stays 1366x768).
+    const unsigned olds[][2] = {{1366, 768}, {2560, 1080}, {3440, 1440}, {1920, 1200}, {3840, 2160}};
+    const unsigned screens[][2] = {{1920, 1080}, {3440, 1440}};
+    for (size_t i = 0; i < sizeof olds / sizeof *olds; i++)
+        for (int uw = 0; uw <= 1; uw++)
+            for (size_t s = 0; s < sizeof screens / sizeof *screens; s++)
+                check_old(olds[i][0], olds[i][1], uw, screens[s][0], screens[s][1]);
     if (0) wonder_wide_ui_init("");
     return 0;
 }

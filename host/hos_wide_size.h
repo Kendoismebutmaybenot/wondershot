@@ -160,11 +160,17 @@ static inline void hos_wonder_output_size(unsigned *w, unsigned *h, int follow_m
 
 /* (Wondershot live aspect) One applied picture for a fixed aspect selection: the output's height kept and the width at
    ratio (whole multiples of 8 pixels), within the 4K startup render-pool cap with the shape kept. The same math at boot
-   and on a live change, so a live result matches a fresh launch. */
+   and on a live change, so a live result matches a fresh launch. An output of that very shape keeps its own pixels (a
+   1366 x 768 output stays 1366 x 768, as it did before the live path). */
 static inline void hos_wonder_aspect_picture(unsigned out_w, unsigned out_h, double ratio, unsigned *w, unsigned *h) {
     unsigned ow = out_w, oh = out_h;
     const double r = hos_wide_clamp(ratio);
-    if (r > 0.0 && out_h) hos_wide_size(out_h, r, 3840.0 * 2160.0, &ow, &oh);
+    const int own = out_w && out_h && ratio > 0.0 && fabs(ratio - (double)out_w / (double)out_h) <= 1e-12;
+    if (own) {
+        /* keep the output's exact size */
+    } else if (r > 0.0 && out_h) {
+        hos_wide_size(out_h, r, 3840.0 * 2160.0, &ow, &oh);
+    }
     hos_wonder_wide_fit(&ow, &oh);
     *w = ow, *h = oh;
 }
