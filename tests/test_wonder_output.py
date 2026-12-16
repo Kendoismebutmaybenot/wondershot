@@ -12,7 +12,8 @@ def main():
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
     host = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    setup = host[host.index("static void wonder_wide_init("):host.index("int hos_camera_trace_enabled(")]
+    state = host[host.index("float hos_aspect_ratio = 0;"):host.index("static float wonder_span_169;")]
+    setup = host[host.index("/* The aspect= line of the settings file, when present. */"):host.index("int hos_camera_trace_enabled(")]
     fixture = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -22,31 +23,54 @@ def main():
 #define IMAGE_BASE 0
 #define SM_CXSCREEN 0
 #define SM_CYSCREEN 1
-static uint8_t memory[0x2c71b14 + 4];
+static uint8_t memory[0x3aa0570 + 4];
 static uint8_t *A64_MEM = memory;
-static uint64_t hos_wonder_wide_size, hos_wide_out;
-static float hos_wide_ratio, hos_aspect_ratio;
+char hos_wonder_wide_ui_dir[1024];
+uint32_t hos_wonder_canvas_bits;
 static int handheld, follow, sw, sh;
 /* Window mode: the drawable at the start, 0 when it is not chosen */
 static uint64_t window_pixels;
-static int hos_wonder_window_aspect;
-static float wonder_tall_scale = 1.0f, wonder_view_ratio = 16.0f / 9.0f;
-static size_t wonder_image_size;
+static const char *test_options_file = "";
+const char *hos_options_file(void) { return test_options_file; }
 uint64_t hos_wonder_window_pixels(void) { return window_pixels; }
-void hos_wonder_view_boot(uint32_t w, uint32_t h) { (void)w; (void)h; }
+uint64_t hos_wonder_live_pixels(void) { return window_pixels; }
 int hos_output_handheld(void) { return handheld; }
+uint32_t test_output_w = 2560, test_output_h = 1440;
+uint32_t hos_output_size(int height) { return height ? test_output_h : test_output_w; }
 int hos_ini_option(const char *key, int fallback) { (void)key; (void)fallback; return follow; }
 void hos_monitor_prepare(void) {}
 int hos_monitor_screen_size(int *w, int *h) { *w = sw; *h = sh; return sw && sh; }
 int GetSystemMetrics(int which) { return which ? sh : sw; }
+int hos_mods_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 1; }
 #define hos_log(...) ((void)0)
-''' + setup + r'''
+''' + state + setup + r'''
+static void check_aspect(const char *text, unsigned exp_w, unsigned exp_h, unsigned base_w, unsigned base_h) {
+    uint32_t original = 0x3fe38e3b;
+    memcpy(memory + 0x2c71b14, &original, 4);
+    hos_wonder_wide_size = hos_wide_out = 0;
+    static char path[256] = "";
+    snprintf(path, sizeof path, "aspect-test-options.ini");
+    FILE *f = fopen(path, "w");
+    assert(f);
+    fputs(text, f);
+    fclose(f);
+    test_options_file = path;
+    follow = 0; handheld = 0; window_pixels = 0;
+    test_output_w = base_w; test_output_h = base_h;
+    wonder_wide_init(sizeof memory, base_w, base_h);
+    remove(path);
+    test_options_file = "";
+    assert((uint32_t)hos_wonder_wide_size == exp_w && (hos_wonder_wide_size >> 32) == exp_h);
+    assert((uint64_t)exp_w * exp_h <= 3840ULL * 2160);
+}
 static void check(unsigned w, unsigned h, int monitor, unsigned mw, unsigned mh, unsigned ew, unsigned eh) {
     uint32_t original = 0x3fe38e3b;
     memcpy(memory + 0x2c71b14, &original, 4);
     hos_wonder_wide_size = hos_wide_out = 0;
     follow = monitor; sw = (int)mw; sh = (int)mh;
     wonder_wide_init(sizeof memory, w, h);
+    if ((uint32_t)hos_wonder_wide_size != ew || (hos_wonder_wide_size >> 32) != eh)
+        fprintf(stderr, "got %ux%u want %ux%u (args %u %u %d %u %u)\n", (unsigned)hos_wonder_wide_size, (unsigned)(hos_wonder_wide_size >> 32), ew, eh, w, h, monitor, mw, mh);
     assert((uint32_t)hos_wonder_wide_size == ew);
     assert((hos_wonder_wide_size >> 32) == eh);
     assert(hos_wide_out == hos_wonder_wide_size);
@@ -106,6 +130,15 @@ int main(void) {
     window_pixels = 0, hos_wonder_window_aspect = 0;
     handheld = 1;
     check(2560, 1440, 1, 3440, 1440, 0, 0);
+    // (Wondershot live aspect) aspect= drives the picture over output_res, with the same 4K pool cap as boot.
+    check_aspect("aspect=43:18\n", 3440, 1440, 2560, 1440);
+    check_aspect("aspect=64:27\n", 3416, 1440, 2560, 1440);
+    check_aspect("aspect=32:9\n", 5120, 1440, 2560, 1440);
+    check_aspect("aspect=16:9\n", 2560, 1440, 3440, 1440);
+    check_aspect("aspect=16:10\n", 2304, 1440, 2560, 1440);
+    check_aspect("aspect=4:3\n", 1920, 1440, 2560, 1440);
+    check_aspect("aspect=48:9\n", 6528, 1224, 2560, 1440);
+    if (0) wonder_wide_ui_init("");
     return 0;
 }
 '''

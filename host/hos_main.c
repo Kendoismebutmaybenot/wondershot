@@ -1938,7 +1938,7 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
 }
 
 float hos_aspect_ratio = 0;   /* (the window's default shape: host/display.c) */
-int hos_wonder_window_aspect;   /* set before the renderer starts */
+int hos_wonder_window_aspect;   /* set before the renderer starts; the applied Window mode */
 /* (nx2/oot_wide.py) read by the widescreen patches in the game's code; 0: the game's own 16:9 */
 volatile uint64_t hos_wide_out, hos_wide_scene;
 volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
@@ -1946,6 +1946,22 @@ uint64_t hos_wonder_wide_size;
 static float wonder_view_ratio = 16.0f / 9.0f;   /* the shape the view widths are widened for */
 static size_t wonder_image_size;
 static float wonder_tall_scale = 1.0f;
+/* (Wondershot live aspect) The one applied picture the host asked for, what was last committed, and the outgoing
+   request the menu publishes through MkwVkHost.wonder_aspect_set. */
+static volatile uint64_t wonder_live_applied, wonder_live_applied_window;
+static volatile uint32_t wonder_aspect_last_w, wonder_aspect_last_h;
+static volatile double wonder_aspect_last_ratio = 16.0 / 9.0;
+static volatile int wonder_aspect_last_window;
+static volatile double wonder_aspect_req_ratio = 16.0 / 9.0;
+static volatile int wonder_aspect_req_window;
+static volatile uint32_t wonder_aspect_gen;
+static volatile int wonder_aspect_failed_logged;
+static volatile int wonder_aspect_rebuild_ok;
+static volatile uint64_t wonder_aspect_rebuild_target;
+/* wide_ui: available when the game folder carries the generated layouts, active when this boot loaded them. Neither can
+   change during a run; a live shape change that would use different layouts keeps the restart prompt. */
+static int wonder_wide_ui_available, wonder_wide_ui_active;
+static int wonder_wide_ui_variant_for(uint32_t w, uint32_t h);
 
 static float wonder_span_169;
 void hos_wonder_tall_span(Ctx *c) {
@@ -1976,15 +1992,53 @@ void hos_wonder_wide_display(Ctx *c, uint64_t args) {
    (nx2/wonder_wide.py). Without them, or at another shape, the renderer fits the 16:9 layouts itself. */
 uint32_t hos_wonder_canvas_bits;
 
+/* The aspect= line of the settings file, when present. */
+static int wonder_ini_text(const char *key, char *out, size_t cap) {
+    FILE *f = fopen(hos_options_file(), "r");
+    if (!f) return 0;
+    char line[160];
+    const size_t n = strlen(key);
+    int found = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, key, n) && line[n] == '=') {
+            size_t l = strcspn(line + n + 1, "\r\n");
+            if (l >= cap) l = cap - 1;
+            memcpy(out, line + n + 1, l), out[l] = 0;
+            found = 1;
+        }
+    }
+    fclose(f);
+    return found;
+}
+/* The screen's shape as the host starts a monitor-shaped aspect: the screen's own when the game takes it as a native
+   wide/narrow shape (21:9, 32:9, 4:3), else 16:9. */
+void hos_monitor_prepare(void);
+int hos_monitor_screen_size(int *width, int *height);
+static int wonder_monitor_native_ratio(double *ratio) {
+    int sw = 0, sh = 0;
+    hos_monitor_prepare();
+    if (!hos_monitor_screen_size(&sw, &sh)) {
+        sw = GetSystemMetrics(SM_CXSCREEN); sh = GetSystemMetrics(SM_CYSCREEN);
+    }
+    if (sw > 0 && sh > 0 && hos_wonder_native_aspect((uint32_t)sw, (uint32_t)sh)) {
+        *ratio = (double)sw / (double)sh;
+        return 1;
+    }
+    return 0;
+}
+static void wonder_monitor_ratio(double *ratio) {
+    if (!wonder_monitor_native_ratio(ratio)) *ratio = 16.0 / 9.0;
+}
+/* The wide UI variant a fresh launch at w x h would load, when the layout files exist: 1 21x9, 2 32x9, 0 none. */
+static int wonder_wide_ui_variant_for(uint32_t w, uint32_t h) {
+    if (!wonder_wide_ui_available || !h) return 0;
+    const double ratio = (double)w / h;
+    if (hos_output_is_21_9(w, h)) return 1;
+    if (fabs(ratio / (32.0 / 9.0) - 1.0) < 0.02) return 2;
+    return 0;
+}
 static void wonder_wide_ui_init(const char *image_path) {
     const uint32_t width = (uint32_t)hos_wonder_wide_size, height = (uint32_t)(hos_wonder_wide_size >> 32);
-    /* Window mode changes shape while the game runs: layouts made for the starting one would stay. The renderer
-       fits the game's own 16:9 layouts to each shape instead. */
-    if (!height || hos_wonder_window_aspect) return;
-    const double ratio = (double)width / height;
-    const char *variant = hos_output_is_21_9(width, height) ? "21x9"
-                          : fabs(ratio / (32.0 / 9.0) - 1.0) < 0.02 ? "32x9" : NULL;
-    if (!variant) return;
     const char *slash = strrchr(image_path, '/'), *back = strrchr(image_path, '\\');
     if (back > slash) slash = back;
     extern char hos_wonder_wide_ui_dir[1024];   /* mods.c */
@@ -2003,10 +2057,106 @@ static void wonder_wide_ui_init(const char *image_path) {
         hos_log("boot: a mod changes the game's size table: the 16:9 UI is fitted to the middle");
         return;
     }
-    snprintf(hos_wonder_wide_ui_dir, sizeof hos_wonder_wide_ui_dir, "%s/%s", dir, variant);
+    wonder_wide_ui_available = 1;
+    /* Window mode changes shape while the game runs: layouts made for the starting one would stay. The renderer
+       fits the game's own 16:9 layouts to each shape instead. */
+    if (!height || hos_wonder_window_aspect) return;
+    const int variant_id = wonder_wide_ui_variant_for(width, height);
+    const char *variant = variant_id == 1 ? "21x9" : variant_id == 2 ? "32x9" : NULL;
+    if (!variant) return;
+    snprintf(hos_wonder_wide_ui_dir, sizeof hos_wonder_wide_ui_dir, "%.980s/%s", dir, variant);
     const float canvas = variant[0] == '2' ? 2580.0f : 3840.0f;   /* (the variant's, as made) */
     memcpy(&hos_wonder_canvas_bits, &canvas, sizeof canvas);
+    wonder_wide_ui_active = variant_id;
     hos_log("boot: wide UI %s", variant);
+}
+
+/* ---- (Wondershot live aspect) one applied-aspect state ----
+   Every aspect-dependent global changes here together: the guest camera aspect float, the game-logic view widths
+   (Wondershot #44), the vertical span, the view factors, the picture size, its ratio for DLSS/menus and the
+   present fit. Boot and every live change (fixed aspect or a Window resize) go through it, so they cannot disagree. */
+static float wonder_view_w = 1.0f, wonder_view_h = 1.0f;
+static void wonder_view_factors(uint32_t w, uint32_t h) {
+    const float tall = hos_wonder_vertical_span(w, h);
+    wonder_view_h = tall;
+    wonder_view_w = tall * ((float)w / h) * (9.0f / 16.0f);
+}
+void hos_wonder_view_boot(uint32_t w, uint32_t h) { wonder_view_factors(w, h); }
+
+static void wonder_aspect_commit(uint32_t w, uint32_t h, int window_mode) {
+    const float ratio = (float)w / (float)h;
+    if (wonder_image_size) {
+        uint8_t *const ratio_address = A64_MEM + IMAGE_BASE + 0x2c71b14;
+        memcpy(ratio_address, &ratio, sizeof ratio);
+        hos_wonder_rewiden_view(A64_MEM + IMAGE_BASE, wonder_image_size, wonder_view_ratio, ratio);
+    }
+    wonder_view_ratio = ratio;
+    wonder_tall_scale = window_mode ? hos_wonder_vertical_span(w, h) : 1.0f;
+    wonder_view_factors(w, h);
+    hos_wonder_wide_size = (uint64_t)h << 32 | w;
+    hos_wide_out = hos_wonder_wide_size;
+    hos_wide_ratio = ratio;
+    hos_aspect_ratio = ratio;
+    __atomic_store_n(&wonder_aspect_last_w, w, __ATOMIC_RELEASE);
+    __atomic_store_n(&wonder_aspect_last_h, h, __ATOMIC_RELEASE);
+    wonder_aspect_last_ratio = ratio;
+    __atomic_store_n(&wonder_aspect_last_window, window_mode, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&wonder_aspect_gen, 1u, __ATOMIC_RELEASE);
+}
+
+/* The target picture the current request makes (h << 32 | w), or 0 when there is none. */
+uint64_t hos_wonder_aspect_target_now(void) {
+#if !defined(A64_MEM_ZERO)
+    int hos_output_handheld(void);
+    if (hos_output_handheld()) return 0;
+    if (__atomic_load_n(&wonder_aspect_req_window, __ATOMIC_ACQUIRE)) {
+        const uint64_t px = hos_wonder_live_pixels();
+        if (!px) return 0;
+        unsigned w = (uint32_t)px, h = (uint32_t)(px >> 32);
+        hos_wonder_wide_fit(&w, &h);
+        return (uint64_t)h << 32 | w;
+    }
+    uint32_t hos_output_size(int height);
+    const unsigned base_w = hos_output_size(0), base_h = hos_output_size(1);
+    const double ratio = wonder_aspect_req_ratio;
+    if (!base_w || !base_h || !(ratio > 0.0)) return 0;
+    unsigned w = 0, h = 0;
+    hos_wonder_aspect_picture(base_w, base_h, ratio, &w, &h);
+    return w && h ? (uint64_t)h << 32 | w : 0;
+#else
+    return 0;
+#endif
+}
+int hos_wonder_aspect_generation(void) { return (int)__atomic_load_n(&wonder_aspect_gen, __ATOMIC_ACQUIRE); }
+
+/* Publish a live aspect choice from the menu (host/rx_backend.c MkwVkHost.wonder_aspect_set). Returns 1 when the live
+   path can match a fresh launch at that choice; 0 when the change keeps its restart prompt (Window mode, or layouts the
+   wide_ui files would load differently). On 1 the game's own render-size routine applies it at the next frame boundary. */
+int hos_wonder_aspect_set(int window_mode, double ratio) {
+    /* mode: 0 fixed ratio, 1 Window mode, 2 Monitor's shape (the host works out its ratio). */
+    if (window_mode == 1) return hos_wonder_window_aspect ? 1 : 0;
+    if (window_mode == 2) {
+        double mr = 16.0 / 9.0;
+        wonder_monitor_ratio(&mr);
+        ratio = mr;
+    }
+    if (!(ratio >= 5.0 / 4.0 * 0.98 && ratio <= 48.0 / 9.0 * 1.02)) return 0;
+    uint32_t hos_output_size(int height);
+    const unsigned base_w = hos_output_size(0), base_h = hos_output_size(1);
+    if (!base_w || !base_h) return 0;
+    unsigned w = 0, h = 0;
+    hos_wonder_aspect_picture(base_w, base_h, ratio, &w, &h);
+    if (!w || !h) return 0;
+    if (hos_wonder_window_aspect) {
+        if (wonder_wide_ui_active) return 0;
+    } else if (wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h) != wonder_wide_ui_active) return 0;
+    if (!wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h)) return 0;
+    __atomic_store_n(&wonder_aspect_failed_logged, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&wonder_aspect_rebuild_target, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&wonder_aspect_rebuild_ok, 0, __ATOMIC_RELEASE);
+    wonder_aspect_req_ratio = ratio;
+    __atomic_store_n(&wonder_aspect_req_window, 0, __ATOMIC_RELEASE);
+    return 1;
 }
 
 static void wonder_wide_init(size_t image_size, unsigned width, unsigned height) {
@@ -2020,23 +2170,37 @@ static void wonder_wide_init(size_t image_size, unsigned width, unsigned height)
     if (pixels) {
         width = (uint32_t)pixels;
         height = (uint32_t)(pixels >> 32);
-        follow_window = hos_wonder_window_aspect = 1;
+        follow_window = 1;
     }
 #endif
     if (!follow_window) {
         int hos_output_handheld(void);
         if (hos_output_handheld() || !hos_output_size_valid(width, height) || image_size < aspect_offset + sizeof(float)) return;
         int hos_ini_option(const char *, int);
-        void hos_monitor_prepare(void);
-        int hos_monitor_screen_size(int *, int *);
-        int sw = 0, sh = 0;
-        hos_monitor_prepare();
-        if (!hos_monitor_screen_size(&sw, &sh)) {
-            sw = GetSystemMetrics(SM_CXSCREEN); sh = GetSystemMetrics(SM_CYSCREEN);
+        char aspect_text[64];
+        int have_aspect = wonder_ini_text("aspect", aspect_text, sizeof aspect_text);
+        int key_window = 0, key_monitor = 0;
+        double key_ratio = 0.0;
+        int parsed = have_aspect && hos_aspect_text_parse(aspect_text, &key_window, &key_monitor, &key_ratio);
+        if (parsed && !key_window) {
+            if (key_monitor) wonder_monitor_ratio(&key_ratio);
+            wonder_aspect_req_ratio = key_ratio;
+        } else if (hos_output_own_shape(width, height)) {
+            wonder_aspect_req_ratio = (double)width / (double)height;
+        } else if (hos_ini_option("ultrawide", 1)) {
+            double r = 0.0;
+            if (wonder_monitor_native_ratio(&r)) wonder_aspect_req_ratio = r;
+            else wonder_aspect_req_ratio = (double)width / (double)height;
+        } else {
+            wonder_aspect_req_ratio = (double)width / (double)height;
         }
-        hos_wonder_output_size(&width, &height, hos_ini_option("ultrawide", 1),
-                               sw > 0 ? (unsigned)sw : 0, sh > 0 ? (unsigned)sh : 0);
-    } else if (!hos_output_size_valid(width, height) || image_size < aspect_offset + sizeof(float)) return;
+        unsigned w = 0, h = 0;
+        hos_wonder_aspect_picture(width, height, wonder_aspect_req_ratio, &w, &h);
+        width = w, height = h;
+        if (!width || !height) return;
+    } else {
+        if (!hos_output_size_valid(width, height) || image_size < aspect_offset + sizeof(float)) return;
+    }
 
     uint8_t *const ratio_address = A64_MEM + IMAGE_BASE + aspect_offset;
     uint32_t original;
@@ -2044,18 +2208,14 @@ static void wonder_wide_init(size_t image_size, unsigned width, unsigned height)
     if (original != 0x3fe38e3b) return;
 
     if (follow_window) hos_wonder_wide_fit(&width, &height);
-    const float ratio = (float)width / height;
-    if (follow_window) wonder_tall_scale = hos_wonder_vertical_span(width, height);
-    { void hos_wonder_view_boot(uint32_t, uint32_t); hos_wonder_view_boot(width, height); }
-    memcpy(ratio_address, &ratio, sizeof ratio);
-    hos_wonder_wide_size = (uint64_t)height << 32 | width;
-    hos_wide_out = hos_wonder_wide_size;
-    hos_wide_ratio = ratio;
-    hos_aspect_ratio = ratio;
-    const int views = hos_wonder_widen_view(A64_MEM + IMAGE_BASE, image_size, ratio);
-    wonder_view_ratio = ratio, wonder_image_size = image_size;
-    hos_log("boot: Wonder native camera ratio %.4f, %d view widths widened", (double)ratio, views);
-    (void)views;
+    hos_wonder_window_aspect = follow_window;
+    __atomic_store_n(&wonder_aspect_req_window, follow_window, __ATOMIC_RELEASE);
+    wonder_image_size = image_size;
+    wonder_view_ratio = 16.0f / 9.0f;
+    wonder_aspect_commit(width, height, follow_window);
+    wonder_live_applied = (uint64_t)height << 32 | width;
+    wonder_live_applied_window = 0;
+    hos_log("boot: Wonder native camera ratio %.4f, picture %ux%u", (double)hos_wide_ratio, width, height);
 }
 int hos_camera_trace_enabled(void) {
     FILE *marker = fopen("camera-clearance.trace", "rb");
@@ -2734,12 +2894,12 @@ int main(int argc, char **argv) {
    regenerates the projection and the render-view's dependent matrices. */
 static uint64_t wonder_map_perspective;
 void hos_wonder_map_perspective_created(Ctx *c) {
-    if (hos_wonder_window_aspect && recomp_load64(c, c->x[29] + 8) == 0x80857364)
+    if (recomp_load64(c, c->x[29] + 8) == 0x80857364)
         __atomic_store_n(&wonder_map_perspective, c->x[19], __ATOMIC_RELEASE);
 }
 void hos_wonder_map_live_aspect(Ctx *c) {
     const uint64_t projection = c->x[20];
-    if (!hos_wonder_window_aspect || !projection || recomp_load64(c, c->x[29] + 8) != 0x803fe150 ||
+    if (!projection || recomp_load64(c, c->x[29] + 8) != 0x803fe150 ||
         projection != __atomic_load_n(&wonder_map_perspective, __ATOMIC_ACQUIRE) ||
         recomp_load64(c, projection) != 0x83970c90) return;
     const uint32_t aspect = recomp_load32(c, 0x82c71b14); /* same size-derived aspect as hos_wonder_live_size */
@@ -2748,20 +2908,11 @@ void hos_wonder_map_live_aspect(Ctx *c) {
     recomp_store8(c, projection + 8, 1); /* dirty flag tested by 0x800d0630 */
 }
 
-/* Drive the game's own render-size routine 0x801ac330 in Window mode. */
+/* Drive the game's own render-size routine 0x801ac330 for live aspect changes. */
 uint64_t hos_wonder_window_ready(void);   /* (nvn_native.c) the window textures' size now, h << 32 | w; 0 before the first present */
 uint64_t hos_wonder_arena_take_high(void);   /* (nvn_native.c) the scene arena's highest end used since the last call */
 uint64_t hos_wonder_arena_take_peak(uint64_t *n);   /* (nvn_native.c) the most the arena's live textures held since the last call */
 int rx_option(int id, int otherwise);
-static volatile uint64_t wonder_live_applied, wonder_live_applied_window;
-/* The live picture's width and height factors against the game's 16:9 view, 1 at 16:9 (for the log). */
-static float wonder_view_w = 1.0f, wonder_view_h = 1.0f;
-static void wonder_view_factors(uint32_t w, uint32_t h) {
-    const float tall = hos_wonder_vertical_span(w, h);
-    wonder_view_h = tall;
-    wonder_view_w = tall * ((float)w / h) * (9.0f / 16.0f);
-}
-void hos_wonder_view_boot(uint32_t w, uint32_t h) { wonder_view_factors(w, h); }
 
 /* ---- The camera keeps the game's own 16:9 view (private live-size spike) ----
    The gameplay camera 0x8043d320 (x19 its controller, x20 the course, x21 the camera) decides its position as at 16:9: no
@@ -2979,66 +3130,103 @@ void hos_wonder_scene_size(Ctx *c, int rounded) {
     }
 }
 
+void hos_wonder_aspect_window_rebuild(uint64_t want, int ok) {   /* (nvn_native.c: the picture rebuild's outcome) */
+    __atomic_store_n(&wonder_aspect_rebuild_ok, ok ? 1 : -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&wonder_aspect_rebuild_target, want, __ATOMIC_RELEASE);
+}
 void hos_wonder_live_force(Ctx *c) {   /* after 0x801ac368: w13 is the routine's "re-evaluate" bit */
-    const uint64_t want = hos_wonder_live_pixels();
+    const uint64_t want = hos_wonder_aspect_target_now();
     if (!want) return;
     if (want == __atomic_load_n(&wonder_live_applied, __ATOMIC_ACQUIRE) &&
         hos_wonder_window_ready() == __atomic_load_n(&wonder_live_applied_window, __ATOMIC_ACQUIRE)) return;
     c->x[13] |= 0x80000;
 }
+/* Roll the outgoing request back to the last good picture, keep the guest's last good render size, and say why once. */
+static void wonder_aspect_fail(Ctx *c, uint64_t want, const char *why, uint32_t w, uint32_t h, uint64_t ready) {
+    const uint64_t last = (uint64_t)__atomic_load_n(&wonder_aspect_last_h, __ATOMIC_ACQUIRE) << 32 |
+                          __atomic_load_n(&wonder_aspect_last_w, __ATOMIC_ACQUIRE);
+    const uint32_t lw = (uint32_t)last, lh = (uint32_t)(last >> 32);
+    if (lw && lh) recomp_store32(c, c->x[31] + 0x10, lw), recomp_store32(c, c->x[31] + 0x14, lh);
+    wonder_aspect_req_ratio = wonder_aspect_last_ratio;
+    __atomic_store_n(&wonder_aspect_req_window, __atomic_load_n(&wonder_aspect_last_window, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+    __atomic_store_n(&wonder_live_applied, last ? last : want, __ATOMIC_RELEASE);
+    __atomic_store_n(&wonder_live_applied_window, ready, __ATOMIC_RELEASE);
+    if (!__atomic_exchange_n(&wonder_aspect_failed_logged, 1, __ATOMIC_RELAXED))
+        hos_log("live: aspect apply failed (%s): wanted %ux%u (window textures %ux%u), kept %ux%u", why, w, h,
+                (unsigned)ready, (unsigned)(ready >> 32), lw, lh);
+}
 void hos_wonder_live_size(Ctx *c) {   /* after 0x801ac67c: the requested size is at sp+0x10, the game's limit at x29-8 */
-    const uint64_t want = hos_wonder_live_pixels();
+    const uint64_t want = hos_wonder_aspect_target_now();
     if (!want) return;
     uint32_t w = (uint32_t)want, h = (uint32_t)(want >> 32);
     const uint32_t gw_ = recomp_load32(c, c->x[29] - 8), gh_ = recomp_load32(c, c->x[29] - 4);   /* (the game's preset, logged) */
-    /* The limit: the window textures the game has now (they follow the drawable: nvn_native.c), else the game's preset before
-       the first present; within them the device's largest 2D image. Same shape when it has to fit. */
+    /* The limit: the window textures the game has now (they follow the picture: nvn_native.c), else the game's preset before
+       the first present; within them the device's largest 2D image. */
     const uint64_t ready = hos_wonder_window_ready();
     const uint32_t most = (uint32_t)rx_option(950, 0);   /* (0 before the renderer answers: no device cap yet) */
-    uint32_t lw = ready ? (uint32_t)ready : gw_, lh = ready ? (uint32_t)(ready >> 32) : gh_;
-    if (most && lw > most) lw = most;
-    if (most && lh > most) lh = most;
-    if (lw && lh && (w > lw || h > lh)) {
-        const double k = fmin((double)lw / w, (double)lh / h);
-        w = (uint32_t)(w * k), h = (uint32_t)(h * k);
+    const uint32_t last_w = __atomic_load_n(&wonder_aspect_last_w, __ATOMIC_ACQUIRE);
+    const uint32_t last_h = __atomic_load_n(&wonder_aspect_last_h, __ATOMIC_ACQUIRE);
+    const uint64_t last = (uint64_t)last_h << 32 | last_w;
+    const int same = want == last;
+    const uint32_t window_mode = __atomic_load_n(&wonder_aspect_req_window, __ATOMIC_ACQUIRE);
+    const int mode_same = (int)window_mode == __atomic_load_n(&wonder_aspect_last_window, __ATOMIC_ACQUIRE);
+    if (same && mode_same) {
+        if (last_w && last_h) recomp_store32(c, c->x[31] + 0x10, last_w), recomp_store32(c, c->x[31] + 0x14, last_h);
+        __atomic_store_n(&wonder_live_applied, want, __ATOMIC_RELEASE);
+        __atomic_store_n(&wonder_live_applied_window, ready, __ATOMIC_RELEASE);
+        return;
+    }
+    /* The window textures are rebuilt to the picture at the present before this frame. Until that present has run the
+       change waits, keeping the last good render size; a refused rebuild fails and rolls back. */
+    if (ready && ready != want) {
+        const uint64_t rebuilt = __atomic_load_n(&wonder_aspect_rebuild_target, __ATOMIC_ACQUIRE);
+        const int ok = __atomic_load_n(&wonder_aspect_rebuild_ok, __ATOMIC_ACQUIRE);
+        if (rebuilt == want && ok < 0) {
+            wonder_aspect_fail(c, want, "window rebuild refused", w, h, ready);
+            return;
+        }
+        if (rebuilt == want && ok > 0) {
+            wonder_aspect_fail(c, want, "window rebuild size mismatch", w, h, ready);
+            return;
+        }
+        /* (the present has not tried this picture yet: keep the last good size and let it rebuild) */
+        if (last_w && last_h) recomp_store32(c, c->x[31] + 0x10, last_w), recomp_store32(c, c->x[31] + 0x14, last_h);
+        return;
+    }
+    if (most && (w > most || h > most)) {
+        wonder_aspect_fail(c, want, "device max image", w, h, ready);
+        return;
+    }
+    if (!ready) {   /* (before the first present: wait for it to make the window textures, never fail the boot) */
+        if (last_w && last_h) recomp_store32(c, c->x[31] + 0x10, last_w), recomp_store32(c, c->x[31] + 0x14, last_h);
+        return;
     }
     /* The scene arena holds the game's largest preset's pixels per its own bytes (hos_wonder_arena_size): a render with more
-       pixels than the arena was sized for keeps its shape at the most pixels it holds, and says so. */
+       pixels than the arena was sized for fails and keeps the last good aspect. */
     const uint64_t arena_px = wonder_arena_pixels(c);
-    int arena_capped = 0;
     if (arena_px && (uint64_t)w * h > arena_px) {
-        const double k = sqrt((double)arena_px / ((double)w * h));
-        w = (uint32_t)(w * k), h = (uint32_t)(h * k);
-        arena_capped = 1;
+        wonder_aspect_fail(c, want, "scene arena cap", w, h, ready);
+        return;
     }
-    if (!w || !h) return;
+    const uint64_t was_render = hos_wonder_wide_size;
+    const int changed = want != was_render || !mode_same;
     recomp_store32(c, c->x[31] + 0x10, w);
     recomp_store32(c, c->x[31] + 0x14, h);
-    const float ratio = (float)w / h;
-    memcpy(A64_MEM + IMAGE_BASE + 0x2c71b14, &ratio, sizeof ratio);
-    /* the game logic's view widths follow, or what enters at the sides appears late (Wondershot #44) */
-    hos_wonder_rewiden_view(A64_MEM + IMAGE_BASE, wonder_image_size, wonder_view_ratio, ratio);
-    wonder_view_ratio = ratio;
-    wonder_tall_scale = hos_wonder_vertical_span(w, h);
-    wonder_view_factors(w, h);
-    const uint64_t render = (uint64_t)h << 32 | w;
-    const uint64_t was_render = hos_wonder_wide_size;
-    const int changed = render != hos_wonder_wide_size;
-    hos_wonder_wide_size = render;
+    hos_wonder_window_aspect = window_mode;
+    wonder_aspect_commit(w, h, window_mode);
+    __atomic_store_n(&wonder_aspect_failed_logged, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&wonder_live_applied, want, __ATOMIC_RELEASE);
     __atomic_store_n(&wonder_live_applied_window, ready, __ATOMIC_RELEASE);
     if (!changed) return;
-    if (arena_capped)
-        hos_log("live: render %ux%u: the most pixels the scene arena holds (%llu MB for %llu pixels)", w, h,
-                (unsigned long long)(wonder_arena_bytes >> 20), (unsigned long long)arena_px);
+    const float ratio = (float)w / h;
     const uint64_t arena = hos_wonder_arena_take_high();
     uint64_t live_n = 0;
     const uint64_t live = hos_wonder_arena_take_peak(&live_n);
     extern volatile LONG64 hos_present_count;
-    hos_log("live: drawable %ux%u -> render %ux%u (window %ux%u, device limit %u, game preset %ux%u) ratio %.4f span %.4f "
+    hos_log("live: aspect apply %ux%u (target %ux%u, window %ux%u, device limit %u, game preset %ux%u) ratio %.4f span %.4f "
             "view %.4fx%.4f arena-high-before %.1f MiB arena-live-peak-before %.1f MiB (%llu textures; render was %ux%u) "
             "present %lld",
-            (unsigned)want, (unsigned)(want >> 32), w, h, (unsigned)ready, (unsigned)(ready >> 32), most, gw_, gh_,
+            w, h, (unsigned)want, (unsigned)(want >> 32), (unsigned)ready, (unsigned)(ready >> 32), most, gw_, gh_,
             (double)ratio, (double)wonder_tall_scale, (double)wonder_view_w, (double)wonder_view_h, arena / 1048576.0,
             live / 1048576.0, (unsigned long long)live_n, (unsigned)was_render, (unsigned)(was_render >> 32),
             (long long)hos_present_count);

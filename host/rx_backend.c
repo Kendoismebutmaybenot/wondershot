@@ -438,8 +438,19 @@ static void host_slept_ns(int64_t out[2]) {
 /* (longshot) MkwVkHost.ab_value (version 36): host/hos.h's hos_ab_value, an inline function, as one the renderer can call. Its
    cost outside an A/B is one load, as for the host's own readers */
 int hos_wonder_view_value(const char *what, int normal);   /* (hos_main.c: private live-size spike) */
+int hos_wonder_aspect_generation(void);
+int hos_wonder_aspect_set(int window_mode, double ratio);
+static int host_wonder_aspect_set(int window_mode, double ratio) {
+#if !defined(A64_MEM_ZERO)
+    return hos_wonder_aspect_set(window_mode, ratio);
+#else
+    (void)window_mode, (void)ratio;
+    return 0;
+#endif
+}
 static int host_ab_value(const char *name, int normal) {
     if (name[0] == 'W' && !strcmp(name, "WONDER_WINDOW_LIVE")) return hos_wonder_live_pixels() != 0;
+    if (name[0] == 'W' && !strcmp(name, "WONDER_ASPECT_GEN")) return hos_wonder_aspect_generation();
     if (name[0] == 'W' && !strncmp(name, "WONDER_VIEW_", 12)) return hos_wonder_view_value(name + 12, normal);
     return hos_ab_value(name, normal);
 }
@@ -525,6 +536,7 @@ static const MkwVkHost vk_host = {
     hos_console_state, hos_console_set, hos_log_read,   /* (version 47, Wondershot: Debug > Show console, host/hos_console.c) */
     hos_wonder_bandages,   /* (version 48, Wondershot) */
     hos_nfc_choose_folder,   /* (version 50, Wondershot) */
+    host_wonder_aspect_set,   /* (version 52, Wondershot live aspect) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

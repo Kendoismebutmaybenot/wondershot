@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 51
+#define MKWVK_API_VERSION 52
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -443,6 +443,12 @@ typedef struct MkwVkHost {
     uint32_t (*wonder_bandages)(void);
     /* Version 50: select and persist the NFC folder, or reset it to the default. */
     int (*nfc_choose_folder)(int reset);
+    /* Version 52 (Wondershot): publish a live Aspect ratio choice to the host. mode 0 fixes the picture's shape to ratio
+       (its width/height); 1 selects Window mode (keeps its restart prompt); 2 is the Monitor's shape (the host works out
+       its ratio). Returns 1 when the live path can match a fresh launch at that choice, 0 when the change keeps its
+       restart prompt (Window mode, or shapes the wide_ui layouts make restart-only). On 1 the host applies it at the
+       game's next frame boundary. */
+    int (*wonder_aspect_set)(int mode, double ratio);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

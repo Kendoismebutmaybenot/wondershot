@@ -5885,7 +5885,12 @@ static bool wonder_panel(const NvnState& s, const Program& p) {
     const float x = model[3], y = model[7];
     // The stripe moves vertically as the main menu slides in and out.
     if (strip) return std::abs(x) < 20.0f && y > 335.0f && std::abs(model[1] + 0.08716f) < 0.001f;
-    if (backdrop) return x == 0.0f && y == 0.0f && model[0] == 1.0f && model[5] == 1.0f;
+    if (backdrop) {   // (only a whole-canvas backdrop fills the window; a dialogue box's smaller panel follows the UI layout)
+        float quad[4]{};
+        if (uniform.size < 0x220 || !ub_read(uniform.addr + 0x210, quad, sizeof quad)) return false;
+        return x == 0.0f && y == 0.0f && model[0] == 1.0f && model[5] == 1.0f &&
+               quad[0] >= 1919.0f && quad[1] >= 1079.0f;
+    }
     // The course intro's footer starts at the lower edge of the 1080-unit canvas.
     return x == 0.0f && y == -540.0f;
 }
@@ -6251,6 +6256,23 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     wonder_screen_note(p, at);
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     CmdBound& cb = bound();   // (once, as the pass)
+    {   // (Wondershot live aspect) every applied aspect change (fixed aspect or Window resize) invalidates this thread's
+        // cached layout state and the per-pass shape caches, so open menus and dialogue re-lay out on the next frame.
+        static thread_local int aspect_seen = -1;
+        const int aspect_gen = wonder_aspect_generation();
+        if (aspect_gen != aspect_seen) {
+            aspect_seen = aspect_gen;
+            cb.dyn_valid = false;
+            cb.dyn_fast.on = false;
+            wonder_pause_layout() = {};
+            wonder_map_card() = {};
+            wonder_pause_cursor() = {};
+            ps.wonder_dock = 0, ps.wonder_dock_right = false;
+            ps.wonder_pause_left = 0.0f;
+            ps.wonder_hud_badge = false;
+            ps.wonder_map_hud = false;
+        }
+    }
     float df[kDynF];
     uint32_t du[kDynU];
     uint8_t db[160];
@@ -13686,11 +13708,24 @@ UniformUpload uniform_upload(uint64_t size) {
 bool wonder_live_drawn_crop(uint64_t gpu, uint32_t tw, uint32_t th, const int crop[4], int out[4]) {
     const bool on = wonder_window_live();
     static const bool fix = !getenv("HOS_WONDER_DRAWN_CROP") || atoi(getenv("HOS_WONDER_DRAWN_CROP"));
-    if (!on || !crop || crop[2] <= 0 || crop[3] <= 0 || crop[0] || crop[1]) return false;
     constexpr int kWonderCropSettle = 240;
     static int settle = 0;
     static int was[2] = {0, 0};
     static uint32_t was_t[2] = {0, 0};
+    static int aspect_seen = -1;
+    const int aspect_gen = wonder_aspect_generation();
+    if (aspect_gen != aspect_seen) {
+        aspect_seen = aspect_gen;
+        for (WonderDrawnSlot& d : wonder_drawn) {
+            d.gpu.store(0, std::memory_order_relaxed);
+            d.frame.store(0, std::memory_order_relaxed);
+            d.w.store(0, std::memory_order_relaxed);
+            d.h.store(0, std::memory_order_relaxed);
+        }
+        settle = 0;
+        was[0] = was[1] = 0, was_t[0] = was_t[1] = 0;
+    }
+    if (!on || !crop || crop[2] <= 0 || crop[3] <= 0 || crop[0] || crop[1]) return false;
     if (was[0] != crop[2] || was[1] != crop[3] || was_t[0] != tw || was_t[1] != th) {
         was[0] = crop[2], was[1] = crop[3], was_t[0] = tw, was_t[1] = th;
         settle = kWonderCropSettle;

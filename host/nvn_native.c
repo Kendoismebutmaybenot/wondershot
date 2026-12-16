@@ -4152,6 +4152,8 @@ static void wonder_pool_retire_step(Ctx *c) {
     wonder_pool_retired = 0;
 }
 
+uint64_t hos_wonder_aspect_target_now(void);
+void hos_wonder_aspect_window_rebuild(uint64_t want, int ok);
 void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
     const uint64_t owner = c->x[19];
     if (!hos_mem_mapped(owner, 0xc9)) return;
@@ -4161,16 +4163,20 @@ void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
         hos_log("live: window textures %ux%u at the first present", (unsigned)r, (unsigned)(r >> 32));
     }
     wonder_pool_retire_step(c);
-    const uint64_t want = hos_wonder_live_pixels();
+    const uint64_t want = hos_wonder_aspect_target_now();
     if (!want || (c->x[8] & 0xff) == 1) return;
     uint32_t w = (uint32_t)want, h = (uint32_t)(want >> 32);
     const uint32_t most = (uint32_t)rx_option(950, 0);
-    if (most && (w > most || h > most)) {   /* (the device's largest 2D image: same shape) */
-        const double k = fmin((double)most / w, (double)most / h);
-        w = (uint32_t)(w * k), h = (uint32_t)(h * k);
+    if (most && (w > most || h > most)) {
+        /* (the device's largest 2D image: a live picture it cannot hold fails and keeps the last good aspect) */
+        hos_wonder_aspect_window_rebuild(want, 0);
+        return;
     }
     const uint64_t now = wonder_owner_size(c, owner);
-    if (now == ((uint64_t)h << 32 | w)) return;
+    if (now == ((uint64_t)h << 32 | w)) {
+        hos_wonder_aspect_window_rebuild(want, 1);
+        return;
+    }
     int n = recomp_load8(c, owner + 0xa9);
     /* The window keeps every texture it has. The game's count at +0xa9 (the rebuild's, 0x8033b138) can be below the window's
        own (2 of 3 after the title) while the game later asks for all of them active (nvnWindowSetNumActiveTextures from
@@ -4192,7 +4198,10 @@ void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
     }
     const uint64_t tex0 = recomp_load64(c, owner + 0x88), pool_addr = recomp_load64(c, owner + 0xc0);
     if (n < 1 || n > 4 || !tex0 || !pool_addr || !hos_mem_mapped(tex0, sizeof(nvn_tex)) ||
-        !hos_mem_mapped(pool_addr, sizeof(nvn_pool))) return;
+        !hos_mem_mapped(pool_addr, sizeof(nvn_pool))) {
+        hos_wonder_aspect_window_rebuild(want, 0);
+        return;
+    }
     nvn_texdesc d = ((const nvn_tex *)gw(tex0, sizeof(nvn_tex)))->d;
     d.width = w, d.height = h;
     nvn_texlayout L;
@@ -4207,7 +4216,10 @@ void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
         const int64_t begin = hos_now_ns();
         const uint64_t addr = hos_region_alloc(region, 0x10000);
         const int64_t allocated = hos_now_ns();
-        if (!addr) return;
+        if (!addr) {
+            hos_wonder_aspect_window_rebuild(want, 0);
+            return;
+        }
         // The guest rebuild clears render targets before drawing; only its NVN
         // metadata needs initialisation here. Avoid faulting in the image pool
         // on the presentation thread before the resize can take effect.
@@ -4225,7 +4237,11 @@ void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
         n_nvnMemoryPoolInitialize(c, NULL);
         const int ok = (int)c->x[0];
         *c = saved;
-        if (!ok) { hos_region_free(addr); return; }
+        if (!ok) {
+            hos_region_free(addr);
+            hos_wonder_aspect_window_rebuild(want, 0);
+            return;
+        }
         recomp_store64(c, owner + 0xc0, h2g(&wp->pool));
         if (ours) {
             extern volatile LONG64 hos_present_count;
@@ -4253,6 +4269,7 @@ void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
     recomp_store32(c, owner + 12, bh);
     recomp_store8(c, owner + 0xc8, 1);
     c->x[8] = 1;
+    hos_wonder_aspect_window_rebuild(want, 1);
     hos_log("live: window rebuild %ux%u -> %ux%u (%d textures, %llu bytes)", (unsigned)now, (unsigned)(now >> 32), w, h, n,
             (unsigned long long)bytes);
 }

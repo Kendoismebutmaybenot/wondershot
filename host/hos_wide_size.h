@@ -7,6 +7,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -155,6 +156,65 @@ static inline void hos_wonder_output_size(unsigned *w, unsigned *h, int follow_m
         hos_wonder_native_aspect(screen_w, screen_h))
         hos_wide_size(*h, (double)screen_w / screen_h, 3840.0 * 2160.0, w, h);
     hos_wonder_wide_fit(w, h);
+}
+
+/* (Wondershot live aspect) One applied picture for a fixed aspect selection: the output's height kept and the width at
+   ratio (whole multiples of 8 pixels), within the 4K startup render-pool cap with the shape kept. The same math at boot
+   and on a live change, so a live result matches a fresh launch. */
+static inline void hos_wonder_aspect_picture(unsigned out_w, unsigned out_h, double ratio, unsigned *w, unsigned *h) {
+    unsigned ow = out_w, oh = out_h;
+    const double r = hos_wide_clamp(ratio);
+    if (r > 0.0 && out_h) hos_wide_size(out_h, r, 3840.0 * 2160.0, &ow, &oh);
+    hos_wonder_wide_fit(&ow, &oh);
+    *w = ow, *h = oh;
+}
+
+/* The saved aspect= value: "window", "monitor", or a ratio "N:M". 1 when parsed. */
+static inline int hos_aspect_text_parse(const char *text, int *window, int *monitor, double *ratio) {
+    *window = *monitor = 0, *ratio = 0.0;
+    if (!text) return 0;
+    while (*text == ' ' || *text == '\t') text++;
+    if (!*text) return 0;
+    if (!strncmp(text, "window", 6) && (text[6] == 0 || text[6] == '\r' || text[6] == '\n' || text[6] == ' ')) {
+        *window = 1;
+        return 1;
+    }
+    if (!strncmp(text, "monitor", 7) && (text[7] == 0 || text[7] == '\r' || text[7] == '\n' || text[7] == ' ')) {
+        *monitor = 1;
+        return 1;
+    }
+    unsigned a = 0, b = 0;
+    char extra = 0;
+    if (sscanf(text, "%u:%u%c", &a, &b, &extra) == 2 && a && b) {
+        const double r = (double)a / (double)b;
+        if (r >= 5.0 / 4.0 * 0.99 && r <= 48.0 / 9.0 * 1.01) {
+            *ratio = r;
+            return 1;
+        }
+    }
+    if (sscanf(text, "%lf%c", ratio, &extra) == 1 && *ratio >= 5.0 / 4.0 * 0.99 && *ratio <= 48.0 / 9.0 * 1.01) return 1;
+    *ratio = 0.0;
+    return 0;
+}
+
+/* A ratio as the saved aspect= text: the common names, else the smallest whole ratio that matches (up to 100). */
+static inline void hos_aspect_text_format(double r, char *out, size_t cap) {
+    static const struct { const char *name; double r; } named[] = {
+        {"16:9", 16.0 / 9.0}, {"16:10", 16.0 / 10.0}, {"4:3", 4.0 / 3.0}, {"5:4", 5.0 / 4.0},
+        {"3:2", 3.0 / 2.0}, {"32:9", 32.0 / 9.0}, {"21:9", 21.0 / 9.0}};
+    for (size_t i = 0; i < sizeof named / sizeof *named; i++)
+        if (fabs(r - named[i].r) < 1e-5) {
+            snprintf(out, cap, "%s", named[i].name);
+            return;
+        }
+    for (unsigned q = 1; q <= 100; q++) {
+        const unsigned p = (unsigned)(r * q + 0.5);
+        if (p && fabs((double)p / q - r) < 1e-5) {
+            snprintf(out, cap, "%u:%u", p, q);
+            return;
+        }
+    }
+    snprintf(out, cap, "%.6f", r);
 }
 
 /* Window mode grows the short field-of-view axis without changing the long one. */
