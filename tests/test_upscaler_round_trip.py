@@ -112,8 +112,12 @@ int dlss_fg_most() { return 0; }
 int framegen_capped(int framegen, int) { return framegen; }
 int aspect_for_choice(int) { return opts.ultrawide; }
 int ultrawide_read = 0, aspect_started = 0;
+std::string aspect_key_read;
 // Only ordinary numeric aspect values and non-Yoshi rows are in these cases.
 int aspect_window_value() { return -1; }
+std::string aspect_text_value(int) { return "16:9"; }
+int aspect_publish_live(int) { return 0; }
+int restart_slot_of(const Row&) { return -1; }
 constexpr int HOS_WONDER_WINDOW_ASPECT = 2;
 bool yoshi_key(const char*) { return false; }
 bool yoshi_transient(const int*) { return false; }
@@ -189,7 +193,7 @@ void restart() {
 }
 void apply_pad_layout(int) {}
 int detect_pad_layout() { return opts.pad_layout; }
-namespace mr { constexpr int kMax = 8; struct State { void note(const int*) {} }; }
+namespace mr { constexpr int kMax = 8; struct State { void note(const int*) {} void restart_value(int, int) {} }; }
 mr::State restart_state;
 void restart_values(int*) {}
 bool can_mic() { return false; }

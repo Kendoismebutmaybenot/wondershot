@@ -51,7 +51,6 @@ ALLOWED = {
     "host/hos_main.c": [
         (["A64_PTR(event", "A64_PTR(frame + 0x10)"], STACK),
         (["memcpy(to, name, length + 1)", "memcpy(to, event, strlen(event) + 1)"], "an event's name, into the argument object the game made for it"),
-        (["memcpy(A64_MEM + IMAGE_BASE + 0x2c71b14, &ratio, sizeof ratio)"], "a game-logic aspect ratio in static image data"),
         (["A64_PTR(strings"], "the cheats' event strings, in the system region (hos_sys_alloc): the runtime's own objects"),
     ],
     "host/hos_svc.c": [

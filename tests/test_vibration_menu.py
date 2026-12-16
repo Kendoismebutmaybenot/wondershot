@@ -95,7 +95,9 @@ void step_render(int up, int v, int dir, int* u, int* r) { *u = up, *r = v + dir
 namespace mr { constexpr int kMax = 8; }
 namespace i18n { inline void set_game_language(int) {} }
 void restart_values(int*) {}
-struct { void note(const int*) {} } restart_state;
+struct { void note(const int*) {} void restart_value(int, int) {} } restart_state;
+int aspect_publish_live(int) { return 0; }
+int restart_slot_of(const Row&) { return -1; }
 %(is_slider)s
 %(stops)s
 %(ini_key)s

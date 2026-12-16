@@ -77,7 +77,9 @@ namespace mr { constexpr int kMax = 8; }
 /* (the Game language row's hook in set_row: language.txt, not written here) */
 namespace i18n { inline void set_game_language(int) {} }
 void restart_values(int*) {}
-struct { void note(const int*) {} } restart_state;
+struct { void note(const int*) {} void restart_value(int, int) {} } restart_state;
+int aspect_publish_live(int) { return 0; }
+int restart_slot_of(const Row&) { return -1; }
 bool can_mic() { return false; }
 void mic_chosen() {}
 int output_pick;

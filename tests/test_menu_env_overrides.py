@@ -74,6 +74,7 @@ std::string monitor_shape() { return {}; }
 int ultrawide_read = 1, aspect_started = -1;
 // Only ordinary numeric aspect values and non-Yoshi rows are in these cases.
 int aspect_window_value() { return -1; }
+std::string aspect_text_value(int) { return "16:9"; }
 bool yoshi_key(const char*) { return false; }
 bool yoshi_transient(const int*) { return false; }
 void yoshi_save(FILE*) {}
