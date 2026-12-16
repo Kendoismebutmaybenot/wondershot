@@ -267,6 +267,8 @@ def renderer_stand_ins(root=None):
         out.insert(-1, "const char* hdr_sdr_hint(int, int) { return nullptr; }")
     if not re.search(r"\bbool wonder_hdr_on\(", section):
         out.insert(-1, "bool wonder_hdr_on() { return false; }")
+    if not re.search(r"\bbool wonder_hdr_rows_hidden\(", section):
+        out.insert(-1, "bool wonder_hdr_rows_hidden() { return false; }")
     return "\n" + "\n".join(out) + "\n"
 
 

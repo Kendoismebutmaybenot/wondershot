@@ -163,6 +163,35 @@ int main() {
 """
 
 
+ROWS_HIDDEN_FIXTURE = r"""
+#include <cstdio>
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
+enum HdrSdrWhy : int { hdr_sdr_none, hdr_sdr_no_extension, hdr_sdr_os_off };
+struct HdrSwapState { int active = 0; bool swap_hdr = false; HdrSdrWhy sdr_why = hdr_sdr_none; };
+static int requested = 0;
+static HdrSwapState state;
+static int menu_hdr_requested() { return requested; }
+static HdrSwapState hdr_swap_state_load() { return state; }
+@@HIDDEN@@
+int main() {
+    // (the 8-bit scale rows go with the press, with the HDR rows: on asked, before the handover completes)
+    requested = 2, state = {};
+    CHECK(wonder_hdr_rows_hidden());
+    state = {2, true, hdr_sdr_none};
+    CHECK(wonder_hdr_rows_hidden());
+    // (off asked: shown at once, while the handover still renders HDR)
+    requested = 0;
+    CHECK(!wonder_hdr_rows_hidden());
+    // (refused, Windows HDR off: shown, HDR is not rendering)
+    requested = 2, state = {0, false, hdr_sdr_os_off};
+    CHECK(!wonder_hdr_rows_hidden());
+    // (a hand-edited 1: as before, not Wonder's HDR)
+    requested = 1, state = {};
+    CHECK(!wonder_hdr_rows_hidden());
+    std::puts("PASS: the 8-bit scale rows hide with the HDR request unless HDR is refused");
+    return 0;
+}
+"""
 def compile_run(cxx, source, tmp, name):
     src = Path(tmp) / (name + ".cpp")
     exe = Path(tmp) / (name + ".exe" if os.name == "nt" else name)
@@ -202,6 +231,14 @@ def main():
          "host/wonder_pc_menu.c: pcm_repage forgets the cursor's row key")
     need("if (!again) pcm_cursor_at = -1, pcm_cursor_key[0] = 0;" in block(host, "static void pcm_switch("),
          "host/wonder_pc_menu.c: refilling the same page forgets the cursor's row key")
+    switch = block(host, "static void pcm_switch(")
+    # (the refill's scroll is the row the list centres on: clamped as a top row, rows - 5, the cursor's row near the end was
+    # off the list and the game put the cursor on Fullscreen monitor; and the cursor goes on its row in the refill's frame)
+    need("if (top > rows - 3) top = rows - 3;" in switch and "if (top > rows - 5)" not in switch and
+         "pcm_call(c, PCM_F_FOCUS, list, (uint64_t)pcm_go_pos" in switch,
+         "host/wonder_pc_menu.c: the same page refilled scrolls its centre as a top row or leaves the cursor for later")
+    need("pcm_hold_row >= 0 ? PCM_ID + pcm_hold_row : pcm_focused_option(c, screen)" in block(host, "static void pcm_sync_rows("),
+         "host/wonder_pc_menu.c: a held cursor's stale focused part is taken for a move")
     need("sync_tab_selection(cur_tab);" in block(menu, "void draw_options(") and
          "sync_tab_selection(cur_tab);" in block(menu, "void menu_tick() {") and
          "remember_tab_selection(cur_tab);" in block(menu, "void menu_tick() {"),
@@ -224,6 +261,9 @@ def main():
         locate = VK_LOCATE_FIXTURE.replace("@@PCS_LINE@@", block(menu, "struct PcsLine {")).replace(
             "@@LOCATE@@", block(menu, "int pc_menu_locate(int page, const char* key, int* index) {"))
         compile_run(a.cxx, locate, tmp, "locate")
+
+        rows_hidden = ROWS_HIDDEN_FIXTURE.replace("@@HIDDEN@@", block(menu, "bool wonder_hdr_rows_hidden() {"))
+        compile_run(a.cxx, rows_hidden, tmp, "rows_hidden")
 
     print("PASS: the Insert menu and PC Settings keep the cursor on HDR when rows above it hide and show")
 

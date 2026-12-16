@@ -44,6 +44,7 @@ static std::vector<std::string> logged;
 
 namespace mkwvk {
 bool wonder_hdr_on() { return false; }
+bool wonder_hdr_rows_hidden() { return false; }
 void logf(const char* fmt, ...) {
     char line[512];
     va_list ap;

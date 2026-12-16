@@ -4346,6 +4346,12 @@ bool wonder_hdr_on() {
     const HdrSwapState s = hdr_swap_state_load();
     return s.active == 2 && s.swap_hdr;
 }
+/// (the 8-bit scale pass's rows hidden, menu_model.cpp) HDR asked for and not refused: from the press, not the handover's end
+bool wonder_hdr_rows_hidden() {
+    if (menu_hdr_requested() != 2) return false;
+    const HdrSwapState s = hdr_swap_state_load();
+    return (s.active == 2 && s.swap_hdr) || s.sdr_why == hdr_sdr_none;
+}
 bool wonder_hdr_programs_on() {
     // (the frame being replayed has the float window's content: the HDR10 chain is installed and the host's ordered window
     // flip made the replay content float; ACTIVE may already be Off during an On->Off handover while a queued float frame

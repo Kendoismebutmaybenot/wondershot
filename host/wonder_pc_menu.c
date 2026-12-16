@@ -550,12 +550,29 @@ static void pcm_switch(Ctx *c, uint64_t screen) {
            in the frame populate ran, and the cursor put on its row by pcm_cursor without state 4) */
         const uint64_t list = recomp_load64(c, screen + 0x690);
         const int rows = list ? (int)recomp_load32(c, list + 0x98) : 0;
+        /* (+0x9c is the row the list centres on, two rows either side shown, rows - 3 at its end. Taken for the top row,
+           clamped to rows - 5, the list was scrolled two rows short of its end and the cursor's row, the last but one or the
+           last (HDR, its sliders just hidden), was not shown: the game put the cursor on the lowest row shown, Fullscreen
+           monitor. The cursor's row kept in view too) */
         int top = pcm_go_top;
-        if (top > rows - 5) top = rows - 5;
+        if (pcm_go_pos > top + 2) top = pcm_go_pos - 2;
+        if (pcm_go_pos < top - 2) top = pcm_go_pos + 2;
+        if (top > rows - 3) top = rows - 3;
         if (top < 0) top = 0;
         if (list) pcm_call(c, PCM_F_SCROLL, list, (uint64_t)top, 0, 0, 1);
         pcm_rebind_rows(c, screen);
+        /* (the row also asked of the list's update as its pending focus (+0xc0), as a page returned to is: focused once the
+           pages are laid out for the scroll, in this frame. By pcm_cursor alone, after the scroll settled, the cursor showed on
+           another row for a frame or more each time live HDR showed or hid rows. pcm_cursor still puts it there if not) */
+        if (list && pcm_go_pos >= 0 && pcm_go_pos < rows) recomp_store32(c, list + 0xc0, (uint32_t)pcm_go_pos);
         pcm_go_top = -1, pcm_focus_top = top, pcm_focus_step = 1, pcm_rebind_at_cursor = 1;
+        /* (the list scrolled at once above: the cursor put on its row in this frame too. Left to pcm_cursor once the scroll
+           settled, the game's cursor stayed a frame or more on the part it was on, now another row: Window scaling filter
+           with HDR turned off, the rows above HDR back. pcm_cursor still does it when the list will not take it yet) */
+        if (list && pcm_go_pos >= 0 && pcm_go_pos < rows && (pcm_call(c, PCM_F_FOCUS, list, (uint64_t)pcm_go_pos, 0, 0, 0) & 1)) {
+            pcm_focus_want = -1, pcm_focus_top = -1, pcm_rebind_at_cursor = 0;
+            pcm_hold_row = pcm_go_pos, pcm_hold_frames = 30;
+        }
     } else {
         /* (a page shown fresh whose first rows are headings: its first other row asked of the list's update as a row returned
            to is, in this frame. Through state 4 and pcm_cursor a few frames later, the part the cursor was on, given to the
@@ -702,7 +719,9 @@ static void pcm_repage(Ctx *c, uint64_t screen, int at, int to, int rows, const 
    row now hidden, or a page's own line with no key, keeps its place clamped as before) */
 static void pcm_sync_rows(Ctx *c, uint64_t screen) {
     if (!hos_pcm_custom || pcm_queued || pcm_listening || pcm_focus_want >= 0) return;
-    const int option = pcm_focused_option(c, screen);
+    /* (while the cursor is held on the row the host put it on, the focused part can still be the one before for a frame or
+       two: taken for a move, the cursor's key became that row's and the cursor followed it. The held row is where it is) */
+    const int option = pcm_hold_row >= 0 ? PCM_ID + pcm_hold_row : pcm_focused_option(c, screen);
     const int at = option >= PCM_ID ? option - PCM_ID : -1;
     if (at < 0) {
         pcm_cursor_at = -1, pcm_cursor_key[0] = 0;

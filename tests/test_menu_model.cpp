@@ -3,7 +3,7 @@
 // diagnoses (a missing anchor, a cycle, a doubled key, a page or section no module made); and what a presenter sees and does
 // (shown, locked, the values' text and translation, stepping, actions, pages, custom items). No game, no ImGui.
 #include "../gpu/vk/menu_model.h"
-namespace mkwvk { bool wonder_hdr_on() { return false; } }
+namespace mkwvk { bool wonder_hdr_on() { return false; } bool wonder_hdr_rows_hidden() { return false; } }
 
 #include <cstdio>
 #include <cstring>
