@@ -6066,6 +6066,23 @@ bool wonder_full_width_band(const NvnState& s, const Program& p, WonderBand& out
     return true;
 }
 
+// Window mode and a fixed wide shape whose layouts the renderer fits (a live 21:9 / 32:9 change from a 16:9 boot, or a
+// shape without the wide_ui files) stretch whole-layout-width bands across the whole picture: a dialogue backdrop, a
+// menu panel or bar, a fade or a screen transition. A fixed shape with the booted wide_ui layouts, 16:9, 16:10 and 4:3
+// keep their own layout, and centred panels, text, prompts and HUD keep the fitted layout in every case.
+static bool wonder_stretches_wide_bands(const Targets& at, bool window_live) {
+    if (window_live) return true;
+    if (!wonder_native_ui_target(at)) return false;
+    return (uint64_t)at.width * 9 > (uint64_t)at.height * 16;
+}
+
+static void wonder_stretch_band(const Targets& at, const WonderBand& band, float& ui_x, float& ui_y,
+                                float& ui_left, float& ui_top, float& ui_key) {
+    ui_x = 1.0f, ui_left = 0.0f;
+    if (band.full_height) ui_y = 1.0f, ui_top = 0.0f;
+    ui_key = 1000.0f + 10.0f * ui_y + ui_top / std::max(1.0f, (float)at.height);   // (its own cache key)
+}
+
 // (private live-size spike) The game's 16:9 view in the picture (host/hos_main.c wonder_view_rect), asked once a frame.
 struct WonderViewRect { bool fresh = false; float x = 0, y = 0; };
 WonderViewRect wonder_view_rect() {
@@ -6351,16 +6368,18 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         ui_top = plan.map_hud_y;
         ui_key += 5000.0f;
     }
-    if (live && ui_scale != 1.0f && !top_left_hud && !map_hud) {
-        // (private live-size spike) During play the layout belongs to the game's own 16:9 view, which the camera's projection
-        // puts where the course bounds let it, not always in the middle (a tall window shows it at the bottom: the floor stays
-        // where it was). Speech bubbles and the iris follow the world they point at only if the layout goes there too. In a
-        // menu or a load the camera does not run, the place is stale, and the layout stays centred.
-        WonderViewRect r = wonder_view_rect();
-        if (r.fresh) {
-            ui_left = live_at.width * r.x + ui_shift;
-            ui_top = live_at.height * r.y;
-            ui_key += 4.0f * r.x + 16.0f * r.y;   // (the dynamic-state cache's key: a new place is new state)
+    if (wonder_stretches_wide_bands(live_at, live) && ui_scale != 1.0f && !top_left_hud && !map_hud) {
+        if (live) {
+            // (private live-size spike) During play the layout belongs to the game's own 16:9 view, which the camera's projection
+            // puts where the course bounds let it, not always in the middle (a tall window shows it at the bottom: the floor stays
+            // where it was). Speech bubbles and the iris follow the world they point at only if the layout goes there too. In a
+            // menu or a load the camera does not run, the place is stale, and the layout stays centred.
+            WonderViewRect r = wonder_view_rect();
+            if (r.fresh) {
+                ui_left = live_at.width * r.x + ui_shift;
+                ui_top = live_at.height * r.y;
+                ui_key += 4.0f * r.x + 16.0f * r.y;   // (the dynamic-state cache's key: a new place is new state)
+            }
         }
         // (private live-size spike: A4 and A6) A band across the whole layout (a menu's header and footer bars, its panel
         // and hatch stripes, a full-layout fill) spans the window's width; one as high as the layout fills its height too. The
@@ -6369,30 +6388,28 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         // programs, not bands) stayed behind: a split group.
         WonderBand band;
         const bool band_hit = wonder_full_width_band(s, p, band);
-        if (band_hit) {
-            ui_x = 1.0f, ui_left = 0.0f;
-            if (band.full_height) ui_y = 1.0f, ui_top = 0.0f;
-            ui_key = 1000.0f + 10.0f * ui_y + ui_top / std::max(1.0f, (float)live_at.height);   // (its own cache key)
-        }
-        // (private live-size spike: A6, wonder_plan.h) The menu chrome docks to the window's edges, each group whole: a header
-        // bar (a band whose top is the canvas's top) and the draws after it in its band (the title, its cached shadow) move to
-        // the top edge; a footer bar and its prompts to the bottom edge, the prompts (its right half) also to the right edge.
-        // In a tall window the pause screen's panel and its details are two groups, each placed by the plan.
-        const wonder_plan::Plan plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
-        WonderBox b;
-        const bool known = wonder_layout_box(s, p, b);
-        if (band_hit && !band.full_height && known)
-            ps.wonder_dock = b.y1 >= 539.0f ? 1 : b.y0 <= -539.0f ? 2 : 0;
-        else if (ps.wonder_dock && known && !(ps.wonder_dock == 1 ? b.cy >= 400.0f : b.cy <= -440.0f))
-            ps.wonder_dock = 0;
-        if (ps.wonder_dock == 2 && known && !band_hit) ps.wonder_dock_right = b.cx > 0.0f;
-        if (ps.wonder_dock == 1 && plan.header_dy != 0.0f) {
-            ui_top += plan.header_dy;
-            ui_key += 2000.0f;
-        } else if (ps.wonder_dock == 2 && (plan.footer_dy != 0.0f || plan.prompts_dx != 0.0f)) {
-            ui_top += plan.footer_dy;
-            if (!band_hit && ps.wonder_dock_right) ui_left += plan.prompts_dx;
-            ui_key += 3000.0f;
+        if (band_hit) wonder_stretch_band(live_at, band, ui_x, ui_y, ui_left, ui_top, ui_key);
+        if (live) {
+            // (private live-size spike: A6, wonder_plan.h) The menu chrome docks to the window's edges, each group whole: a header
+            // bar (a band whose top is the canvas's top) and the draws after it in its band (the title, its cached shadow) move to
+            // the top edge; a footer bar and its prompts to the bottom edge, the prompts (its right half) also to the right edge.
+            // In a tall window the pause screen's panel and its details are two groups, each placed by the plan.
+            const wonder_plan::Plan plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
+            WonderBox b;
+            const bool known = wonder_layout_box(s, p, b);
+            if (band_hit && !band.full_height && known)
+                ps.wonder_dock = b.y1 >= 539.0f ? 1 : b.y0 <= -539.0f ? 2 : 0;
+            else if (ps.wonder_dock && known && !(ps.wonder_dock == 1 ? b.cy >= 400.0f : b.cy <= -440.0f))
+                ps.wonder_dock = 0;
+            if (ps.wonder_dock == 2 && known && !band_hit) ps.wonder_dock_right = b.cx > 0.0f;
+            if (ps.wonder_dock == 1 && plan.header_dy != 0.0f) {
+                ui_top += plan.header_dy;
+                ui_key += 2000.0f;
+            } else if (ps.wonder_dock == 2 && (plan.footer_dy != 0.0f || plan.prompts_dx != 0.0f)) {
+                ui_top += plan.footer_dy;
+                if (!band_hit && ps.wonder_dock_right) ui_left += plan.prompts_dx;
+                ui_key += 3000.0f;
+            }
         }
     }
     if (pause_layout) {

@@ -804,6 +804,178 @@ int main() {
 '''
 
 
+def band_fixture():
+    draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
+    native = draw[draw.index("static bool wonder_native_ui_target("):draw.index("\n\nstruct WonderPauseCursor")]
+    band = draw[draw.index("struct WonderBand"):draw.index("\n// (private live-size spike) The game's 16:9 view")]
+    return r'''
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+struct Program { uint64_t key; };
+struct nvn_p_bind_buf { uint64_t addr; uint64_t size; };
+struct NvnState { nvn_p_bind_buf ubo[1][1]; };
+struct Targets { uint32_t width, height; };
+struct MkwVkHost {
+    int version;
+    uint64_t (*wonder_wide_size)(void);
+    int (*wonder_wide_ui)(void);
+};
+static const MkwVkHost* host;
+static uint32_t test_wide_w, test_wide_h;
+static int test_wide_ui;
+static uint64_t wide_size_cb(void) { return (uint64_t)test_wide_h << 32 | test_wide_w; }
+static int wide_ui_cb(void) { return test_wide_ui; }
+static uint64_t code_key(const Program& p) { return p.key; }
+static uint8_t ub[0x300];
+static int sampled_mode = 0;
+static bool ub_read(uint64_t addr, void* dst, uint64_t n) {
+    if (addr < (uint64_t)(uintptr_t)ub || n > sizeof ub || addr - (uint64_t)(uintptr_t)ub > sizeof ub - n) return false;
+    std::memcpy(dst, (const void*)(uintptr_t)addr, (size_t)n);
+    return true;
+}
+static bool wonder_sampled_size(size_t i, uint32_t w, uint32_t h) {
+    if (sampled_mode == 0) return i == 0 && w == 640 && h == 640;
+    return false;
+}
+''' + native + r'''
+''' + band + r'''
+static void model(float sx, float sy, float x, float y, float angle = 0.0f) {
+    float m[8] = {sx, 0.0f, 0.0f, x, 0.0f, sy, 0.0f, y};
+    m[1] = angle;
+    std::memcpy(ub + 0x40, m, sizeof m);
+}
+static void quad(float w, float h, float x, float y) {
+    float q[4] = {w, h, x, y};
+    std::memcpy(ub + 0x210, q, sizeof q);
+}
+static NvnState state() {
+    NvnState s{};
+    s.ubo[0][0].addr = (uint64_t)(uintptr_t)ub;
+    s.ubo[0][0].size = sizeof ub;
+    return s;
+}
+static Targets target(uint32_t w, uint32_t h) { return {w, h}; }
+static void use_host(uint32_t w, uint32_t h, int wide_ui) {
+    test_wide_w = w, test_wide_h = h, test_wide_ui = wide_ui;
+}
+struct Place { float x, y, left, top, key; };
+static Place fitted(const Targets& at) {
+    const float ui_scale = (at.height * (16.0f / 9.0f)) / at.width;
+    Place p;
+    p.x = std::min(ui_scale, 1.0f);
+    p.y = std::min(1.0f / ui_scale, 1.0f);
+    p.left = at.width * (1.0f - p.x) * 0.5f;
+    p.top = at.height * (1.0f - p.y) * 0.5f;
+    p.key = ui_scale;
+    return p;
+}
+static Place baseline(const Targets& at, bool window_live) {
+    if (!window_live && !wonder_native_ui_target(at)) return {1.0f, 1.0f, 0.0f, 0.0f, 1.0f};
+    return fitted(at);
+}
+static Place place_band(const NvnState& s, const Program& p, const Targets& at, bool window_live) {
+    Place out = baseline(at, window_live);
+    WonderBand band;
+    if (wonder_stretches_wide_bands(at, window_live) && wonder_full_width_band(s, p, band))
+        wonder_stretch_band(at, band, out.x, out.y, out.left, out.top, out.key);
+    return out;
+}
+static void near(float a, float b) { assert(std::fabs(a - b) < 1e-3f); }
+int main() {
+    MkwVkHost h{};
+    h.version = 45;
+    h.wonder_wide_size = wide_size_cb;
+    h.wonder_wide_ui = wide_ui_cb;
+    host = &h;
+    const Program pattern{0x17eae0d5631a64d9ULL}, fill{0x76644328dc442686ULL};
+    NvnState s = state();
+    sampled_mode = 0;
+
+    // Live fixed 21:9 and 32:9 use the renderer's fitted 16:9 layouts (wonder_wide_ui_active == 0), so full-width bands
+    // stretch across the whole picture there too. A shape booted with the wide_ui files or a non-wide fixed shape does not.
+    const Targets f219 = target(4416, 1864), f329 = target(5400, 1520);
+    use_host(4416, 1864, 0);
+    assert(wonder_native_ui_target(f219) && wonder_stretches_wide_bands(f219, false));
+    use_host(5400, 1520, 0);
+    assert(wonder_native_ui_target(f329) && wonder_stretches_wide_bands(f329, false));
+    use_host(4416, 1864, 1);
+    assert(!wonder_native_ui_target(f219) && !wonder_stretches_wide_bands(f219, false));   // fresh wide_ui 21x9
+    use_host(5400, 1520, 1);
+    assert(!wonder_native_ui_target(f329) && !wonder_stretches_wide_bands(f329, false));   // fresh wide_ui 32x9
+    use_host(3840, 2160, 0);
+    const Targets f169 = target(3840, 2160);
+    assert(wonder_native_ui_target(f169) && !wonder_stretches_wide_bands(f169, false));
+    use_host(3456, 2160, 0);
+    const Targets f1610 = target(3456, 2160);
+    assert(wonder_native_ui_target(f1610) && !wonder_stretches_wide_bands(f1610, false));
+    use_host(2880, 2160, 0);
+    const Targets f43 = target(2880, 2160);
+    assert(wonder_native_ui_target(f43) && !wonder_stretches_wide_bands(f43, false));
+    // Wide Window mode stretches whole-width bands as it keeps doing, whatever its size.
+    const Targets win_wide = target(1600, 700);
+    assert(wonder_stretches_wide_bands(win_wide, true) && wonder_stretches_wide_bands(f169, true));
+
+    // A dialogue backdrop / full-width panel: 1920 x 600 units, centred, stretched to the full width at live fixed wide
+    // shapes just as in wide Window mode, while its height stays on the fitted 16:9 layout (not full height).
+    model(1, 0, 0, 0);
+    quad(1920, 600, -960, 0);
+    WonderBand b{};
+    assert(wonder_full_width_band(s, pattern, b) && !b.full_height);
+    struct { Targets at; bool live; } band_cases[] = {{f219, false}, {f329, false}, {win_wide, true}};
+    for (const auto& c : band_cases) {
+        use_host(c.at.width, c.at.height, 0);
+        const Place base = baseline(c.at, c.live);
+        const Place got = place_band(s, pattern, c.at, c.live);
+        near(got.x, 1.0f);
+        near(got.left, 0.0f);
+        near(got.y, base.y);   // wide shapes already fit the full height
+        near(got.top, base.top);
+        assert(got.y == 1.0f && got.top == 0.0f);
+    }
+    // A full-height panel / fade: 1920 x 1080 units fills the whole picture.
+    quad(1920, 1080, -960, 0);
+    assert(wonder_full_width_band(s, fill, b) && b.full_height);
+    for (const auto& c : band_cases) {
+        use_host(c.at.width, c.at.height, 0);
+        const Place got = place_band(s, fill, c.at, c.live);
+        near(got.x, 1.0f), near(got.y, 1.0f), near(got.left, 0.0f), near(got.top, 0.0f);
+    }
+    // Centred panels (narrower than the layout, or moved off the layout centre) and pictures stay on the fitted layout.
+    use_host(4416, 1864, 0);
+    struct Panel { float w, h, x; } panels[] = {{1280, 440, -640}, {1920, 440, -640}, {800, 300, 0}};
+    for (const Panel& q : panels) {
+        quad(q.w, q.h, q.x, 0);
+        assert(!wonder_full_width_band(s, pattern, b));
+        const Place base = baseline(f219, false), got = place_band(s, pattern, f219, false);
+        near(got.x, base.x), near(got.y, base.y), near(got.left, base.left), near(got.top, base.top);
+        assert(got.x < 1.0f && got.left > 0.0f);
+    }
+    // 16:9, 16:10 and 4:3 fixed shapes, and a fresh wide_ui launch, are untouched even for a full-width band.
+    quad(1920, 1080, -960, 0);
+    const Targets fixed_shapes[] = {f169, f1610, f43};
+    for (const Targets& at : fixed_shapes) {
+        use_host(at.width, at.height, 0);
+        assert(wonder_full_width_band(s, fill, b));
+        const Place base = baseline(at, false), got = place_band(s, fill, at, false);
+        near(got.x, base.x), near(got.y, base.y), near(got.left, base.left), near(got.top, base.top);
+    }
+    for (const Targets& at : {f219, f329}) {
+        use_host(at.width, at.height, 1);
+        assert(!wonder_stretches_wide_bands(at, false));
+        const Place base = baseline(at, false), got = place_band(s, fill, at, false);
+        near(got.x, 1.0f), near(got.y, 1.0f), near(got.left, 0.0f), near(got.top, 0.0f);
+        near(got.x, base.x), near(got.y, base.y), near(got.left, base.left), near(got.top, base.top);
+    }
+    std::puts("PASS: WONDER_BAND: full-width backdrops, panels and fades stretch across live fixed 21:9/32:9 like wide Window mode; centred panels, 16:9/16:10/4:3 and fresh wide_ui layouts stay fitted");
+    return 0;
+}
+'''
+
+
 def display_live_fixture():
     display = (ROOT / "host/display.c").read_text(encoding="utf-8")
     body = display[display.index("/* Window aspect (as host/posix/display_sdl.c): the game's picture follows the client area. */"):
@@ -884,6 +1056,11 @@ def main():
         raise SystemExit("FAIL: SDL live pixels are gated on a Window-mode boot")
     if "const float canvas = variant_id == 2 ? 3840.0f : 2580.0f;" not in (ROOT / "host/hos_main.c").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: 32:9 wide UI canvas must match the generated 32x9 layout (3840)")
+    draw_src = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
+    if "if (wonder_stretches_wide_bands(live_at, live) && ui_scale != 1.0f && !top_left_hud && !map_hud)" not in draw_src:
+        raise SystemExit("FAIL: live fixed wide shapes do not share the full-width band layout path")
+    if "if (band_hit) wonder_stretch_band(live_at, band, ui_x, ui_y, ui_left, ui_top, ui_key);" not in draw_src:
+        raise SystemExit("FAIL: full-width bands are not stretched in the shared layout path")
     pc_menu = (ROOT / "host/wonder_pc_menu.c").read_text(encoding="utf-8")
     if "static uint64_t pcm_items_hash(" not in pc_menu or "h != pcm_items_seen" not in pc_menu:
         raise SystemExit("FAIL: PC Settings does not refresh shown rows changed from the Insert menu")
@@ -910,6 +1087,11 @@ def main():
         dsrc.write_text(display_live_fixture(), encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(dsrc), "-o", str(dexe)], check=True, cwd=tmp)
         subprocess.run([str(dexe)], check=True, cwd=tmp)
+        bsrc, bexe = Path(tmp) / "aspect_band.cpp", Path(tmp) / "aspect_band.exe"
+        bsrc.write_text(band_fixture(), encoding="utf-8")
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), "-I" + str(ROOT / "gpu/vk"),
+                        str(bsrc), "-o", str(bexe)], check=True, cwd=tmp)
+        subprocess.run([str(bexe)], check=True, cwd=tmp)
 
 
 if __name__ == "__main__":
