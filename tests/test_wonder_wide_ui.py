@@ -78,6 +78,18 @@ def main():
     names = [ui.pane_name(out, at) if tag in ui.PANE_TAGS else tag.decode() for at, tag, _ in ui.sections(out)]
     assert names[names.index("UW_N_HUD_LT"):][:7] == ["UW_N_HUD_LT", "pas1", "N_HUD_LT", "pas1", "T_Coins", "pae1", "pae1"]
 
+    # the course intro's lives icon and count move to the left edge with the title and difficulty row
+    course_in = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                        pane(b"pic1", "P_BG", width=1920.0), pane(b"pic1", "P_Ground", width=1920.0),
+                        pane(b"pic1", "P_PtnJagStatic", width=1920.0), pane(b"pic1", "P_PtnJag", width=1920.0),
+                        pane(b"pan1", "N_ZankiInOut", x=-1180.0), pane(b"prt1", "L_BadgeReccomend", x=-900.0),
+                        pane(b"txt1", "S_CourseName", x=-800.0), pane(b"txt1", "S_TrainingConditionName", x=-800.0), end])
+    del missing[:]
+    got = read(only_layout(ui.patch_archive("CourseIn", sarc("blyt/CourseIn.bflyt", course_in), 43 / 18, 12 / 5, missing),
+                           "blyt/CourseIn.bflyt"))
+    assert not missing
+    assert got["UW_N_ZankiInOut"][0] == -330.0 and got["N_ZankiInOut"][0] == -1180.0
+
     # a fade fills the new canvas; a screen with no table widens only full-width backdrops
     fade = layout([pane(b"pan1", "RootPane", width=1920.0), start, pane(b"pic1", "P_Fade", width=1920.0), end])
     got = read(only_layout(ui.patch_archive("FadeBlack", sarc("blyt/FadeBlack.bflyt", fade), 32 / 9, 32 / 9, missing),

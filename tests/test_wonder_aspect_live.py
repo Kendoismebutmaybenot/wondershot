@@ -76,6 +76,7 @@ static uint32_t recomp_load32(Ctx *c, uint64_t a) { (void)c; uint32_t v; memcpy(
 static uint8_t recomp_load8(Ctx *c, uint64_t a) { (void)c; uint8_t v; memcpy(&v, (void *)(uintptr_t)a, 1); return v; }
 static void recomp_store32(Ctx *c, uint64_t a, uint32_t v) { (void)c; memcpy((void *)(uintptr_t)a, &v, 4); }
 ''' + state + helpers + shared + tall + camera + live + r'''
+static int test_ui_narrow(void) { return wonder_ui_projection_narrow; }
 static const size_t view_at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570};
 static const float view_stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f};
 static void init_image(void) {
@@ -215,11 +216,13 @@ int main(void) {
     test_log[0] = 0;
     apply_fixed(16.0 / 10.0);
     assert(strstr(test_log, "live: view widths 0 of 5 rewiden (ratio 1.7778 -> 1.6000, factor 1.0000)"));
+    assert(test_ui_narrow() == 1);   // (fitted narrow layouts update the live camera projection's aspect)
     apply_fixed(16.0 / 9.0);
     SNAP_EQ(base169, 0);
     test_log[0] = 0;
     apply_fixed(43.0 / 18.0);
     assert(strstr(test_log, "live: view widths 5 of 5 rewiden (ratio 1.7778 -> 2.3889, factor 1.3438)"));
+    assert(test_ui_narrow() == 0);   // (wide fitted layouts keep the game's 16:9 projection for the fitted box)
     apply_fixed(16.0 / 9.0);
     SNAP_EQ(base169, 0);
     apply_fixed(43.0 / 18.0);
@@ -242,7 +245,7 @@ int main(void) {
 
     // 2. Repeated Window-mode resizes of many sizes, back to the start: no drift, no global left behind.
     boot("aspect=window\n", 2560, 1440, size_of(1280, 720));
-    assert(hos_wonder_window_aspect == 1);
+    assert(hos_wonder_window_aspect == 1 && test_ui_narrow() == 0);
     const Snap window0 = snap();
     const uint64_t sizes[] = {
         size_of(1920, 1080), size_of(3440, 1440), size_of(1080, 1920), size_of(2560, 1600), size_of(800, 600),
@@ -731,18 +734,31 @@ int main() {
 def panel_fixture():
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     fn = draw[draw.index("static bool wonder_panel("):draw.index("\n// Wonder's layout programs use 16:9 coordinates on any framebuffer.")]
+    group = draw[draw.index("static int wonder_course_intro_group("):draw.index("\n/// p: the draw's program")]
+    map_hud = draw[draw.index("bool wonder_map_hud("):draw.index("\n// The course-intro loading screen's anchored groups")]
     return r'''
 #include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "gpu/vk/wonder_plan.h"
 struct Program { uint64_t key; };
 struct nvn_p_bind_buf { uint64_t addr; uint64_t size; };
 struct NvnState { nvn_p_bind_buf ubo[1][1]; };
+struct Pass {
+    bool wonder_map_hud = false;
+    bool wonder_course_intro = false;
+    int wonder_intro_group = 0;
+};
 static uint64_t code_key(const Program& p) { return p.key; }
 static uint8_t ub[0x300];
 static int sampled_mode = 0;
+static uint32_t sm_w[2], sm_h[2];
+static void sample(uint32_t w0, uint32_t h0, uint32_t w1 = 0, uint32_t h1 = 0) {
+    sampled_mode = 3;
+    sm_w[0] = w0, sm_h[0] = h0, sm_w[1] = w1, sm_h[1] = h1;
+}
 static bool ub_read(uint64_t addr, void* dst, uint64_t n) {
     if (addr < (uint64_t)(uintptr_t)ub || n > sizeof ub || addr - (uint64_t)(uintptr_t)ub > sizeof ub - n) return false;
     std::memcpy(dst, (const void*)(uintptr_t)addr, (size_t)n);
@@ -751,9 +767,12 @@ static bool ub_read(uint64_t addr, void* dst, uint64_t n) {
 static bool wonder_sampled_size(size_t i, uint32_t w, uint32_t h) {
     if (sampled_mode == 0) return i == 0 && w == 640 && h == 640;
     if (sampled_mode == 1) return i == 0 && w == 8 && h == 8;
-    return i == 0 ? (w == 16 && h == 16) : (w == 2 && h == 2);
+    if (sampled_mode == 2) return i == 0 ? (w == 16 && h == 16) : (w == 2 && h == 2);
+    return i < 2 && w == sm_w[i] && h == sm_h[i];
 }
 ''' + fn + r'''
+''' + group + r'''
+''' + map_hud + r'''
 static void model(float sx, float sy, float x, float y, float angle = 0.0f) {
     float m[8] = {sx, 0.0f, 0.0f, x, 0.0f, sy, 0.0f, y};
     m[1] = angle;
@@ -762,6 +781,14 @@ static void model(float sx, float sy, float x, float y, float angle = 0.0f) {
 static void quad(float w, float h) {
     float q[4] = {w, h, 0.0f, 0.0f};
     std::memcpy(ub + 0x210, q, sizeof q);
+}
+static void quad_at(float w, float h, float x, float y) {
+    float q[4] = {w, h, x, y};
+    std::memcpy(ub + 0x210, q, sizeof q);
+}
+static void glyph(float g0, float g3, float g5, float g7) {
+    float g[8] = {g0, 0.0f, 0.0f, g3, 0.0f, g5, 0.0f, g7};
+    std::memcpy(ub, g, sizeof g);
 }
 static NvnState state() {
     NvnState s{};
@@ -798,7 +825,64 @@ int main() {
     assert(wonder_panel(s, edge));
     quad(800, 20);
     assert(!wonder_panel(s, edge));
-    std::puts("PASS: WONDER_PANEL: full-canvas backdrops fill the window, dialogue panels follow the UI layout");
+    // The course intro's full-width zigzag strip is a full-canvas band too (not a fitted card or panel).
+    sample(64, 64); model(1, 1, 0, 0); quad_at(1920, 32, -960, 0);
+    assert(wonder_panel(s, backdrop));
+    quad_at(800, 32, -400, 0);
+    assert(!wonder_panel(s, backdrop));
+    quad_at(1920, 32, -960, 0); model(1, 1, 10, 0);
+    assert(!wonder_panel(s, backdrop));
+
+    // The course intro's anchored groups are classified by their materials, independent of their animated position.
+    const Program title{0x3678d4e334c59348ULL}, shadow{0xf71d3090df626f8aULL}, fill{0x76644328dc442686ULL};
+    const Program btn{0x46cbdd20fb67741aULL};
+    Pass ps{};
+    assert(wonder_course_intro_group(ps, title) == 0);   // (outside a course intro)
+    ps.wonder_course_intro = true;
+    sample(2048, 11264);
+    assert(wonder_course_intro_group(ps, title) == 2 && ps.wonder_intro_group == 2);
+    assert(wonder_course_intro_group(ps, shadow) == 2);   // cached shadow follows the title
+    sample(2048, 512);   // (the tips line's smaller font)
+    assert(wonder_course_intro_group(ps, title) == 0 && ps.wonder_intro_group == 0);
+    sample(320, 320, 2, 2);
+    assert(wonder_course_intro_group(ps, btn) == 1 && ps.wonder_intro_group == 1);
+    sample(48, 96);
+    assert(wonder_course_intro_group(ps, fill) == 3 && ps.wonder_intro_group == 3);
+    sample(48, 48);
+    assert(wonder_course_intro_group(ps, backdrop) == 3);   // stars stay with the difficulty row
+    sample(96, 192);
+    assert(wonder_course_intro_group(ps, fill) == 0);   // Select Badge pill is not anchored
+    sample(160, 160);
+    ps.wonder_intro_group = 3;
+    assert(wonder_course_intro_group(ps, fill) == 0);   // plant silhouette/fills end a group
+
+    // The World Map HUD keeps the counter bar, lock fills and lock-count digits in the docked group without taking
+    // unrelated draws (the selected-map-node marker at (-882, 278) stays world-anchored).
+    Pass hud{};
+    sample(460, 224); model(1, 1, -882, 278);
+    assert(!wonder_map_hud(hud, s, backdrop) && !hud.wonder_map_hud);
+    sample(44, 88); model(1, 1, -960, 475);
+    assert(wonder_map_hud(hud, s, backdrop) && hud.wonder_map_hud);
+    sample(48, 112); model(1, 1, -887, 408);
+    assert(wonder_map_hud(hud, s, fill));
+    model(1, 1, 29, -264);
+    assert(!wonder_map_hud(hud, s, fill));
+    const Program glyph59{0x59d456a771f4bd6dULL};
+    s.ubo[0][0].size = 128;
+    glyph(1.0f, -881.0f, -1.0f, 406.0f);
+    assert(wonder_map_hud(hud, s, glyph59));   // lock-count digit
+    glyph(1.0f, -300.0f, -1.0f, 200.0f);
+    assert(!wonder_map_hud(hud, s, glyph59));
+    glyph(0.804f, -885.0f, -1.43f, 831.0f);
+    assert(wonder_map_hud(hud, s, glyph59));   // top-left counter digits still dock
+    s.ubo[0][0].size = sizeof ub;
+
+    // The map card follows the game's fitted layout coordinates (the same 16:9 units the rest of the map uses).
+    const float w = 4416.0f, h = 1864.0f, cx = 585.0f, cy = 96.0f;
+    const auto plan = wonder_plan::plan(w, h);
+    const auto card = wonder_plan::map_card(w, h, plan, cx, cy);
+    assert(std::fabs(card.x + (cx + wonder_plan::kLayoutW * 0.5f) * card.k - (0.5f * w + cx * plan.k)) < 0.01f);
+    std::puts("PASS: WONDER_PANEL: backdrops, jag strip, course-intro groups, map HUD lock group and card placement");
     return 0;
 }
 '''
@@ -1061,6 +1145,24 @@ def main():
         raise SystemExit("FAIL: live fixed wide shapes do not share the full-width band layout path")
     if "if (band_hit) wonder_stretch_band(live_at, band, ui_x, ui_y, ui_left, ui_top, ui_key);" not in draw_src:
         raise SystemExit("FAIL: full-width bands are not stretched in the shared layout path")
+    if "0x88273b441f2a9230ULL" in (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8"):
+        raise SystemExit("FAIL: the map card's badge detail must use the card viewport, not the pause-clip push")
+    if "const bool map_card_badge = code_key(p) == 0x88273b441f2a9230ULL;" not in draw_src or \
+       "(wonder_pause_clip_program(code_key(p)) || map_card_badge))" not in draw_src or \
+       "card_clip = !map_card_badge &&" not in draw_src:
+        raise SystemExit("FAIL: the map card's badge detail does not follow the card viewport")
+    for card_key in ("case 0x358733aca6fce19eULL: // the world-map course card's body and frame pieces",
+                     "case 0xd78b6f219d230773ULL:", "case 0xb7c0f9ec41788e04ULL:"):
+        if card_key not in draw_src:
+            raise SystemExit("FAIL: a world-map course card body/frame program is not in the fitted UI scale list")
+    if "return ps.wonder_intro_group = wonder_sampled_size(0, 2048, 11264) ? 2 : 0;" not in draw_src:
+        raise SystemExit("FAIL: course-intro groups are not classified by material, independent of their slide")
+    if "&& prompt.x0 > 600.0f && prompt.y1 < -380.0f)" not in draw_src:
+        raise SystemExit("FAIL: fitted bottom-right prompts are not docked to the picture corner")
+    if "if ((live || ui_scale != 1.0f) && !mesh && !pause_layout && !top_left_hud && wonder_native_ui_target(live_at) &&" not in draw_src:
+        raise SystemExit("FAIL: the map card relocation does not cover fitted live shapes")
+    if "if (ui_scale != 1.0f && !top_left_hud && code_key(p) == 0x17eae0d5631a64d9ULL && (wonder_sampled_size(0, 8, 8) || iris_circle))" not in draw_src:
+        raise SystemExit("FAIL: the iris widen clip does not cover fitted fixed shapes")
     pc_menu = (ROOT / "host/wonder_pc_menu.c").read_text(encoding="utf-8")
     if "static uint64_t pcm_items_hash(" not in pc_menu or "h != pcm_items_seen" not in pc_menu:
         raise SystemExit("FAIL: PC Settings does not refresh shown rows changed from the Insert menu")

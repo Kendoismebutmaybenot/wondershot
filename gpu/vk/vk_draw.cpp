@@ -5544,6 +5544,8 @@ struct Pass {
     float wonder_pause_left = 0.0f;
     bool wonder_hud_badge = false;
     bool wonder_map_hud = false;
+    bool wonder_course_intro = false;
+    int wonder_intro_group = 0;
     // (private live-size spike, wonder_plan.h) the menu chrome group the pass's draws are in now: 1 a header, 2 a footer; the
     // footer's last placed draw on the right half (its prompts); the pause screen in a tall window and its last draw's group
     // (1 the panel, 2 the details): draws with no place of their own (cached text shadows) go with the draw before them
@@ -5725,6 +5727,8 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
     ps.wonder_pause_left = 0.0f;
     ps.wonder_hud_badge = false;
     ps.wonder_map_hud = false;
+    ps.wonder_course_intro = false;
+    ps.wonder_intro_group = 0;
     ps.wonder_dock = 0, ps.wonder_dock_right = false;
     vkCmdBeginRendering(cmd, &ri);
     ps.open = true;
@@ -5868,10 +5872,11 @@ TLS_OBJECT(wonder_pause_layout, WonderPauseLayout)
 static bool wonder_panel(const NvnState& s, const Program& p) {
     const bool strip = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 8, 8);
     const bool backdrop = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 640, 640);
+    const bool jag = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 64, 64);
     const bool footer = code_key(p) == 0xb8137d604f8f3c66ULL;
     const bool menu_edge = code_key(p) == 0xdb4df6bed55689e8ULL &&
                            wonder_sampled_size(0, 16, 16) && wonder_sampled_size(1, 2, 2);
-    if (!(strip || backdrop || footer || menu_edge)) return false;
+    if (!(strip || backdrop || jag || footer || menu_edge)) return false;
     const nvn_p_bind_buf& uniform = s.ubo[0][0];
     if (menu_edge) {
         // The same material also draws the label backgrounds. Keep those with their text.
@@ -5885,6 +5890,12 @@ static bool wonder_panel(const NvnState& s, const Program& p) {
     const float x = model[3], y = model[7];
     // The stripe moves vertically as the main menu slides in and out.
     if (strip) return std::abs(x) < 20.0f && y > 335.0f && std::abs(model[1] + 0.08716f) < 0.001f;
+    if (jag) {   // (the course intro's full-canvas-height zigzag strip: a band spanning the whole layout, like its footer)
+        float quad[4]{};
+        return x == 0.0f && model[0] == 1.0f && model[1] == 0.0f && model[5] == 1.0f &&
+               uniform.size >= 0x220 && ub_read(uniform.addr + 0x210, quad, sizeof quad) &&
+               quad[0] >= 1919.0f && std::abs(quad[2] + 960.0f) <= 1.0f;
+    }
     if (backdrop) {   // (only a whole-canvas backdrop fills the window; a dialogue box's smaller panel follows the UI layout)
         float quad[4]{};
         if (uniform.size < 0x220 || !ub_read(uniform.addr + 0x210, quad, sizeof quad)) return false;
@@ -5918,6 +5929,9 @@ static float wonder_ui_scale(const NvnState& s, const Targets& at, const Program
         break;
     case 0x17eae0d5631a64d9ULL: // pictures and icons
     case 0x76644328dc442686ULL:
+    case 0x358733aca6fce19eULL: // the world-map course card's body and frame pieces
+    case 0xd78b6f219d230773ULL:
+    case 0xb7c0f9ec41788e04ULL:
     case 0x3f7f4a399c2f5236ULL: // button and icon outlines during the menu fade
     case 0x46cbdd20fb67741aULL:
     case 0x74927aefe950d3efULL: // menu title label backplate
@@ -6243,10 +6257,10 @@ bool wonder_map_hud(Pass& ps, const NvnState& s, const Program& p) {
     constexpr float kMapBarX = -wonder_plan::kLayoutW * 0.5f;
     constexpr float kMapBarY = 475.0f;
     constexpr float kMapGroupRight = -580.0f;
-    constexpr float kMapGroupBottom = 440.0f, kMapGroupTop = 520.0f;
+    constexpr float kMapGroupBottom = 360.0f, kMapGroupTop = 520.0f;   // (the panel and the two lock-count badges under it)
     const auto& u = s.ubo[0][0];
-    if (u.size >= 0x220 && (code_key(p) == 0x17eae0d5631a64d9ULL || code_key(p) == 0xd882b3cd96787bbaULL ||
-                            code_key(p) == 0x46cbdd20fb67741aULL)) {
+    if (u.size >= 0x220 && (code_key(p) == 0x17eae0d5631a64d9ULL || code_key(p) == 0x76644328dc442686ULL ||
+                            code_key(p) == 0xd882b3cd96787bbaULL || code_key(p) == 0x46cbdd20fb67741aULL)) {
         float m[8]{};
         if (!ub_read(u.addr + 0x40, m, sizeof m)) return false;
         if (wonder_sampled_size(0, 44, 88) && m[3] == kMapBarX && m[7] == kMapBarY)
@@ -6260,9 +6274,46 @@ bool wonder_map_hud(Pass& ps, const NvnState& s, const Program& p) {
     if (ps.wonder_map_hud && u.size == 128 && (code_key(p) == 0x59d456a771f4bd6dULL || code_key(p) == 0xde55dda9ee11d53aULL ||
                                                code_key(p) == 0xf5af8e0021111a48ULL || code_key(p) == 0x4ec3eb6f3380885fULL)) {
         float g[8]{};
-        return ub_read(u.addr, g, sizeof g) && g[3] <= kMapGlyphX && g[7] >= kMapGlyphYMin && g[7] <= kMapGlyphYMax;
+        if (!ub_read(u.addr, g, sizeof g)) return false;
+        const bool counters = g[3] <= kMapGlyphX && g[7] >= kMapGlyphYMin && g[7] <= kMapGlyphYMax;
+        const bool lock_counts = std::abs(g[0]) > 0.5f && std::abs(g[5]) > 0.5f &&
+                                 g[3] / g[0] > -930.0f && g[3] / g[0] < -760.0f &&
+                                 g[7] / -g[5] > 380.0f && g[7] / -g[5] < 430.0f;
+        return counters || lock_counts;
     }
     return false;
+}
+
+// The course-intro loading screen's anchored groups (nx2/wonder_wide_ui.py's CourseIn table: the lives icon and count,
+// the course title, the difficulty row). They are told apart by their materials' sampled sizes, not by their animated
+// positions, so an entrance slide cannot make them jump between the fitted layout and their anchored place. In a fitted
+// 16:9 layout on a wide picture they dock to the left edge like the wide_ui layouts' left anchors; on a narrow
+// (4:3/tall) picture the whole layout stretches with the full-canvas footer, band and background it is drawn with.
+static int wonder_course_intro_group(Pass& ps, const Program& p) {
+    if (!ps.wonder_course_intro) return 0;
+    const uint64_t key = code_key(p);
+    if (key == 0xf71d3090df626f8aULL) return ps.wonder_intro_group;   // (its cached text shadow follows the row)
+    if (key == 0x3678d4e334c59348ULL)   // the title text (the tips line's smaller font is not anchored)
+        return ps.wonder_intro_group = wonder_sampled_size(0, 2048, 11264) ? 2 : 0;
+    if (key == 0x76644328dc442686ULL) {
+        if (wonder_sampled_size(0, 48, 96)) return ps.wonder_intro_group = 3;   // the difficulty pill's pieces
+        if (wonder_sampled_size(0, 96, 192)) return ps.wonder_intro_group = 0;  // the Select Badge pill (not anchored)
+        return ps.wonder_intro_group = 0;                                      // (plant silhouette and other fills end a group)
+    }
+    if (key == 0x46cbdd20fb67741aULL && wonder_sampled_size(0, 320, 320) && wonder_sampled_size(1, 2, 2))
+        return ps.wonder_intro_group = 1;   // the lives icon
+    if (key == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 48, 48))
+        return ps.wonder_intro_group;        // the difficulty stars stay with their row
+    if (key == 0x17eae0d5631a64d9ULL || key == 0x46cbdd20fb67741aULL || key == 0x3d70b798dc89fea8ULL) {
+        if (!wonder_sampled_size(0, 64, 64) && !wonder_sampled_size(0, 640, 640)) ps.wonder_intro_group = 0;
+        return ps.wonder_intro_group;
+    }
+    if (key == 0xde55dda9ee11d53aULL || key == 0x59d456a771f4bd6dULL || key == 0xf5af8e0021111a48ULL ||
+        key == 0x4ec3eb6f3380885fULL)
+        return ps.wonder_intro_group;   // difficulty text, lives count and Select Badge label follow their row
+    if (key == 0xb7914ae65792d0c8ULL) return ps.wonder_intro_group;   // final composite does not start a group
+    ps.wonder_intro_group = 0;
+    return 0;
 }
 
 /// p: the draw's program, for its dynamic write masks and layout viewport
@@ -6288,6 +6339,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             ps.wonder_pause_left = 0.0f;
             ps.wonder_hud_badge = false;
             ps.wonder_map_hud = false;
+            ps.wonder_course_intro = false;
+            ps.wonder_intro_group = 0;
         }
     }
     float df[kDynF];
@@ -6302,6 +6355,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         if (lw && lh && at.width >= lw && at.height >= lh && (uint32_t)s.viewport[0][2] == lw && (uint32_t)s.viewport[0][3] == lh)
             live_at.width = lw, live_at.height = lh;
     }
+    if (!mesh && code_key(p) == 0xb8137d604f8f3c66ULL && wonder_panel(s, p)) ps.wonder_course_intro = true;
     const float ui_scale = mesh ? 1.0f : wonder_ui_scale(s, live_at, p);
     float ui_shift = ui_scale < 1.0f ? ps.wonder_pause_left : 0.0f;
     if (ui_scale < 1.0f && code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 72, 72)) {
@@ -6359,9 +6413,22 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         ui_y = 1080.0f * k / (float)live_at.height;
         ui_key = -k;
     }
-    float ui_left = top_left_hud ? 0.0f : live_at.width * (1.0f - ui_x) * 0.5f + ui_shift;
-    float ui_top = top_left_hud ? 0.0f : live_at.height * (1.0f - ui_y) * 0.5f;
-    const bool map_hud = live && ui_scale != 1.0f && !top_left_hud && wonder_map_hud(ps, s, p);
+    const bool intro_fitted = ps.wonder_course_intro && !mesh && ui_scale != 1.0f;
+    const bool intro_full = intro_fitted && live_at.width * 9 <= live_at.height * 16;   // (4:3, tall: stretch with the footer)
+    int intro_group = 0;
+    if (intro_fitted) {
+        intro_group = wonder_course_intro_group(ps, p);
+        ps.wonder_intro_group = intro_group;
+        if (intro_full) ui_x = 1.0f, ui_y = 1.0f;
+    }
+    float ui_left = (top_left_hud || intro_full) ? 0.0f : live_at.width * (1.0f - ui_x) * 0.5f + ui_shift;
+    float ui_top = (top_left_hud || intro_full) ? 0.0f : live_at.height * (1.0f - ui_y) * 0.5f;
+    if (intro_full) ui_key += 7000.0f;
+    if (intro_fitted && !intro_full && intro_group) {
+        ui_left = 0.0f;   // (its group is anchored at the wide canvas's left edge, as wide_ui's CourseIn panes are)
+        ui_key += 7000.0f + 10.0f * intro_group;
+    }
+    const bool map_hud = ui_scale != 1.0f && !top_left_hud && wonder_map_hud(ps, s, p);
     if (map_hud) {
         const auto plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
         ui_left = plan.map_hud_x;
@@ -6369,7 +6436,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         ui_key += 5000.0f;
     }
     if (wonder_stretches_wide_bands(live_at, live) && ui_scale != 1.0f && !top_left_hud && !map_hud) {
-        if (live) {
+        if (live && !ps.wonder_course_intro) {
             // (private live-size spike) During play the layout belongs to the game's own 16:9 view, which the camera's projection
             // puts where the course bounds let it, not always in the middle (a tall window shows it at the bottom: the floor stays
             // where it was). Speech bubbles and the iris follow the world they point at only if the layout goes there too. In a
@@ -6412,6 +6479,18 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             }
         }
     }
+    // The World Map's bottom-right button prompts (and other fitted bottom-right prompt clusters without a footer bar)
+    // dock to the picture's bottom-right corner, as wide_ui's WorldMapDisplay footer anchor and Window mode's menu chrome do.
+    if (!mesh && ui_scale != 1.0f && !top_left_hud && !map_hud && !pause_layout && !ps.wonder_dock && !ps.wonder_course_intro &&
+        wonder_native_ui_target(live_at)) {
+        WonderBox prompt;
+        if (wonder_layout_box(s, p, prompt) && prompt.x0 > 600.0f && prompt.y1 < -380.0f) {
+            const auto plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
+            ui_left += plan.prompts_dx;
+            ui_top += plan.footer_dy;
+            ui_key += 3500.0f;
+        }
+    }
     if (pause_layout) {
         const auto plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
         WonderBox box;
@@ -6430,7 +6509,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         ui_key = 4000.0f + 10.0f * details + ui_x + 0.001f * ui_y;
     }
     bool card_clip = false;
-    if (live && !mesh && !pause_layout && !top_left_hud && wonder_native_ui_target(live_at) && at.n && at.color[0]) {
+    if ((live || ui_scale != 1.0f) && !mesh && !pause_layout && !top_left_hud && wonder_native_ui_target(live_at) &&
+        at.n && at.color[0]) {
         auto& card = wonder_map_card();
         const auto frame = texture_frame_no();
         const auto target = at.color[0]->id;
@@ -6441,13 +6521,16 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
                 card = {frame, target, box.cx + 44.0f, box.cy, true};
         }
         if (map_hud) card.active = false;
-        if (card.active && card.frame == frame && card.target == target && wonder_pause_clip_program(code_key(p))) {
+        const bool map_card_badge = code_key(p) == 0x88273b441f2a9230ULL;
+        if (card.active && card.frame == frame && card.target == target &&
+            (wonder_pause_clip_program(code_key(p)) || map_card_badge)) {
             const float w = (float)live_at.width, h = (float)live_at.height;
             const auto dst = wonder_plan::map_card(w, h, wonder_plan::plan(w, h), card.cx, card.cy);
             ui_x = wonder_plan::kLayoutW * dst.k / w;
             ui_y = wonder_plan::kLayoutH * dst.k / h;
             ui_left = dst.x, ui_top = dst.y;
-            card_clip = std::abs(ui_left) > 0.01f || std::abs(ui_top) > 0.01f || ui_x != 1.0f || ui_y != 1.0f;
+            card_clip = !map_card_badge &&
+                        (std::abs(ui_left) > 0.01f || std::abs(ui_top) > 0.01f || ui_x != 1.0f || ui_y != 1.0f);
             ui_key = 6000.0f + ui_x + 0.001f * ui_y;
             if (code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 48, 48)) {
                 WonderBox box;
@@ -6470,7 +6553,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     // tall window's canvas sits low in the window, and the open circle's corners above it were cut (build 4's probe: a band of
     // world over the circle).
     const bool iris_circle = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 256, 256);
-    if (live && ui_scale != 1.0f && !top_left_hud && code_key(p) == 0x17eae0d5631a64d9ULL && (wonder_sampled_size(0, 8, 8) || iris_circle)) {
+    if (ui_scale != 1.0f && !top_left_hud && code_key(p) == 0x17eae0d5631a64d9ULL && (wonder_sampled_size(0, 8, 8) || iris_circle)) {
         float m[8]{}, q[4]{};
         const auto& u = s.ubo[0][0];
         widen = u.addr && u.size >= 0x220 && ub_read(u.addr + 0x40, m, sizeof m) && ub_read(u.addr + 0x210, q, sizeof q) &&

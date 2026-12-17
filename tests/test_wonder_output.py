@@ -182,8 +182,11 @@ int main(void) {
     check_aspect("aspect=32:9\n", 5120, 1440, 2560, 1440);
     check_aspect("aspect=16:9\n", 2560, 1440, 3440, 1440);
     check_aspect("aspect=16:10\n", 2304, 1440, 2560, 1440);
+    assert(wonder_ui_projection_narrow == 1);
     check_aspect("aspect=4:3\n", 1920, 1440, 2560, 1440);
+    assert(wonder_ui_projection_narrow == 1);
     check_aspect("aspect=48:9\n", 6528, 1224, 2560, 1440);
+    assert(wonder_ui_projection_narrow == 0);
     // (Review round 1) Old option files without aspect= start at bit-identical pictures to be7ee9f, including outputs whose
     // width is not the rounded multiple of 8 (1366x768 stays 1366x768).
     const unsigned olds[][2] = {{1366, 768}, {2560, 1080}, {3440, 1440}, {1920, 1200}, {3840, 2160}};

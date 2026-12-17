@@ -134,7 +134,7 @@ ANCHOR = {
     "CourseList": _ZIGZAG + (("L_GrandWorldMapBtn", 1),),
     "KakashiCollection": _ZIGZAG,
     # (the card's title ends up where the one over the course is, CourseInCourseName)
-    "CourseIn": (("L_BadgeReccomend", -1), ("S_CourseName", -1), ("S_TrainingConditionName", -1)),
+    "CourseIn": (("L_BadgeReccomend", -1), ("S_CourseName", -1), ("S_TrainingConditionName", -1), ("N_ZankiInOut", -1)),
     "CourseInCourseName": (("N_Pos", -1),),
     "TalkFlowerCutIn": (("N_Anchor00", 1), ("N_Anchor01", -1), ("N_Anchor02", 1), ("N_Anchor03", -1)),
     "Result": (("N_FlashA", -1), ("N_FlashB", 1)),

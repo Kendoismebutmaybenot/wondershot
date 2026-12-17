@@ -2077,6 +2077,7 @@ static void wonder_wide_ui_init(const char *image_path) {
    (Wondershot #44), the vertical span, the view factors, the picture size, its ratio for DLSS/menus and the
    present fit. Boot and every live change (fixed aspect or a Window resize) go through it, so they cannot disagree. */
 static float wonder_view_w = 1.0f, wonder_view_h = 1.0f;
+static int wonder_ui_projection_narrow;
 static void wonder_view_factors(uint32_t w, uint32_t h) {
     const float tall = hos_wonder_vertical_span(w, h);
     wonder_view_h = tall;
@@ -2116,6 +2117,7 @@ static void wonder_aspect_commit(uint32_t w, uint32_t h, int window_mode) {
     hos_wide_out = hos_wonder_wide_size;
     hos_wide_ratio = ratio;
     hos_aspect_ratio = ratio;
+    wonder_ui_projection_narrow = !window_mode && ratio <= 16.0f / 9.0f + 1e-4f;
     hos_wonder_window_aspect = window_mode;
     if (!window_mode) {   /* (leaving Window mode: the camera and layout UI go back to the whole picture) */
         wonder_span_169 = 0.0f;
@@ -2939,24 +2941,22 @@ int main(int argc, char **argv) {
 }
 #endif
 
-/* The default map perspective is passed through 0x803fe150 into the render-view
-   writer. Invalidate its own matrix before 0x800d0620 reads it, so the game
-   regenerates the projection and the render-view's dependent matrices. */
-static uint64_t wonder_map_perspective;
-void hos_wonder_map_perspective_created(Ctx *c) {
-    if (recomp_load64(c, c->x[29] + 8) == 0x80857364)
-        __atomic_store_n(&wonder_map_perspective, c->x[19], __ATOMIC_RELEASE);
-}
+/* The camera projection passed through 0x803fe150 into the render-view writer: a live change to a fitted narrow
+   shape (4:3, 16:10) keeps the game's boot 16:9 projection unless its aspect field is updated; then the map's
+   world-anchored UI (speech bubbles, the course-iris hole) stays compressed toward the middle. Update the aspect
+   and let the game rebuild the matrix (dirty flag tested by 0x800d0630) so it matches a boot at that shape.
+   Wide fitted shapes keep the 16:9 projection: the fitted 16:9 layout scales it by the same factor the wider
+   camera would, so their anchors already land right. */
 void hos_wonder_map_live_aspect(Ctx *c) {
+    if (!wonder_ui_projection_narrow) return;
     const uint64_t projection = c->x[20];
-    if (!projection || recomp_load64(c, c->x[29] + 8) != 0x803fe150 ||
-        projection != __atomic_load_n(&wonder_map_perspective, __ATOMIC_ACQUIRE) ||
-        recomp_load64(c, projection) != 0x83970c90) return;
+    if (!projection || recomp_load64(c, projection) != 0x83970c90) return;
     const uint32_t aspect = recomp_load32(c, 0x82c71b14); /* same size-derived aspect as hos_wonder_live_size */
     if (recomp_load32(c, projection + 0xb0) == aspect) return;
     recomp_store32(c, projection + 0xb0, aspect);
-    recomp_store8(c, projection + 8, 1); /* dirty flag tested by 0x800d0630 */
+    recomp_store8(c, projection + 8, 1);
 }
+
 
 /* Drive the game's own render-size routine 0x801ac330 for live aspect changes. */
 uint64_t hos_wonder_window_ready(void);   /* (nvn_native.c) the window textures' size now, h << 32 | w; 0 before the first present */
