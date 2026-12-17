@@ -92,6 +92,7 @@ int rx_option(int id, int otherwise) {
 }
 int64_t hos_now_ns(void) { return now_ns; }
 void hos_prompts_live(void) {}   /* (host/prompts.c: the button prompts follow the controls) */
+void hos_wonder_pause_press(void) {}   /* (host/nn_vi.c: the pause timing hold) */
 volatile int hos_prompts_row = -1;   /* (host/prompts.c: "!prompts" in the live input) */
 void hos_bind(int set, int button, int slot, int code) { (void)set, (void)button, (void)slot, (void)code; }   /* ("!bind") */
 void hos_log(const char *format, ...) {

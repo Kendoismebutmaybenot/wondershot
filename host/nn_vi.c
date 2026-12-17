@@ -22,6 +22,7 @@ static volatile LONG nvsync;
 static HANDLE vsync_thread;
 
 static int fps_max(void);   /* (below: HOS_FPS_MAX) */
+extern volatile uint32_t hos_frame_seconds_bits;   /* (realtime_step publishes the frame step here) */
 /* (longshot) The ticker's wait. hos_sleep_ns under a millisecond yields in a loop until the time (hos_thread.c), so an
    uncapped ticker (1 ms period) spun a core. This waits on a thread-local high-resolution waitable timer instead, as
    sleep_ns does for the game's own sleeps; the timer cannot be made: hos_sleep_ns. HOS_VSYNC_YIELD=1: hos_sleep_ns
@@ -423,9 +424,32 @@ static int wonder_event_hold(void) {
     }
     return on;
 }
+/* (Wonder) A course's pause screen snapshots the world into its blur chain as the transition opens. Above 60 fps the
+   host's fractional game step (realtime_step) lets the transition frame come before the world is drawn, so the copy reads
+   an emptied target and the right side of the pause screen is flat blue. Hold the console's 60 Hz timing and a whole 1/60 s
+   step from the new PLUS/MINUS press (npad_states), including the press frame itself, until 400 ms after the first present
+   that sees it, so the transition runs whole frames; the chosen cap returns then. */
+static volatile int64_t wonder_pause_at;
+static volatile int wonder_pause_armed;
+void hos_wonder_pause_press(void) {
+    __atomic_store_n(&wonder_pause_at, hos_now_ns(), __ATOMIC_RELAXED);
+    __atomic_store_n(&wonder_pause_armed, 1, __ATOMIC_RELAXED);
+    if (fps_now > 60) {
+        const float secs = 1.0f / 60.0f;   /* (the press frame may read the step before the next present's realtime_step) */
+        uint32_t bits;
+        memcpy(&bits, &secs, sizeof bits);
+        __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
+        hos_log("vi: Wonder pause press: frame cap held at 60 (its blur snapshot)");
+    }
+}
+static int wonder_pause_hold(void) {
+    if (__atomic_load_n(&wonder_pause_armed, __ATOMIC_RELAXED)) return 1;
+    const int64_t at = __atomic_load_n(&wonder_pause_at, __ATOMIC_RELAXED);
+    return at && hos_now_ns() - at < 400000000LL;
+}
 static int fps_max(void) {
     if (!fps_now) fps_refresh();
-    if (fps_now > 60 && (wonder_house_hold || wonder_event_hold() || wonder_load_native_hold())) return 60;
+    if (fps_now > 60 && (wonder_house_hold || wonder_event_hold() || wonder_load_native_hold() || wonder_pause_hold())) return 60;
     const int64_t until = __atomic_load_n(&wonder_load_recover_until, __ATOMIC_RELAXED);
     if (fps_now > 240 && until && hos_now_ns() < until) {
         const int rate = __atomic_load_n(&wonder_load_recover_fps, __ATOMIC_RELAXED);
@@ -1180,6 +1204,8 @@ static int wonder_transition_render_ready(int64_t now) {
 
 static void realtime_step(int64_t now) {
     fps_refresh();   /* (the menu's Game frame rate cap, in play: this present and the pacing after it run at it) */
+    if (__atomic_exchange_n(&wonder_pause_armed, 0, __ATOMIC_RELAXED))
+        __atomic_store_n(&wonder_pause_at, now, __ATOMIC_RELAXED);   /* (its hold starts at the first present after the press) */
     /* (Resolution 100% from the start: the fixed path skipped the dynamic block from the first frame, its fields stayed
        unset and the 3D came out black. The dynamic path runs a few frames first, as when the menu turns it on in game) */
     hos_fixed_resolution = !rx_option(2, 1) && hos_dynres_runs >= 30;
@@ -1266,6 +1292,14 @@ static void realtime_step(int64_t now) {
             wc = wn = 0;
             __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
             if (release) hos_log("vi: Wonder load timing released: fresh game step, cap %d", fps_max());
+            return;
+        }
+        if (fps_now > 60 && wonder_pause_hold()) {
+            const float secs = 1.0f / 60.0f;
+            uint32_t bits;
+            memcpy(&bits, &secs, sizeof bits);
+            wc = wn = 0;
+            __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
             return;
         }
         if (dt <= 0 || dt > 0.25) { wc = wn = 0; return; }   /* (a load: the average starts again, the last step stays) */
