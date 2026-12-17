@@ -2066,7 +2066,7 @@ static void wonder_wide_ui_init(const char *image_path) {
     const char *variant = variant_id == 1 ? "21x9" : variant_id == 2 ? "32x9" : NULL;
     if (!variant) return;
     snprintf(hos_wonder_wide_ui_dir, sizeof hos_wonder_wide_ui_dir, "%.980s/%s", dir, variant);
-    const float canvas = variant[0] == '2' ? 2580.0f : 3840.0f;   /* (the variant's, as made) */
+    const float canvas = variant_id == 2 ? 3840.0f : 2580.0f;   /* (21x9 is 43:18: 1080 * 43/18; 32x9 is 1080 * 32/9) */
     memcpy(&hos_wonder_canvas_bits, &canvas, sizeof canvas);
     wonder_wide_ui_active = variant_id;
     hos_log("boot: wide UI %s", variant);
@@ -2135,10 +2135,14 @@ uint64_t hos_wonder_aspect_target_now(void) {
     if (hos_output_handheld()) return 0;
     if (__atomic_load_n(&wonder_aspect_req_window, __ATOMIC_ACQUIRE)) {
         const uint64_t px = hos_wonder_live_pixels();
-        if (!px) return 0;
+        if (!px) {   /* (no window size published yet, or headless: keep the applied picture until one arrives) */
+            const uint32_t lw = __atomic_load_n(&wonder_aspect_last_w, __ATOMIC_ACQUIRE);
+            const uint32_t lh = __atomic_load_n(&wonder_aspect_last_h, __ATOMIC_ACQUIRE);
+            return lw && lh ? (uint64_t)lh << 32 | lw : 0;
+        }
         unsigned w = (uint32_t)px, h = (uint32_t)(px >> 32);
         hos_wonder_wide_fit(&w, &h);
-        return (uint64_t)h << 32 | w;
+        return w && h ? (uint64_t)h << 32 | w : 0;
     }
     uint32_t hos_output_size(int height);
     const unsigned base_w = hos_output_size(0), base_h = hos_output_size(1);
@@ -2161,7 +2165,21 @@ int hos_wonder_aspect_applied_ratio(void) { return (int)(wonder_aspect_last_rati
    wide_ui files would load differently). On 1 the game's own render-size routine applies it at the next frame boundary. */
 int hos_wonder_aspect_set(int window_mode, double ratio) {
     /* mode: 0 fixed ratio, 1 Window mode, 2 Monitor's shape (the host works out its ratio). */
-    if (window_mode == 1) return hos_wonder_window_aspect ? 1 : 0;
+    if (window_mode == 1) {
+        /* Window mode is live from any fixed shape: the display publishes the client area on every resize and
+           fullscreen toggle, and the renderer fits the game's 16:9 layouts to it. A run that booted with the wide_ui
+           layout files loaded has layouts whose canvas and panes are baked for one shape, so it keeps the restart. */
+        if (wonder_wide_ui_active) {
+            hos_log("live: aspect change refused: leaving the booted wide UI layout for Window mode needs a restart "
+                    "(view widths stay at ratio %.4f)", (double)wonder_view_ratio);
+            return 0;
+        }
+        __atomic_store_n(&wonder_aspect_failed_logged, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&wonder_aspect_rebuild_target, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&wonder_aspect_rebuild_ok, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&wonder_aspect_req_window, 1, __ATOMIC_RELEASE);
+        return 1;
+    }
     if (window_mode == 2) {
         double mr = 16.0 / 9.0;
         wonder_monitor_ratio(&mr);
@@ -2174,22 +2192,15 @@ int hos_wonder_aspect_set(int window_mode, double ratio) {
     unsigned w = 0, h = 0;
     hos_wonder_aspect_picture(base_w, base_h, ratio, &w, &h);
     if (!w || !h) return 0;
-    if (hos_wonder_window_aspect) {
-        if (wonder_wide_ui_active) {
-            hos_log("live: aspect change refused: leaving Window mode needs a restart (view widths stay at ratio %.4f)",
-                    (double)wonder_view_ratio);
-            return 0;
-        }
-    } else if (wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h) != wonder_wide_ui_active) {
-        hos_log("live: aspect change refused: %s layout needs a restart (view widths stay at ratio %.4f)",
-                wonder_wide_ui_variant_for(w, h) ? "the new shape's wide UI" : "the wide UI", (double)wonder_view_ratio);
+    if (wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h) != wonder_wide_ui_active) {
+        /* The booted wide_ui layout files are already loaded (and their size table in use): a different shape would
+           mix canvases. The fitted renderer path cannot replace loaded wide layouts, so this one needs a restart. */
+        hos_log("live: aspect change refused: the booted wide UI %s layout needs a restart to change shape "
+                "(view widths stay at ratio %.4f)", wonder_wide_ui_active == 2 ? "32:9" : "21:9", (double)wonder_view_ratio);
         return 0;
     }
-    if (!wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h)) {
-        hos_log("live: aspect change refused: %ux%u uses the wide UI layout and needs a restart (view widths stay at ratio %.4f)",
-                w, h, (double)wonder_view_ratio);
-        return 0;
-    }
+    if (!wonder_wide_ui_active && wonder_wide_ui_variant_for(w, h))
+        hos_log("live: %ux%u uses the fitted 16:9 UI layout; the wide UI layout files load at the next restart", w, h);
     __atomic_store_n(&wonder_aspect_failed_logged, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&wonder_aspect_rebuild_target, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&wonder_aspect_rebuild_ok, 0, __ATOMIC_RELEASE);

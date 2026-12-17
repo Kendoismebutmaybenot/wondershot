@@ -357,10 +357,9 @@ const char* hn_ultrawide(int v, int variant) {
     static const char* const t[] = {
         "Matches your monitor's shape.",
         "The game's own shape.",
-        "Wider than 16:9: the camera sees more at the sides. The HUD and menus keep the middle 16:9, and wide UI layouts for "
-        "this shape need a restart.",
+        "Wider than 16:9: the camera sees more at the sides. The HUD and menus keep the middle 16:9.",
         "The 4:3 camera shows less at the sides. The HUD fits the available width.",
-        "Fits the picture when you resize the window. Restart after choosing this option."};
+        "Fits the picture when you resize the window. Applies at once."};
     if (variant >= 0) return variant < (int)std::size(t) ? t[variant] : nullptr;
     if (v >= 0 && v == aspect_window_value()) return t[4];
     if (aspect_is_monitors(v)) return t[0];
@@ -410,7 +409,7 @@ MENU_MODULE(output) {
         .row({.key = "ultrawide",
               .label = "Aspect ratio",
               .help = "Choose 4:3, 16:10, 16:9, 21:9 or 32:9. The picture takes this shape; the Output resolution keeps its size. "
-                      "Applies at once, except Window and wide UI shapes, which need a restart.",
+                      "Applies at once.",
               .value = &opts.ultrawide,
               .lo = 0, .hi = 1,
               .restart = true,

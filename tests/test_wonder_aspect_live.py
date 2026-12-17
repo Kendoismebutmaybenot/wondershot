@@ -42,6 +42,7 @@ def host_fixture():
 typedef int64_t LONG64;
 volatile LONG64 hos_present_count = 0;
 typedef struct { uint64_t x[32]; uint8_t vreg[4][16]; } Ctx;
+uint32_t hos_wonder_canvas_bits;
 static uint8_t memory[0x3aa0570 + 4];
 static uint8_t *A64_MEM = memory;
 static int test_handheld, test_follow, test_sw = 5120, test_sh = 1440;
@@ -369,23 +370,102 @@ int main(void) {
     sp_size(stack, &sw, &sh);
     assert(size_of(sw, sh) == window_want);
 
-    // wide_ui files (21:9, 32:9): a transition that needs a different generated layout keeps its restart prompt, while shapes
-    // that use the game's own fitted layouts (16:9, 16:10, 4:3) apply live. A run that booted a wide_ui variant cannot switch
-    // to another shape live even if the new shape itself would fit.
+    // wide_ui files (21:9, 32:9): live changes into and back out of 21:9 and 32:9 are accepted from a run that booted
+    // without the wide mono-canvas layouts (they use the renderer's fitted 16:9 UI re-layout and never switch the
+    // files). A run that booted with a wide_ui variant's layouts loaded keeps the restart prompt when leaving it,
+    // because those layout files' canvas and panes are baked for the boot shape in memory.
     boot("aspect=16:9\n", 2560, 1440, 0);
     wonder_wide_ui_available = 1, wonder_wide_ui_active = 0;
     test_log[0] = 0;
-    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 0);
-    assert(strstr(test_log, "live: aspect change refused"));
-    assert(strstr(test_log, "view widths stay at ratio 1.7778"));
-    assert(hos_wonder_aspect_set(0, 32.0 / 9.0) == 0);
-    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1);
-    assert(hos_wonder_aspect_set(0, 16.0 / 9.0) == 1);
+    apply_fixed(43.0 / 18.0);
+    assert(strstr(test_log, "fitted 16:9 UI layout") && !strstr(test_log, "live: aspect change refused"));
+    assert(wonder_wide_ui_active == 0 && hos_wonder_canvas_bits == 0);
+    assert(hos_wonder_wide_size == size_of(3440, 1440));
+    apply_fixed(16.0 / 9.0);
+    assert(hos_wonder_wide_size == size_of(2560, 1440));
+    apply_fixed(32.0 / 9.0);
+    assert(hos_wonder_wide_size == size_of(5120, 1440));
+    apply_fixed(16.0 / 9.0);
+    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1 && hos_wonder_aspect_set(0, 16.0 / 9.0) == 1);
+    // A boot with wide_ui layouts active can keep its own shape but changing it needs the restart.
     wonder_wide_ui_active = 1;
+    test_log[0] = 0;
     assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
     assert(hos_wonder_aspect_set(0, 32.0 / 9.0) == 0);
+    assert(strstr(test_log, "live: aspect change refused") && strstr(test_log, "booted wide UI"));
     assert(hos_wonder_aspect_set(0, 16.0 / 9.0) == 0);
+    assert(hos_wonder_aspect_set(1, 0.0) == 0);
+    assert(strstr(test_log, "leaving the booted wide UI layout for Window mode"));
     wonder_wide_ui_available = 0, wonder_wide_ui_active = 0;
+
+    // 7. Window mode live after a fixed (fullscreen) start: the display publishes the client size on every resize and
+    // fullscreen toggle even when the boot was fixed, and Window mode follows it after fullscreen <-> windowed and drags.
+    boot("aspect=16:9\n", 3840, 2160, 0);
+    test_live_pixels = size_of(2560, 1440);   // (a fixed-aspect fullscreen start publishes its client area)
+    assert(hos_wonder_aspect_set(1, 0.0) == 1);
+    assert(hos_wonder_aspect_target_now() == size_of(2560, 1440));
+    {
+        const uint64_t want = hos_wonder_aspect_target_now();
+        present_ready(want);
+        uint8_t stack2[64];
+        do_live_size(stack2, 1);
+        assert(hos_wonder_wide_size == want && hos_wonder_window_aspect == 1);
+        assert(hos_wonder_aspect_applied_window() == 1);
+    }
+    const uint64_t window_follow[] = {
+        size_of(1280, 720), size_of(2560, 1440), size_of(1280, 720),   // fullscreen -> windowed -> fullscreen
+        size_of(800, 600), size_of(1200, 500), size_of(1000, 900), size_of(640, 960), size_of(1280, 720),
+    };
+    for (size_t i = 0; i < sizeof window_follow / sizeof *window_follow; i++) {
+        resize_window(window_follow[i]);
+        assert(hos_wonder_window_aspect == 1);
+    }
+    // Leaving Window mode live for a fixed shape (21:9, using the fitted UI path) puts the camera back on the picture.
+    wonder_wide_ui_available = 1;
+    apply_fixed(43.0 / 18.0);
+    assert(hos_wonder_window_aspect == 0 && wonder_tall_scale == 1.0f);
+    wonder_wide_ui_available = 0;
+
+    // Window mode entered live before the window has published any size keeps the applied picture as a fallback, then
+    // follows the first published client area instead of rolling the change back.
+    boot("aspect=16:9\n", 2560, 1440, 0);
+    assert(hos_wonder_aspect_set(1, 0.0) == 1);
+    assert(hos_wonder_aspect_target_now() == size_of(2560, 1440));
+    {
+        const uint64_t want = hos_wonder_aspect_target_now();
+        present_ready(want);
+        uint8_t stack2[64];
+        do_live_size(stack2, 1);
+        assert(hos_wonder_wide_size == want && hos_wonder_window_aspect == 1);
+        assert(hos_wonder_aspect_applied_window() == 1);
+    }
+    resize_window(size_of(1280, 720));
+    // ... and leaving Window mode live returns to a fixed shape with its camera span reset.
+    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1);
+    {
+        const uint64_t want = hos_wonder_aspect_target_now();
+        assert(want == size_of(2304, 1440));
+        present_ready(want);
+        uint8_t stack2[64];
+        do_live_size(stack2, 1);
+        assert(hos_wonder_wide_size == want && hos_wonder_window_aspect == 0 && wonder_tall_scale == 1.0f);
+    }
+
+    // Window mode started fullscreen: the first present settles the applied window size, then fullscreen -> windowed
+    // follows the restored client area and back again.
+    boot("aspect=window\n", 3840, 2160, size_of(2560, 1440));
+    assert(hos_wonder_window_aspect == 1 && hos_wonder_wide_size == size_of(2560, 1440));
+    {
+        uint8_t stack2[64];
+        present_ready(hos_wonder_wide_size);
+        do_live_size(stack2, 1);
+        assert(hos_wonder_aspect_applied_window() == 1);
+        assert(wonder_live_applied_window == hos_wonder_wide_size);
+    }
+    resize_window(size_of(1280, 720));
+    resize_window(size_of(2560, 1440));
+    resize_window(size_of(1920, 1080));
+    assert(hos_wonder_window_aspect == 1);
 
     // 6. DLSS jitter and the narrow-menu rule read the applied ratio (hos_wide_ratio), not the boot one.
     boot("aspect=16:9\n", 2560, 1440, 0);
@@ -724,6 +804,51 @@ int main() {
 '''
 
 
+def display_live_fixture():
+    display = (ROOT / "host/display.c").read_text(encoding="utf-8")
+    body = display[display.index("/* Window aspect (as host/posix/display_sdl.c): the game's picture follows the client area. */"):
+                   display.index("uint64_t hos_wonder_window_pixels(void) {")]
+    return r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+typedef int HWND;
+typedef struct { int left, top, right, bottom; } RECT;
+static RECT test_client = {0, 0, 1280, 720};
+static int test_has_client = 1;
+static int GetClientRect(HWND w, RECT* rc) {
+    (void)w;
+    if (!test_has_client) return 0;
+    *rc = test_client;
+    return 1;
+}
+''' + body + r'''
+int main(void) {
+    /* A fixed-aspect boot leaves wonder_window_pixels 0; WM_SIZE / fullscreen toggles must still publish the
+       client area so entering Window mode live can follow it. */
+    assert(wonder_window_pixels == 0);
+    wonder_live_publish(1280, 720);
+    assert(hos_wonder_live_pixels() == ((uint64_t)720 << 32 | 1280));
+    wonder_publish_client(1);
+    assert(hos_wonder_live_pixels() == ((uint64_t)720 << 32 | 1280));
+    test_client = (RECT){0, 0, 2560, 1440};
+    wonder_publish_client(1);
+    assert(hos_wonder_live_pixels() == ((uint64_t)1440 << 32 | 2560));
+    test_client = (RECT){0, 0, 800, 600};
+    wonder_publish_client(1);
+    assert(hos_wonder_live_pixels() == ((uint64_t)600 << 32 | 800));
+    /* A minimised window (0 x 0) keeps the last real client area. */
+    wonder_live_publish(0, 0);
+    assert(hos_wonder_live_pixels() == ((uint64_t)600 << 32 | 800));
+    wonder_live_publish(1280, -1);
+    assert(hos_wonder_live_pixels() == ((uint64_t)600 << 32 | 800));
+    puts("PASS: display live pixels publish client sizes even from a fixed-aspect boot");
+    return 0;
+}
+'''
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
@@ -750,6 +875,15 @@ def main():
         raise SystemExit("FAIL: save() does not write aspect=")
     if "const int out = output_for_aspect(*r.value);" in menu:
         raise SystemExit("FAIL: set_row still moves Output resolution when Aspect ratio changes")
+    sdl = (ROOT / "host/posix/display_sdl.c").read_text(encoding="utf-8")
+    if "wonder_publish_drawable();   /* (fullscreen <-> windowed: the live Window-mode size follows the drawable) */" not in sdl:
+        raise SystemExit("FAIL: SDL fullscreen toggle does not publish the drawable size")
+    if "wonder_publish_drawable();" not in sdl[sdl.index("static void create_window(void) {"):]:
+        raise SystemExit("FAIL: SDL window creation does not publish the drawable size")
+    if "static void wonder_live_publish(int w, int h) {\n    if (w > 0 && h > 0)" not in sdl:
+        raise SystemExit("FAIL: SDL live pixels are gated on a Window-mode boot")
+    if "const float canvas = variant_id == 2 ? 3840.0f : 2580.0f;" not in (ROOT / "host/hos_main.c").read_text(encoding="utf-8"):
+        raise SystemExit("FAIL: 32:9 wide UI canvas must match the generated 32x9 layout (3840)")
     pc_menu = (ROOT / "host/wonder_pc_menu.c").read_text(encoding="utf-8")
     if "static uint64_t pcm_items_hash(" not in pc_menu or "h != pcm_items_seen" not in pc_menu:
         raise SystemExit("FAIL: PC Settings does not refresh shown rows changed from the Insert menu")
@@ -772,6 +906,10 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), "-I" + str(ROOT / "gpu/vk"),
                         str(psrc), "-o", str(pexe)], check=True, cwd=tmp)
         subprocess.run([str(pexe)], check=True, cwd=tmp)
+        dsrc, dexe = Path(tmp) / "display_live.c", Path(tmp) / "display_live.exe"
+        dsrc.write_text(display_live_fixture(), encoding="utf-8")
+        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(dsrc), "-o", str(dexe)], check=True, cwd=tmp)
+        subprocess.run([str(dexe)], check=True, cwd=tmp)
 
 
 if __name__ == "__main__":

@@ -161,6 +161,8 @@ static void refresh_monitors(void) {
 /* On Linux the SDL/main thread publishes the snapshot before starting the game's thread. */
 void hos_monitor_prepare(void) { hos_monitor_load(); }
 
+static void wonder_live_publish(int w, int h);
+static void wonder_publish_drawable(void);
 static int create_surface(void *w, void *instance, void *surface) { return hos_sdl_vulkan_surface(w, instance, surface); }
 static void drawable_size(void *w, int *width, int *height) {
     (void)w;
@@ -204,10 +206,10 @@ static void set_fullscreen(int on) {
     failed_logged=0;
     fullscreen=hos_sdl_is_fullscreen(window); hos_posix_window[3]=fullscreen;
     refresh_monitors();
+    wonder_publish_drawable();   /* (fullscreen <-> windowed: the live Window-mode size follows the drawable) */
     hos_log("display: %s", fullscreen ? "fullscreen (F11 for a window)" : "windowed");
 }
 
-static void wonder_live_publish(int w, int h);
 static DWORD WINAPI renderer_main(void *p) {
     (void)p;
     const int ok = rx_start(&vk_window);
@@ -310,12 +312,17 @@ static int install_x11_io_handler(struct dl_phdr_info *info, size_t size, void *
 
 static void create_window(void);
 static uint64_t wonder_window_pixels;
-/* The current drawable in Window mode. */
+/* The current drawable in Window mode (published at every resize and fullscreen toggle, even from a fixed-aspect boot,
+   so choosing Window mode live has a size to follow). */
 static volatile uint64_t wonder_live_pixels;
 uint64_t hos_wonder_live_pixels(void) { return __atomic_load_n(&wonder_live_pixels, __ATOMIC_ACQUIRE); }
 static void wonder_live_publish(int w, int h) {
-    if (w > 0 && h > 0 && wonder_window_pixels)
+    if (w > 0 && h > 0)
         __atomic_store_n(&wonder_live_pixels, (uint64_t)(unsigned)h << 32 | (unsigned)w, __ATOMIC_RELEASE);
+}
+static void wonder_publish_drawable(void) {
+    int w = 0, h = 0;
+    if (window && hos_sdl_pixel_size(window, &w, &h)) wonder_live_publish(w, h);
 }
 uint64_t hos_wonder_window_pixels(void) { return wonder_window_pixels; }
 
@@ -419,6 +426,7 @@ static void create_window(void) {
             __atomic_store_n(&desktop_w, dw, __ATOMIC_RELAXED), __atomic_store_n(&desktop_h, dh, __ATOMIC_RELAXED);
     }
     pointer_update(0, 0);
+    wonder_publish_drawable();
 }
 
 /* the main thread's loop, until the process ends: the window once asked for, then its events */
@@ -463,15 +471,14 @@ void hos_display_loop(void) {
                 case HOS_SDL_EV_CLOSE:
                     rx_close_asked();   /* (a start still preparing the shaders keeps what it made) */
                     hos_window_closed_exit();
-                case HOS_SDL_EV_RESIZED:
+                case HOS_SDL_EV_RESIZED: {
                     pointer_update(0, 0);   /* publish pixels before waking the renderer's size consumer */
-                    if (renderer) {
-                        int w = 0, h = 0;
-                        hos_pointer_size(&pointer, &w, &h);
-                        rx_resize(w, h);
-                        wonder_live_publish(w, h);
-                    }
+                    int w = 0, h = 0;
+                    hos_pointer_size(&pointer, &w, &h);
+                    if (renderer) rx_resize(w, h);
+                    wonder_live_publish(w, h);
                     break;
+                }
                 case HOS_SDL_EV_FOCUS_GAINED:
                     hos_posix_window[0] = 1;
                     break;

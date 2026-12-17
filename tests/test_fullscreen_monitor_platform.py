@@ -98,6 +98,7 @@ static int SetWindowPos(HWND w,HWND z,int x,int y,int width,int height,int flags
     if(!(flags&SWP_NOSIZE)){position.right=x+width;position.bottom=y+height;}return 1;
 }
 static void mouse_capture(HWND w,int on){(void)w;mouse_captured=on;clipped++;}
+static void wonder_publish_client(HWND w){(void)w;}
 '''
 WINDOWS_MAIN = r'''
 int main(void){

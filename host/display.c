@@ -140,6 +140,8 @@ static int window_monitor_count;
 static void
 mouse_capture(HWND w,int on);
 
+static void wonder_publish_client(HWND w);
+
 /* The monitor driver's DeviceString can be "Generic PnP Monitor" even when EDID supplies a model.
    Match the target's interface path, never its model name or current enumeration ordinal. */
 static int monitor_friendly_name(const WCHAR *id,char *out,int size) {
@@ -245,6 +247,7 @@ static void set_fullscreen(HWND w, int on) {
     }
     if (mouse_captured) { mouse_capture(w,0); mouse_capture(w,1); }
     refresh_monitors();
+    wonder_publish_client(w);   /* (fullscreen <-> windowed: the live Window-mode size follows the client area) */
     hos_log("display: %s", on ? "fullscreen (F11 for a window)" : "windowed");
 }
 
@@ -409,8 +412,16 @@ static uint64_t wonder_window_pixels;
 static volatile uint64_t wonder_live_pixels;
 uint64_t hos_wonder_live_pixels(void) { return __atomic_load_n(&wonder_live_pixels, __ATOMIC_ACQUIRE); }
 static void wonder_live_publish(int w, int h) {   /* (a minimised window has no size: the last one stays) */
-    if (w > 0 && h > 0 && wonder_window_pixels)
+    if (w > 0 && h > 0)
         __atomic_store_n(&wonder_live_pixels, (uint64_t)(unsigned)h << 32 | (unsigned)w, __ATOMIC_RELEASE);
+}
+/* Publish the client area from the window itself. Called after fullscreen <-> windowed and at startup: WM_SIZE
+   alone can arrive before the startup state settles, and a fixed-aspect boot still needs the size if the
+   player switches to Window mode live. */
+static void wonder_publish_client(HWND w) {
+    RECT rc = {0};
+    if (w && GetClientRect(w, &rc))
+        wonder_live_publish(rc.right - rc.left, rc.bottom - rc.top);
 }
 /* The size to start the game with, 0 when Window is not chosen. Asked before the window exists: the screen's
    for a fullscreen start, else the window's default; WM_SIZE then gives the real one. */
@@ -692,6 +703,7 @@ static DWORD WINAPI display_main(void *p) {
     hos_monitor_load();
     refresh_monitors();
     if (hos_monitor_start_fullscreen()) set_fullscreen(hwnd, 1);
+    wonder_publish_client(hwnd);
     RAWINPUTDEVICE rid = {1, 2, 0, hwnd};   /* generic desktop mouse: WM_INPUT while the window is in front */
     RegisterRawInputDevices(&rid, 1, sizeof rid);
     pointer_update(hwnd, 0, 0);
