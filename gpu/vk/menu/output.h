@@ -54,6 +54,7 @@ int aspect_of_choice(int v, int ultrawide);
 int aspect_for_choice(int v);
 int step_output_choice(int id, int dir);
 extern int aspect_started, output_started;   // (the rows' values at the start: outputs_sync)
+extern int aspect_running;                   // (the Aspect ratio the run applies now: the start's, or a live-applied change)
 extern Out running_output;                   // (the picture the host really applied now; 0 x 0 unknown)
 int output_for_aspect(int v);
 

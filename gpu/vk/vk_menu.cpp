@@ -940,6 +940,7 @@ void outputs_sync() {
         }
     }
     output_started = opts.output_res;
+    aspect_running = opts.ultrawide;
     aspect_applied_value = opts.ultrawide;
     aspect_applied_saved_ratio = aspect_saved_ratio;
     aspect_applied_saved_valid = aspect_saved_ratio_valid;
@@ -1476,6 +1477,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     // (Wondershot live aspect: a change the live path applies is no longer pending a restart; a refused one stays)
     if (r.value == &opts.ultrawide && aspect_live) {
         const int slot = restart_slot_of(r);
+        aspect_running = *r.value;
         if (slot >= 0) restart_state.restart_value(slot, *r.value);
     }
     {   // (a row that takes a restart, or a preset that sets one: asked again at the next close)
@@ -1501,6 +1503,7 @@ void aspect_live_tick() {
         aspect_pending_value = -1;
         if (aspect_applied_value < 0 || opts.ultrawide == aspect_applied_value) return;
         opts.ultrawide = aspect_applied_value;
+        aspect_running = aspect_applied_value;
         aspect_saved_ratio = aspect_applied_saved_ratio;
         aspect_saved_ratio_valid = aspect_applied_saved_valid;
         aspect_saved_shape = aspect_applied_saved_shape;
@@ -1525,6 +1528,7 @@ void aspect_live_tick() {
     if (!aspect_pending_window &&
         !(aspect_pending_ratio > 0.0 && fabs(ratio / aspect_pending_ratio - 1.0) < 1e-4)) return;
     aspect_applied_value = aspect_pending_value;
+    aspect_running = aspect_applied_value;
     aspect_applied_saved_ratio = aspect_pending_saved_ratio;
     aspect_applied_saved_valid = aspect_pending_saved_valid;
     aspect_applied_saved_shape = aspect_pending_saved_shape;
@@ -1680,6 +1684,7 @@ static void apply_custom_output(unsigned w, unsigned h, bool has_size) {
         if (r.value == &opts.ultrawide) aspect_slot = restart_slot_of(r);
     const bool follow_host = aspect_follows_host(opts.ultrawide), started_monitor = aspect_started == aspect_monitor_value();
     const std::string started_shape = aspect_shape(aspect_started);
+    const std::string running_shape = aspect_shape(aspect_running);
     const bool later = aspect_slot >= 0 && restart_state.later;
     const int declined = later ? restart_state.declined[aspect_slot] : 0;
     const bool declined_monitor = later && declined == aspect_monitor_value();
@@ -1711,6 +1716,7 @@ static void apply_custom_output(unsigned w, unsigned h, bool has_size) {
         if (r.value == &opts.ultrawide) r.hi = aspect_last();
     }
     if (aspect_slot >= 0) restart_state.restart_value(aspect_slot, aspect_started);
+    aspect_running = aspect_index(running_shape);
     if (later) restart_state.declined[aspect_slot] = declined_monitor ? aspect_monitor_value() : aspect_index(declined_shape);
     menu_refresh = true;
     output_field_show();   // (as taken: each side a multiple of 8)
@@ -5470,6 +5476,7 @@ void outputs_follow_screen() {
     }();
     // (the shapes the row's values name now: the same shapes after the list grows)
     const std::string now = aspect_shape(opts.ultrawide), started = aspect_shape(aspect_started),
+                      running = aspect_running >= 0 ? aspect_shape(aspect_running) : std::string(),
                       restart_from = slot >= 0 ? aspect_shape(restart_state.start[slot]) : std::string();
     std::vector<dm::Size> modes = screen_modes();
     add_screen_size(modes, sw, sh);
@@ -5490,6 +5497,7 @@ void outputs_follow_screen() {
         }
         opts.ultrawide = aspect_index(now);
         aspect_started = aspect_index(started);
+        if (aspect_running >= 0) aspect_running = aspect_index(running);
         if (slot >= 0) restart_state.restart_value(slot, aspect_index(restart_from));
         menu_refresh = true;
     }

@@ -298,6 +298,7 @@ int step_output_choice(int id, int dir) {
 /// (display_modes.h pick)
 int aspect_started = -1;   // (the Aspect ratio row's value at the start, from the size the run started with: outputs_sync)
 int output_started = 0;    // (the Output resolution the run started with)
+int aspect_running = -1;   // (the Aspect ratio row's value the run applies now: the start's, or a live-applied change)
 Out running_output{0, 0};  // (the actual picture the host applied, including a runtime 4416x1864 fallback)
 int output_for_aspect(int v) {
     const std::string name = aspect_shape(v);
@@ -320,11 +321,20 @@ Out picture_for(int v, bool* native) {
     if (native && v && !opts.handheld) *native = sw && o.w == (sw & ~7u) && o.h == (sh & ~7u);
     return o;
 }
+/// Whether the selected Output resolution and Aspect ratio are the ones the run is using now: no restart is pending that
+/// changes the picture, so the host's actually applied size (a runtime 4416x1864 fallback included) can be shown.
+static bool outputs_match_running() {
+    const int running_aspect = aspect_running >= 0 ? aspect_running : aspect_started;
+    return !opts.handheld && opts.output_res == output_started &&
+           (running_aspect < 0 || opts.ultrawide == running_aspect) &&
+           running_output.w && running_output.h;
+}
 Out shown_output() {
     if (opts.handheld) return Out{1536, 864};
     // The selected output is the one running now: show what the host really applied (the runtime 4416x1864 fallback
-    // included) without changing the saved request. Another selected size is the picture it will make after a restart.
-    if (opts.output_res == output_started && running_output.w && running_output.h) return running_output;
+    // included) without changing the saved request. Another selected size, or the same ID with a pending Aspect ratio
+    // restart, is the picture it will make after a restart.
+    if (outputs_match_running()) return running_output;
     return picture_for(opts.output_res);
 }
 // The size the game draws the 3D at for a fixed scale of its output, a twelfth of it: every twelfth asked came out exact at the three
@@ -343,8 +353,7 @@ const char* tx_output_res(int v) {
     // when it is the screen's own size; the game's own reduced size (0, 80% of its 2560x1440: hos_output_parse) marked so,
     // not the default since a new install takes 2560x1440, host/hos_wide_size.h hos_output_default)
     bool native = false;
-    const bool applied = !opts.handheld && v == output_started && opts.output_res == output_started &&
-                         running_output.w && running_output.h;
+    const bool applied = v == output_started && outputs_match_running();
     Out o = applied ? running_output : picture_for(v, &native);
     if (applied) {
         uint32_t sw = 0, sh = 0;
