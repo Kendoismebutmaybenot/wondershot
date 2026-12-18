@@ -70,7 +70,8 @@ enum { HOS_SW_N = 16, HOS_KEY_OC_NOTE_L = 24, HOS_KEY_OC_NOTE_X = 28, HOS_KEY_TO
 enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO, HOS_BIND_PAD_P2 = 8 };
 struct Out { unsigned w, h; };
 struct Options { int preset = 1, fps_cap = 0, output_res = 0, ultrawide = 1, game_lang = 0,
-                 hold_toggle = 0, sprint_toggle = 0, gpu_device = 0, ctl_player = 0, anti_aliasing = 0; } opts;
+                 hold_toggle = 0, sprint_toggle = 0, gpu_device = 0, ctl_player = 0, anti_aliasing = 0,
+                 wonder_renderer = 0, wonder_motion = 0; } opts;
 struct Row { const char* name; int* value; const char* key = nullptr; int lo = 0, hi = 100; };
 int output_pick = 0;
 std::string output_want, output_saved_name;
@@ -138,6 +139,7 @@ bool can_bind() { return true; }
 @SAVE@
 
 void load_rows() {
+    [[maybe_unused]] bool legacy_dlaa = false;
     FILE* f = std::fopen(ini_path().c_str(), "r");
     CHECK(f);
     char line[4096];

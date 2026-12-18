@@ -116,6 +116,8 @@ std::string aspect_key_read;
 // Only ordinary numeric aspect values and non-Yoshi rows are in these cases.
 int aspect_window_value() { return -1; }
 std::string aspect_text_value(int) { return "16:9"; }
+int aspect_running = -1;
+void aspect_follow_output() {}   // Live aspect/output has its own fixture.
 int aspect_publish_live(int) { return 0; }
 int restart_slot_of(const Row&) { return -1; }
 constexpr int HOS_WONDER_WINDOW_ASPECT = 2;

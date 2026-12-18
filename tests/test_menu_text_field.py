@@ -720,7 +720,7 @@ def main():
         raise SystemExit("FAIL: vk_api.h: no HOS_TEXT_KEY and HOS_TEXT_OFF/ON/PASTE")
     cut = "\n".join([block(menu, "struct TextField {"), between(menu, "enum { kTextGoOn", "\n") + "\n",
                      block(menu, "int text_edit("), block(menu, "void text_set("),
-                     output_engine(ROOT, "Out shown_output()"),   # (the output module's, #1633)
+                     output_engine(ROOT, "static bool outputs_match_running()"),   # (the output module's, #1633)
                      between(menu, "std::string aspect_key_read;", "/// The aspect= text for the row's value:"),
                      block(menu, "void outputs_sync("), block(menu, "int row_restart_value("),
                      block(menu, "int restart_slot_of("), block(menu, "bool restart_changed("),
