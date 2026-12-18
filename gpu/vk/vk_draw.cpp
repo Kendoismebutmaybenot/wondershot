@@ -5869,10 +5869,10 @@ struct WonderPauseLayout {
 TLS_OBJECT(wonder_pause_layout, WonderPauseLayout)
 
 
-static bool wonder_panel(const NvnState& s, const Program& p) {
+static bool wonder_panel(const NvnState& s, const Program& p, bool main_wide = false) {
     const bool strip = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 8, 8);
     const bool backdrop = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 640, 640);
-    const bool jag = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 64, 64);
+    const bool jag = !main_wide && code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 64, 64);
     const bool footer = code_key(p) == 0xb8137d604f8f3c66ULL;
     const bool menu_edge = code_key(p) == 0xdb4df6bed55689e8ULL &&
                            wonder_sampled_size(0, 16, 16) && wonder_sampled_size(1, 2, 2);
@@ -5897,6 +5897,7 @@ static bool wonder_panel(const NvnState& s, const Program& p) {
                quad[0] >= 1919.0f && std::abs(quad[2] + 960.0f) <= 1.0f;
     }
     if (backdrop) {   // (only a whole-canvas backdrop fills the window; a dialogue box's smaller panel follows the UI layout)
+        if (main_wide) return x == 0.0f && y == 0.0f && model[0] == 1.0f && model[5] == 1.0f;
         float quad[4]{};
         if (uniform.size < 0x220 || !ub_read(uniform.addr + 0x210, quad, sizeof quad)) return false;
         return x == 0.0f && y == 0.0f && model[0] == 1.0f && model[5] == 1.0f &&
@@ -5911,6 +5912,7 @@ static bool wonder_panel(const NvnState& s, const Program& p) {
 // Full-screen copies and world programs keep the native viewport.
 static float wonder_ui_scale(const NvnState& s, const Targets& at, const Program& p) {
     if (!wonder_native_ui_target(at)) return 1.0f;
+    const bool wide_fixed = !wonder_window_live() && (uint64_t)at.width * 9 > (uint64_t)at.height * 16;
     switch (code_key(p)) {
     case 0x4700efac4017f0a2ULL: // menu profile badge background
         if (!wonder_sampled_size(0, 16, 16) || !wonder_sampled_size(1, 1920, 2)) return 1.0f;
@@ -5929,9 +5931,12 @@ static float wonder_ui_scale(const NvnState& s, const Targets& at, const Program
         break;
     case 0x17eae0d5631a64d9ULL: // pictures and icons
     case 0x76644328dc442686ULL:
+        break;
     case 0x358733aca6fce19eULL: // the world-map course card's body and frame pieces
     case 0xd78b6f219d230773ULL:
     case 0xb7c0f9ec41788e04ULL:
+        if (wide_fixed) return 1.0f;   // (a fresh fixed wide fitted shape keeps main's layout)
+        break;
     case 0x3f7f4a399c2f5236ULL: // button and icon outlines during the menu fade
     case 0x46cbdd20fb67741aULL:
     case 0x74927aefe950d3efULL: // menu title label backplate
@@ -5954,7 +5959,7 @@ static float wonder_ui_scale(const NvnState& s, const Targets& at, const Program
     default:
         return 1.0f;
     }
-    return wonder_panel(s, p) ? 1.0f : (at.height * (16.0f / 9.0f)) / at.width;
+    return wonder_panel(s, p, wide_fixed) ? 1.0f : (at.height * (16.0f / 9.0f)) / at.width;
 }
 
 // The gameplay HUD's scale for a window (layout units: the game's 1920 x 1080 layout; 1 at 1920 x 1080). Height decides
@@ -6078,16 +6083,6 @@ bool wonder_full_width_band(const NvnState& s, const Program& p, WonderBand& out
         return false;
     out.full_height = quad[1] >= 1079.0f;
     return true;
-}
-
-// Window mode stretches whole-layout-width bands across the whole picture: a dialogue backdrop, a menu panel or bar, a
-// fade or a screen transition. Fixed shapes keep their own layout (the booted wide_ui layouts, or the fitted 16:9
-// layouts' centred bands), and centred panels, text, prompts and HUD keep the fitted layout in every case.
-static void wonder_stretch_band(const Targets& at, const WonderBand& band, float& ui_x, float& ui_y,
-                                float& ui_left, float& ui_top, float& ui_key) {
-    ui_x = 1.0f, ui_left = 0.0f;
-    if (band.full_height) ui_y = 1.0f, ui_top = 0.0f;
-    ui_key = 1000.0f + 10.0f * ui_y + ui_top / std::max(1.0f, (float)at.height);   // (its own cache key)
 }
 
 // (private live-size spike) The game's 16:9 view in the picture (host/hos_main.c wonder_view_rect), asked once a frame.
@@ -6319,9 +6314,12 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     CmdBound& cb = bound();   // (once, as the pass)
     {   // (Wondershot live aspect) every applied aspect change (fixed aspect or Window resize) invalidates this thread's
         // cached layout state and the per-pass shape caches, so open menus and dialogue re-lay out on the next frame.
+        // (Its first observation is the boot itself: nothing cached yet, and a fresh wide boot keeps main's path.)
         static thread_local int aspect_seen = -1;
         const int aspect_gen = wonder_aspect_generation();
-        if (aspect_gen != aspect_seen) {
+        if (aspect_seen < 0) {
+            aspect_seen = aspect_gen;
+        } else if (aspect_gen != aspect_seen) {
             aspect_seen = aspect_gen;
             cb.dyn_valid = false;
             cb.dyn_fast.on = false;
@@ -6348,7 +6346,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         if (lw && lh && at.width >= lw && at.height >= lh && (uint32_t)s.viewport[0][2] == lw && (uint32_t)s.viewport[0][3] == lh)
             live_at.width = lw, live_at.height = lh;
     }
-    if (!mesh && code_key(p) == 0xb8137d604f8f3c66ULL && wonder_panel(s, p)) ps.wonder_course_intro = true;
+    const bool wide_fixed = !live && (uint64_t)live_at.width * 9 > (uint64_t)live_at.height * 16;
+    if (!mesh && !wide_fixed && code_key(p) == 0xb8137d604f8f3c66ULL && wonder_panel(s, p)) ps.wonder_course_intro = true;
     const float ui_scale = mesh ? 1.0f : wonder_ui_scale(s, live_at, p);
     float ui_shift = ui_scale < 1.0f ? ps.wonder_pause_left : 0.0f;
     if (ui_scale < 1.0f && code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 72, 72)) {
@@ -6406,7 +6405,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         ui_y = 1080.0f * k / (float)live_at.height;
         ui_key = -k;
     }
-    const bool intro_fitted = ps.wonder_course_intro && !mesh && ui_scale != 1.0f;
+    const bool intro_fitted = ps.wonder_course_intro && !mesh && ui_scale != 1.0f && !wide_fixed;
     const bool intro_full = intro_fitted && live_at.width * 9 <= live_at.height * 16;   // (4:3, tall: stretch with the footer)
     int intro_group = 0;
     if (intro_fitted) {
@@ -6421,7 +6420,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         ui_left = 0.0f;   // (its group is anchored at the wide canvas's left edge, as wide_ui's CourseIn panes are)
         ui_key += 7000.0f + 10.0f * intro_group;
     }
-    const bool map_hud = ui_scale != 1.0f && !top_left_hud && wonder_map_hud(ps, s, p);
+    const bool map_hud = ui_scale != 1.0f && !wide_fixed && !top_left_hud && wonder_map_hud(ps, s, p);
     if (map_hud) {
         const auto plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
         ui_left = plan.map_hud_x;
@@ -6448,7 +6447,11 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         // programs, not bands) stayed behind: a split group.
         WonderBand band;
         const bool band_hit = wonder_full_width_band(s, p, band);
-        if (band_hit) wonder_stretch_band(live_at, band, ui_x, ui_y, ui_left, ui_top, ui_key);
+        if (band_hit) {
+            ui_x = 1.0f, ui_left = 0.0f;
+            if (band.full_height) ui_y = 1.0f, ui_top = 0.0f;
+            ui_key = 1000.0f + 10.0f * ui_y + ui_top / std::max(1.0f, (float)live_at.height);   // (its own cache key)
+        }
         // (private live-size spike: A6, wonder_plan.h) The menu chrome docks to the window's edges, each group whole: a header
         // bar (a band whose top is the canvas's top) and the draws after it in its band (the title, its cached shadow) move to
         // the top edge; a footer bar and its prompts to the bottom edge, the prompts (its right half) also to the right edge.
@@ -6472,8 +6475,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     }
     // The World Map's bottom-right button prompts (and other fitted bottom-right prompt clusters without a footer bar)
     // dock to the picture's bottom-right corner, as wide_ui's WorldMapDisplay footer anchor and Window mode's menu chrome do.
-    if (!mesh && ui_scale != 1.0f && !top_left_hud && !map_hud && !pause_layout && !ps.wonder_dock && !ps.wonder_course_intro &&
-        wonder_native_ui_target(live_at)) {
+    if (!mesh && ui_scale != 1.0f && !wide_fixed && !top_left_hud && !map_hud && !pause_layout && !ps.wonder_dock &&
+        !ps.wonder_course_intro && wonder_native_ui_target(live_at)) {
         WonderBox prompt;
         if (wonder_layout_box(s, p, prompt) && prompt.x0 > 600.0f && prompt.y1 < -380.0f) {
             const auto plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
@@ -6500,8 +6503,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         ui_key = 4000.0f + 10.0f * details + ui_x + 0.001f * ui_y;
     }
     bool card_clip = false;
-    if ((live || ui_scale != 1.0f) && !mesh && !pause_layout && !top_left_hud && wonder_native_ui_target(live_at) &&
-        at.n && at.color[0]) {
+    if ((live || ui_scale != 1.0f) && !wide_fixed && !mesh && !pause_layout && !top_left_hud &&
+        wonder_native_ui_target(live_at) && at.n && at.color[0]) {
         auto& card = wonder_map_card();
         const auto frame = texture_frame_no();
         const auto target = at.color[0]->id;
@@ -6544,7 +6547,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     // tall window's canvas sits low in the window, and the open circle's corners above it were cut (build 4's probe: a band of
     // world over the circle).
     const bool iris_circle = code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 256, 256);
-    if (ui_scale != 1.0f && !top_left_hud && code_key(p) == 0x17eae0d5631a64d9ULL && (wonder_sampled_size(0, 8, 8) || iris_circle)) {
+    if (ui_scale != 1.0f && !wide_fixed && !top_left_hud && code_key(p) == 0x17eae0d5631a64d9ULL &&
+        (wonder_sampled_size(0, 8, 8) || iris_circle)) {
         float m[8]{}, q[4]{};
         const auto& u = s.ubo[0][0];
         widen = u.addr && u.size >= 0x220 && ub_read(u.addr + 0x40, m, sizeof m) && ub_read(u.addr + 0x210, q, sizeof q) &&
@@ -13805,7 +13809,9 @@ bool wonder_live_drawn_crop(uint64_t gpu, uint32_t tw, uint32_t th, const int cr
     static uint32_t was_t[2] = {0, 0};
     static int aspect_seen = -1;
     const int aspect_gen = wonder_aspect_generation();
-    if (aspect_gen != aspect_seen) {
+    if (aspect_seen < 0) {
+        aspect_seen = aspect_gen;
+    } else if (aspect_gen != aspect_seen) {
         aspect_seen = aspect_gen;
         for (WonderDrawnSlot& d : wonder_drawn) {
             d.gpu.store(0, std::memory_order_relaxed);

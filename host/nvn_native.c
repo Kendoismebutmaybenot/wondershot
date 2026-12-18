@@ -4153,6 +4153,7 @@ static void wonder_pool_retire_step(Ctx *c) {
 }
 
 uint64_t hos_wonder_aspect_target_now(void);
+int hos_wonder_live_requested(void);
 void hos_wonder_aspect_window_rebuild(uint64_t want, int ok);
 void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
     const uint64_t owner = c->x[19];
@@ -4163,7 +4164,7 @@ void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
         hos_log("live: window textures %ux%u at the first present", (unsigned)r, (unsigned)(r >> 32));
     }
     wonder_pool_retire_step(c);
-    const uint64_t want = hos_wonder_aspect_target_now();
+    const uint64_t want = hos_wonder_live_requested() ? hos_wonder_aspect_target_now() : 0;
     if (!want || (c->x[8] & 0xff) == 1) return;
     uint32_t w = (uint32_t)want, h = (uint32_t)(want >> 32);
     const uint32_t most = (uint32_t)rx_option(950, 0);

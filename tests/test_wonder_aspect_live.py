@@ -388,6 +388,21 @@ int main(void) {
     sp_size(stack, &sw, &sh);
     assert(size_of(sw, sh) == window_want);
 
+    // A fresh fixed wide boot leaves the live size hooks idle like main (no re-evaluate bit, requested size untouched).
+    boot("aspect=32:9\n", 2560, 1440, 0);
+    assert(!hos_wonder_live_requested());
+    {
+        uint8_t stack2[64], preset2[64];
+        Ctx c = make_ctx(stack2, preset2, 2560, 1440);
+        uint32_t w = 1234, h = 567;
+        memcpy(stack2 + 0x10, &w, 4), memcpy(stack2 + 0x14, &h, 4);
+        hos_wonder_live_force(&c);
+        assert(!(c.x[13] & 0x80000));
+        hos_wonder_live_size(&c);
+        sp_size(stack2, &w, &h);
+        assert(w == 1234 && h == 567);
+    }
+
     // wide_ui shapes (21:9, 32:9): a live change into either from a run that did not boot with that variant's wide UI
     // layouts keeps the restart prompt: the fitted 16:9 UI cannot replace the booted layout files. 16:9, 16:10, 4:3
     // and Window mode still apply live from a non-wide boot. A run that booted a wide variant keeps the restart prompt
@@ -858,6 +873,15 @@ int main() {
     assert(!wonder_panel(s, backdrop));
     model(0.5f, 1, 0, 0);
     assert(!wonder_panel(s, backdrop));
+    // A fresh fixed wide fitted shape keeps main's panel classification: any whole-canvas backdrop panel is a panel,
+    // and the course intro's zigzag strip is not specially classified.
+    sampled_mode = 0; model(1, 1, 0, 0); quad(1920, 440);
+    assert(wonder_panel(s, backdrop, true));
+    quad(1920, 1080);
+    assert(wonder_panel(s, backdrop, true));
+    sample(64, 64); model(1, 1, 0, 0); quad_at(1920, 32, -960, 0);
+    assert(!wonder_panel(s, backdrop, true));
+    sampled_mode = 0; model(1, 1, 0, 0); quad(1920, 1080);
     // Main-menu stripe.
     sampled_mode = 1; model(1, 1, 0, 400, -0.08716f);
     assert(wonder_panel(s, backdrop));
@@ -1008,8 +1032,11 @@ static Place baseline(const Targets& at, bool window_live) {
 static Place place_band(const NvnState& s, const Program& p, const Targets& at, bool window_live) {
     Place out = baseline(at, window_live);
     WonderBand band;
-    if (window_live && wonder_full_width_band(s, p, band))
-        wonder_stretch_band(at, band, out.x, out.y, out.left, out.top, out.key);
+    if (window_live && wonder_full_width_band(s, p, band)) {
+        out.x = 1.0f, out.left = 0.0f;
+        if (band.full_height) out.y = 1.0f, out.top = 0.0f;
+        out.key = 1000.0f + 10.0f * out.y + out.top / std::max(1.0f, (float)at.height);
+    }
     return out;
 }
 static void near(float a, float b) { assert(std::fabs(a - b) < 1e-3f); }
@@ -1193,16 +1220,42 @@ def main():
         raise SystemExit("FAIL: 32:9 wide UI canvas must match the generated 32x9 layout (3840)")
     if "fitted 16:9 UI layout" in host_src or "needs the wide UI layout and a restart" not in host_src:
         raise SystemExit("FAIL: a live change into a wide UI shape must keep the restart prompt")
+    wide_py = (ROOT / "nx2/wonder_wide.py").read_text(encoding="utf-8")
+    if ('MAP_LIVE = ((0x8085782C, 0xBD00B268, "hos_wonder_map_perspective_created"),\n'
+        '                (0x803FE37C, 0x3909A668, "hos_wonder_map_live_aspect"))') not in wide_py:
+        raise SystemExit("FAIL: the map live hooks must keep main's two-hook registration")
+    if "if ((hos_wonder_window_aspect || wonder_ui_projection_narrow) &&" not in host_src or \
+       "if (!hos_wonder_window_aspect && !wonder_ui_projection_narrow) return;" not in host_src:
+        raise SystemExit("FAIL: the map perspective hooks must leave a fresh wide fixed boot untouched")
+    if "const uint64_t window = hos_wonder_window_aspect ? hos_wonder_live_pixels() : 0;" not in host_src:
+        raise SystemExit("FAIL: the scene arena must not read a fresh fixed boot's client size")
+    if "const uint64_t want = hos_wonder_live_requested() ? hos_wonder_aspect_target_now() : 0;" not in \
+            (ROOT / "host/nvn_native.c").read_text(encoding="utf-8"):
+        raise SystemExit("FAIL: the window present rebuild must stay idle on a fresh fixed boot")
     out_src = (ROOT / "gpu/vk/menu/output.cpp").read_text(encoding="utf-8")
     if "Applies at once, except 21:9 and 32:9, which need a restart." not in out_src or "this shape need a restart." not in out_src:
         raise SystemExit("FAIL: Aspect ratio help/hint must say which changes are live and which need a restart")
     draw_src = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     if "if (live && ui_scale != 1.0f && !top_left_hud && !map_hud)" not in draw_src:
         raise SystemExit("FAIL: full-width Window-mode band layout is not gated on Window mode")
-    if "if (band_hit) wonder_stretch_band(live_at, band, ui_x, ui_y, ui_left, ui_top, ui_key);" not in draw_src:
-        raise SystemExit("FAIL: full-width bands are not stretched in the shared layout path")
+    if "if (band_hit) {" not in draw_src or "wonder_stretch_band" in draw_src:
+        raise SystemExit("FAIL: the full-width band layout must keep main's Window-only inline placement")
     if "wonder_stretches_wide_bands" in draw_src:
         raise SystemExit("FAIL: the removed live fixed-wide band stretch is still present")
+    if "const bool wide_fixed = !wonder_window_live() && (uint64_t)at.width * 9 > (uint64_t)at.height * 16;" not in draw_src or \
+       "const bool wide_fixed = !live && (uint64_t)live_at.width * 9 > (uint64_t)live_at.height * 16;" not in draw_src:
+        raise SystemExit("FAIL: fresh fixed wide shapes are not kept on main's fitted UI path")
+    if "if (wide_fixed) return 1.0f;" not in draw_src or \
+       "return wonder_panel(s, p, wide_fixed) ? 1.0f : (at.height * (16.0f / 9.0f)) / at.width;" not in draw_src or \
+       "if (main_wide) return x == 0.0f && y == 0.0f && model[0] == 1.0f && model[5] == 1.0f;" not in draw_src:
+        raise SystemExit("FAIL: a fresh fixed wide fitted shape does not use main's panel and card scale rules")
+    if "if (!mesh && !wide_fixed && code_key(p) == 0xb8137d604f8f3c66ULL && wonder_panel(s, p)) ps.wonder_course_intro = true;" not in draw_src or \
+       "const bool intro_fitted = ps.wonder_course_intro && !mesh && ui_scale != 1.0f && !wide_fixed;" not in draw_src or \
+       "const bool map_hud = ui_scale != 1.0f && !wide_fixed && !top_left_hud && wonder_map_hud(ps, s, p);" not in draw_src or \
+       "if (!mesh && ui_scale != 1.0f && !wide_fixed && !top_left_hud && !map_hud && !pause_layout && !ps.wonder_dock &&" not in draw_src or \
+       "if ((live || ui_scale != 1.0f) && !wide_fixed && !mesh && !pause_layout && !top_left_hud &&" not in draw_src or \
+       "if (ui_scale != 1.0f && !wide_fixed && !top_left_hud && code_key(p) == 0x17eae0d5631a64d9ULL &&" not in draw_src:
+        raise SystemExit("FAIL: fitted wide course-intro, map card, prompt or iris layout is not gated off a fresh wide boot")
     if "0x88273b441f2a9230ULL" in (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: the map card's badge detail must use the card viewport, not the pause-clip push")
     if "const bool map_card_badge = code_key(p) == 0x88273b441f2a9230ULL;" not in draw_src or \
@@ -1217,10 +1270,6 @@ def main():
         raise SystemExit("FAIL: course-intro groups are not classified by material, independent of their slide")
     if "&& prompt.x0 > 600.0f && prompt.y1 < -380.0f)" not in draw_src:
         raise SystemExit("FAIL: fitted bottom-right prompts are not docked to the picture corner")
-    if "if ((live || ui_scale != 1.0f) && !mesh && !pause_layout && !top_left_hud && wonder_native_ui_target(live_at) &&" not in draw_src:
-        raise SystemExit("FAIL: the map card relocation does not cover fitted live shapes")
-    if "if (ui_scale != 1.0f && !top_left_hud && code_key(p) == 0x17eae0d5631a64d9ULL && (wonder_sampled_size(0, 8, 8) || iris_circle))" not in draw_src:
-        raise SystemExit("FAIL: the iris widen clip does not cover fitted fixed shapes")
     pc_menu = (ROOT / "host/wonder_pc_menu.c").read_text(encoding="utf-8")
     if "static uint64_t pcm_items_hash(" not in pc_menu or "h != pcm_items_seen" not in pc_menu:
         raise SystemExit("FAIL: PC Settings does not refresh shown rows changed from the Insert menu")

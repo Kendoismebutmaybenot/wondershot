@@ -68,8 +68,9 @@ def install(lifter, image, build_id):
         for pc, _, code in ARENA:
             lifter.after[pc] = code
 
-    # Refresh the camera projection's aspect before it is copied into the render view.
-    MAP_LIVE = ((0x803FE37C, 0x3909A668, "hos_wonder_map_live_aspect"),)
+    # Track the map camera's instance and refresh it before copying to the render view.
+    MAP_LIVE = ((0x8085782C, 0xBD00B268, "hos_wonder_map_perspective_created"),
+                (0x803FE37C, 0x3909A668, "hos_wonder_map_live_aspect"))
     if all(image.word(pc) == word for pc, word, _ in MAP_LIVE):
         for pc, _, fn in MAP_LIVE:
             lifter.after[pc] = f"{{ extern void {fn}(Ctx *); {fn}(c); }}"
