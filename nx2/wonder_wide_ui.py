@@ -5,7 +5,8 @@ Changes to each Switch 2 Edition layout:
 - its canvas (the lyt1 size the game builds the UI's projection from) takes the screen's shape: wider
   variants widen the canvas, taller variants (4:3, 16:10) keep 1920 wide and raise it to 1440 or 1200;
 - backgrounds, bars, fades and wipes that span the 16:9 canvas are made as wide (wider variants) or as
-  tall (taller variants) as the new one;
+  tall (taller variants) as the new one; painted tall pictures keep their proportions by scaling both
+  axes uniformly and cropping the extra width at the sides;
 - a screen capture (wipes, zooms, blurred backdrops) takes the whole canvas and is shown at the same size;
 - a scissor that spans the 16:9 canvas (the course card, banners) clips at the new one's edges;
 - what sits at a side of the screen gets a parent pane that moves it out to that side (wider variants).
@@ -155,41 +156,61 @@ ANCHOR = {
                             ("N_OverlapArea01", 1), ("N_BestScore", 1)),
 }
 
-# Taller variants (4:3, 16:10): full-height backgrounds, captures, fades, wipes and full-height side panels
+# Taller variants (4:3, 16:10): full-height backgrounds, captures, fades, wipes, patterns and 9-slice frames
 # that take the taller canvas's height. Each pane's height is multiplied by canvas_h / 1080; a pane held by
 # its top or bottom edge also moves half the added height so that edge stays on the taller canvas's edge.
+# Painted pictures and the patterns whose cells the stretch would visibly distort are in TALL_COVER instead.
 TALL_STRETCH = {
-    "Boot": ("P_BG",),
     "CmnOnUIBlurBg": ("P_Dot",),
+    # the backdrop is the same check pattern in all states; only the state tint animates
     "ControlGuide": ("P_BG",),
-    "CourseIn": ("P_BG",),
-    "CourseOut": ("P_BG_00",),
     "FadeBlack": ("P_Fade",),
     "FadeBlackDemo": ("P_Fade",),
     "FadeWhite": ("P_Fade",),
     "FadeWhiteDemo": ("P_Fade",),
     # the right-hand lift-gauge strip: its backdrop spans the screen height, while its markers stay centred
     "GameDisplayLift": ("P_CapUse", "P_Under"),
-    "GameOver": ("P_BG",),
-    "GrandWorldMap": ("P_GrandWorldMap",),
     "KakashiGet": ("P_Dot",),
     "MainMenu": ("P_Dot",),
-    "MissZanki": ("P_BG",),
+    # the check pattern fills the menu; there is no picture to distort
     "Option": ("P_BG",),
-    "Pause": ("P_BGLeft",),
+    # a 9-slice border/glow: keeping its frame flush to the screen edges matters more than its aspect
     "RescueFrame": ("W_Frame",),
     "TalkFlowerCutIn": ("W_Glow",),
     "TitleBlurBG": ("P_Mask",),
-    # The title's tiling pattern and key-art panels cover the whole canvas height; the logo and menu prompts
+    # The title's tiling pattern and shadow panels cover the whole canvas height; the logo and menu prompts
     # stay at their 16:9 sizes, with the version and prompts anchored to the top/bottom edges in ANCHOR_Y.
-    "Title": ("P_NormalSh", "P_NormalPtn", "P_PtnCompleteSh", "P_PtnComplete",
-              "P_SpredPtn", "P_SpredBG", "P_NormalBG"),
+    "Title": ("P_NormalSh", "P_NormalPtn", "P_PtnCompleteSh", "P_PtnComplete", "P_SpredPtn"),
     "WipeToDown": ("P_WipeToDown",),
     "WipeToLeft": ("P_WipeToLeft",),
     "WipeToRight": ("P_WipeToLeft",),
     "WipeToUp": ("P_WipeToUp",),
     "WipeWarp": ("P_WipeToUp",),
 }
+# Taller variants' full-screen painted/patterned backgrounds: scale both axes by canvas_h / 1080 ("cover")
+# so proportions stay right, keeping the composition centred and cropping the extra width at the screen
+# sides. The title's two key-art halves are one composition and share its horizontal pan (TALL_TITLE_PAN);
+# Pause's left panel is pinned to the screen's left edge so its menu stays over it while the hidden overlap
+# grows behind the right panels. GrandWorldMap also scales its overlay objects and keeps the world-name
+# labels readable.
+TALL_COVER = {
+    "Boot": ("P_BG",),
+    "CourseIn": ("P_BG",),
+    "CourseOut": ("P_BG_00",),
+    "GameOver": ("P_BG",),
+    "GrandWorldMap": ("P_GrandWorldMap",),
+    "MissZanki": ("P_BG",),
+    "Pause": ("P_BGLeft",),
+    "Title": ("P_NormalBG", "P_SpredBG"),
+}
+# Horizontal pan of the scaled title composition, in screen units, so the asymmetric crop keeps the
+# characters near the right-hand panel's outer edge: 4:3 crops 320+160 original units left/right, 16:10
+# crops 64+128. Keyed by canvas height.
+TALL_TITLE_PAN = {
+    1440.0: -320.0 / 3.0,
+    1200.0: 320.0 / 9.0,
+}
+WORLD_NAME_MARGIN = 16.0
 # In a layout with no table of its own, a full-height backdrop picture/window is stretched too (the vertical
 # counterpart of BACKDROP).
 TALL_BACKDROP = re.compile(r"[PW]_(BG|Bg|Header|Footer|Fade|Wipe|CapUse|CapBGUse|Dot|Garland|ColorBar|"
@@ -504,6 +525,8 @@ def stretch_panes(name, layout, factor, shift, missing, done=()):
     """Taller variants' full-height backgrounds/wipes: the explicit TALL_STRETCH panes, or for a layout with no
     table of its own any full-height backdrop picture/window."""
     wanted = TALL_STRETCH.get(name)
+    if wanted is None and name in TALL_COVER:
+        return   # cover-only layout: do not let the generic backdrop rule stretch its picture too
     explicit = wanted is not None
     found = set()
     for at, tag, _ in sections(layout):
@@ -522,6 +545,59 @@ def stretch_panes(name, layout, factor, shift, missing, done=()):
         stretch_height(layout, at, height, factor, shift)
     if explicit:
         missing += ["%s/%s" % (name, p) for p in wanted if p not in found]
+
+
+def cover_pane(layout, at, factor, shift):
+    """Scales a picture uniformly in both axes; a top/bottom edge also moves so it stays on the taller canvas."""
+    width, height = struct.unpack_from("<ff", layout, at + 0x4C)
+    struct.pack_into("<f", layout, at + 0x50, height * factor)
+    struct.pack_into("<f", layout, at + 0x4C, width * factor)
+    origin_y = (layout[at + 9] >> 2) & 3
+    if origin_y and height >= 1000.0:
+        y = struct.unpack_from("<f", layout, at + 0x30)[0]
+        struct.pack_into("<f", layout, at + 0x30, y + shift if origin_y == 1 else y - shift)
+
+
+def cover_panes(name, layout, factor, shift, missing, done=()):
+    """Taller variants' full-screen backgrounds (TALL_COVER): scale both axes by canvas_h / 1080 and crop the
+    extra width at the screen sides. The title halves also move by the shared pan that keeps its key art."""
+    wanted = TALL_COVER.get(name)
+    if wanted is None:
+        return
+    pan = TALL_TITLE_PAN.get(float(round(1080.0 * factor)), 0.0) if name == "Title" else 0.0
+    found = set()
+    for at, tag, _ in sections(layout):
+        if tag not in (b"pic1", b"wnd1"):
+            continue
+        pane = pane_name(layout, at)
+        if pane not in wanted:
+            continue
+        found.add(pane)
+        if pane in done:
+            continue
+        cover_pane(layout, at, factor, shift)
+        if name == "Title":
+            x = struct.unpack_from("<f", layout, at + 0x2C)[0]
+            struct.pack_into("<f", layout, at + 0x2C, x * factor + pan)
+    missing += ["%s/%s" % (name, p) for p in wanted if p not in found]
+
+
+def cover_world_map_objects(layout, factor):
+    """GrandWorldMap's frames, arrow cursor and world-name parts are layout panes under N_Objects, siblings
+    of the map picture. Scale that parent so all their positions and sizes follow the enlarged map (and its
+    animations); keep the world-name labels at their readable 16:9 size, clamped inside the screen margins."""
+    for at, tag, _ in sections(layout):
+        if tag == b"pan1" and pane_name(layout, at) == "N_Objects":
+            sx, sy = struct.unpack_from("<ff", layout, at + 0x44)
+            struct.pack_into("<ff", layout, at + 0x44, sx * factor, sy * factor)
+        elif tag == b"prt1" and pane_name(layout, at).startswith("L_WorldName"):
+            sx, sy = struct.unpack_from("<ff", layout, at + 0x44)
+            struct.pack_into("<ff", layout, at + 0x44, sx / factor, sy / factor)
+            x = struct.unpack_from("<f", layout, at + 0x2C)[0]
+            width = struct.unpack_from("<f", layout, at + 0x4C)[0]
+            half = abs(width * sx) / 2.0
+            limit = 960.0 - WORLD_NAME_MARGIN - half
+            struct.pack_into("<f", layout, at + 0x2C, max(-limit, min(limit, x * factor)) / factor)
 
 
 def anchor_y(name, layout, shift, missing):
@@ -683,6 +759,9 @@ def patch_archive_tall(name, archive, aspect, missing):
         captures = stretch_captures(layout, factor, shift)
         if entry == "blyt/%s.bflyt" % name:
             stretch_panes(name, layout, factor, shift, missing, captures)
+            cover_panes(name, layout, factor, shift, missing, captures)
+            if name == "GrandWorldMap":
+                cover_world_map_objects(layout, factor)
             layout = anchor_y(name, layout, shift, missing)
             if name == "WipeCourseIn":
                 widen_wipe_window(old, layout, wipe_geom)

@@ -17,11 +17,12 @@ def section(tag, body):
     return tag + struct.pack("<I", 8 + len(body)) + body
 
 
-def pane(tag, name, x=0.0, width=30.0, origin=0, y=0.0, height=40.0, align=None):
+def pane(tag, name, x=0.0, width=30.0, origin=0, y=0.0, height=40.0, align=None, scale=(1.0, 1.0)):
     body = bytearray(0x4C)
     body[1] = origin if align is None else align
     body[4:28] = name.encode().ljust(24, b"\0")
     struct.pack_into("<ff", body, 0x24, x, y)
+    struct.pack_into("<ff", body, 0x3C, scale[0], scale[1])
     struct.pack_into("<ff", body, 0x44, width, height)
     return section(tag, bytes(body))
 
@@ -354,6 +355,84 @@ def main():
         assert got["panes"]["N_Cap"][2:] == (1920.0, canvas_h)
         assert got["panes"]["P_CapUse"][2:] == (1920.0, canvas_h)
 
+        # Taller painted full-screen pictures scale in both axes by canvas_h / 1080 ("cover"): the
+        # proportions stay right and the screen crops the excess width instead of stretching the picture.
+        factor = canvas_h / 1080.0
+        for layout_name, pane_name in (("Boot", "P_BG"), ("CourseIn", "P_BG"), ("CourseOut", "P_BG_00"),
+                                       ("GameOver", "P_BG"), ("MissZanki", "P_BG")):
+            cover = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                            pane(b"pic1", pane_name, width=1920.0, height=1080.0), end])
+            got = read_tall(only_layout(ui.patch_archive(layout_name, sarc("blyt/%s.bflyt" % layout_name, cover),
+                                                         aspect, aspect, []), "blyt/%s.bflyt" % layout_name))
+            got_pane = got["panes"][pane_name]
+            assert got_pane[:2] == (0.0, 0.0) and abs(got_pane[2] - 1920.0 * factor) < 1e-3 \
+                and abs(got_pane[3] - 1080.0 * factor) < 1e-3, layout_name
+
+        # The title's two key-art halves share the pan-and-scan offset that keeps the right-hand art in view,
+        # while its decorative tiling patterns still stretch.
+        title = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                        pane(b"pic1", "P_NormalBG", x=-960.0, width=1742.0, height=1620.0, origin=1),
+                        pane(b"pic1", "P_SpredBG", x=960.0, width=1138.0, height=1620.0, origin=2),
+                        pane(b"pic1", "P_NormalPtn", width=1920.0, height=1080.0), end])
+        got = read_tall(only_layout(ui.patch_archive("Title", sarc("blyt/Title.bflyt", title), aspect, aspect, []),
+                                    "blyt/Title.bflyt"))
+        pan = ui.TALL_TITLE_PAN[canvas_h]
+        for pane_name, old_x, width in (("P_NormalBG", -960.0, 1742.0), ("P_SpredBG", 960.0, 1138.0)):
+            x, y, w, h = got["panes"][pane_name]
+            assert abs(x - (old_x * factor + pan)) < 1e-4 and y == 0.0
+            assert abs(w - width * factor) < 1e-4 and abs(h - 1620.0 * factor) < 1e-4
+        assert got["panes"]["P_NormalPtn"] == (0.0, 0.0, 1920.0, canvas_h)
+
+        # Pause's left panel stays pinned to the screen's left edge, so its menu container does not move.
+        pause = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                        pane(b"pan1", "N_Left", x=-960.0), start,
+                        pane(b"pic1", "P_BGLeft", width=668.0, height=1080.0, origin=1), start,
+                        pane(b"pan1", "N_BGLeftPos", x=334.0), end, end,
+                        pane(b"pan1", "N_Right", x=960.0), end])
+        got = read_tall(only_layout(ui.patch_archive("Pause", sarc("blyt/Pause.bflyt", pause), aspect, aspect, []),
+                                    "blyt/Pause.bflyt"))
+        bgleft = got["panes"]["P_BGLeft"]
+        assert bgleft[:2] == (0.0, 0.0) and abs(bgleft[2] - 668.0 * factor) < 1e-3 \
+            and abs(bgleft[3] - 1080.0 * factor) < 1e-3
+        assert got["panes"]["N_BGLeftPos"][0] == 334.0
+
+        # 9-slice frame/glow windows and generic pattern backdrops still stretch only their height.
+        for layout_name, pane_name in (("RescueFrame", "W_Frame"), ("TalkFlowerCutIn", "W_Glow")):
+            frame = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                            pane(b"wnd1", pane_name, width=1920.0, height=1080.0), end])
+            got = read_tall(only_layout(ui.patch_archive(layout_name, sarc("blyt/%s.bflyt" % layout_name, frame),
+                                                         aspect, aspect, []), "blyt/%s.bflyt" % layout_name))
+            assert got["panes"][pane_name] == (0.0, 0.0, 1920.0, canvas_h), layout_name
+        backdrop = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                           pane(b"pic1", "P_BG", width=1920.0, height=1080.0), end])
+        got = read_tall(only_layout(ui.patch_archive("NewTallBackdrop", sarc("blyt/NewTallBackdrop.bflyt", backdrop),
+                                                     aspect, aspect, []), "blyt/NewTallBackdrop.bflyt"))
+        assert got["panes"]["P_BG"] == (0.0, 0.0, 1920.0, canvas_h)
+
+        # GrandWorldMap's pictures and layout-authored overlays (frames, arrow, world names) scale together:
+        # N_Objects carries the scale to the children, while the world-name parts keep their 16:9 size and
+        # are clamped inside the screen margins so the outer labels remain readable.
+        world = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                        pane(b"pic1", "P_GrandWorldMap", width=1920.0, height=1080.0),
+                        pane(b"pan1", "N_Objects"), start,
+                        pane(b"pic1", "P_Arrow", width=140.0, height=80.0),
+                        pane(b"prt1", "L_WorldName00", x=-510.0, width=496.0),
+                        pane(b"prt1", "L_WorldName03", x=652.0, width=496.0),
+                        pane(b"prt1", "L_WorldName07", x=-690.0, width=496.0), end, end])
+        got = read_tall(only_layout(ui.patch_archive("GrandWorldMap", sarc("blyt/GrandWorldMap.bflyt", world),
+                                                     aspect, aspect, []), "blyt/GrandWorldMap.bflyt"))
+        map_pane = got["panes"]["P_GrandWorldMap"]
+        assert map_pane[:2] == (0.0, 0.0) and abs(map_pane[2] - 1920.0 * factor) < 1e-3 \
+            and abs(map_pane[3] - 1080.0 * factor) < 1e-3
+        assert all(abs(v - factor) < 1e-6 for v in got["scales"]["N_Objects"])
+        assert got["scales"]["P_Arrow"] == (1.0, 1.0)
+        limit = 960.0 - ui.WORLD_NAME_MARGIN - 496.0 / 2.0
+        for label, old_x in (("L_WorldName00", -510.0), ("L_WorldName03", 652.0), ("L_WorldName07", -690.0)):
+            assert abs(got["scales"][label][0] - 1.0 / factor) < 1e-6
+            assert abs(got["scales"][label][1] - 1.0 / factor) < 1e-6
+            expected_x = max(-limit, min(limit, old_x * factor)) / factor
+            assert abs(got["panes"][label][0] - expected_x) < 1e-4, label
+
         # a scissor spanning the 16:9 canvas height is scaled vertically by a parent wrapper; the contents get the
         # inverse scale inside so their 16:9 size and place stay (the vertical counterpart of widen_scissors)
         card_tall = layout([pane(b"pan1", "RootPane", width=1920.0), start,
@@ -362,7 +441,6 @@ def main():
         out = only_layout(ui.patch_archive("CardTall", sarc("blyt/CardTall.bflyt", card_tall), aspect, aspect, []),
                           "blyt/CardTall.bflyt")
         got = read_tall(out)
-        factor = canvas_h / 1080.0
         assert got["canvas"] == (1920.0, canvas_h)
         assert got["scales"]["UWS_S_All"][0] == 1.0 and abs(got["scales"]["UWS_S_All"][1] - factor) < 1e-6
         assert got["scales"]["UWI_S_All"][0] == 1.0
