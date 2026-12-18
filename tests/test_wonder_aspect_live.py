@@ -80,14 +80,14 @@ static int test_ui_narrow(void) { return wonder_ui_projection_narrow; }
 static int test_variant(unsigned w, unsigned h) { return wonder_wide_ui_variant_for(w, h); }
 static const char *test_variant_folder(int v) { return wonder_wide_ui_folder(v); }
 static const char *test_variant_shape(int v) { return wonder_wide_ui_shape(v); }
-static const size_t view_at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570};
-static const float view_stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f};
+static const size_t view_at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570, 0x2c722f4};
+static const float view_stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f, 8.000002f};
 static int test_no_hooks;
 static void init_image(void) {
     memset(memory, 0, sizeof memory);
     uint32_t original = 0x3fe38e3b;
     memcpy(memory + 0x2c71b14, &original, 4);
-    for (int i = 0; i < 5; i++) memcpy(memory + view_at[i], &view_stock[i], 4);
+    for (int i = 0; i < 6; i++) memcpy(memory + view_at[i], &view_stock[i], 4);
     if (!test_no_hooks) {
         const size_t at[] = {0x98a5a4, 0x4f43a4, 0x98a690, 0x1525b0, 0x889c20};
         const uint32_t word[] = {0xAA0003F3u, 0xF85E03A8u, 0xF9552A69u, 0xD503237Fu, 0xD503237Fu};
@@ -100,6 +100,7 @@ static void set_options(const char *text) {
     fputs(text, f);
     fclose(f);
 }
+static void check_backdrop_zoom_now(void);
 static void boot(const char *options, unsigned base_w, unsigned base_h, uint64_t window_px) {
     init_image();
     if (options) set_options(options);
@@ -115,13 +116,14 @@ static void boot(const char *options, unsigned base_w, unsigned base_h, uint64_t
     wonder_wide_init(sizeof memory, base_w, base_h);
     assert(hos_wonder_wide_size);
     test_ready = hos_wonder_wide_size;
+    check_backdrop_zoom_now();
 }
 typedef struct {
     uint64_t wide, wide_out, apply, apply_win;
     float wide_ratio, aspect_ratio, view_w, view_h, tall, view_ratio;
     uint32_t gen;
     uint8_t ratio_word[4];
-    uint8_t views[5][4];
+    uint8_t views[6][4];
 } Snap;
 static Snap snap(void) {
     Snap s;
@@ -132,8 +134,26 @@ static Snap snap(void) {
     s.tall = wonder_tall_scale; s.view_ratio = wonder_view_ratio;
     s.gen = wonder_aspect_gen;
     memcpy(s.ratio_word, memory + 0x2c71b14, 4);
-    for (int i = 0; i < 5; i++) memcpy(s.views[i], memory + view_at[i], 4);
+    for (int i = 0; i < 6; i++) memcpy(s.views[i], memory + view_at[i], 4);
     return s;
+}
+/* The DeadLine/Naraku backdrop reads the patched view width and zoom-width margin; its zoomed width and unchanged
+   vertical span cover each applied ultrawide shape, while 16:9 and tall pictures keep the shipped 16:9 ratio. */
+static void check_backdrop_zoom_now(void) {
+    const float factor = hos_wonder_view_factor(wonder_view_ratio);
+    float view_w, zoom_w;
+    memcpy(&view_w, memory + view_at[0], 4);
+    memcpy(&zoom_w, memory + view_at[5], 4);
+    assert(fabsf(view_w - view_stock[0] * factor) < 0.0002f);
+    assert(fabsf(zoom_w - view_stock[5] * factor) < 0.0002f);
+    const float want_aspect = factor > 1.01f ? wonder_view_ratio : 16.0f / 9.0f;
+    for (int step = 0; step <= 4; step++) {
+        const float zoom = step * 0.25f;
+        const float width = view_w + zoom_w * zoom;
+        const float height = 15.5f + 4.5f * zoom;
+        assert(fabsf(width / height - want_aspect) < 0.0005f);
+        assert(width >= view_w);
+    }
 }
 static int snap_equal(const Snap *a, const Snap *b, int with_applied) {
     if (a->wide != b->wide || a->wide_out != b->wide_out || a->wide_ratio != b->wide_ratio ||
@@ -167,6 +187,7 @@ static void do_live_size(uint8_t stack[64], int force) {
         assert(c.x[13] & 0x80000);
     }
     hos_wonder_live_size(&c);
+    check_backdrop_zoom_now();
 }
 static void apply_fixed(double ratio) {
     assert(hos_wonder_aspect_set(0, ratio) == 1);
@@ -321,7 +342,7 @@ int main(void) {
     const Snap wide_boot = snap();
     test_log[0] = 0;
     apply_fixed(12.0 / 5.0);
-    assert(strstr(test_log, "live: view widths 5 of 5 rewiden (ratio 2.3889 -> 2.4000, factor 1.3500)"));
+    assert(strstr(test_log, "live: view widths 6 of 6 rewiden (ratio 2.3889 -> 2.4000, factor 1.3500)"));
     assert(test_ui_narrow() == 0);   // (wide layouts keep the game's 16:9 projection for the wider picture)
     assert(hos_wonder_wide_size == size_of(3456, 1440));
     apply_fixed(43.0 / 18.0);

@@ -204,20 +204,20 @@ static void check_ui_init(void) {
 /* The gameplay view's own 16:9 constants follow the picture, only when they hold the build's values. */
 static void check_view(void) {
     static uint8_t image[0x3aa0570 + 4];
-    const size_t at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570};
-    const float stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f};
-    const float ratios[] = {64.0f / 27, 43.0f / 18, 12.0f / 5, 32.0f / 9};
-    for (int r = 0; r < 4; r++) {
-        for (int i = 0; i < 5; i++) memcpy(image + at[i], &stock[i], 4);
-        assert(hos_wonder_widen_view(image, sizeof image, ratios[r]) == 5);
-        for (int i = 0; i < 5; i++) {
+    const size_t at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570, 0x2c722f4};
+    const float stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f, 8.000002f};
+    const float ratios[] = {64.0f / 27, 21.0f / 9, 43.0f / 18, 12.0f / 5, 32.0f / 9};
+    for (int r = 0; r < 5; r++) {
+        for (int i = 0; i < 6; i++) memcpy(image + at[i], &stock[i], 4);
+        assert(hos_wonder_widen_view(image, sizeof image, ratios[r]) == 6);
+        for (int i = 0; i < 6; i++) {
             float got;
             memcpy(&got, image + at[i], 4);
             assert(fabsf(got - stock[i] * ratios[r] / (16.0f / 9)) < 0.0001f);
         }
         assert(hos_wonder_widen_view(image, sizeof image, ratios[r]) == 0);   /* not widened twice */
     }
-    for (int i = 0; i < 5; i++) memcpy(image + at[i], &stock[i], 4);
+    for (int i = 0; i < 6; i++) memcpy(image + at[i], &stock[i], 4);
     assert(hos_wonder_widen_view(image, sizeof image, 16.0f / 9) == 0);
     assert(hos_wonder_widen_view(image, sizeof image, 4.0f / 3) == 0);
     assert(hos_wonder_widen_view(image, 0x2c72000, 12.0f / 5) == 0);
@@ -225,18 +225,55 @@ static void check_view(void) {
     float was = 16.0f / 9;
     const float steps[] = {43.0f / 18, 32.0f / 9, 9.0f / 16};
     for (int s = 0; s < 3; s++) {
-        assert(hos_wonder_rewiden_view(image, sizeof image, was, steps[s]) == 5);
-        for (int i = 0; i < 5; i++) {
+        assert(hos_wonder_rewiden_view(image, sizeof image, was, steps[s]) == 6);
+        for (int i = 0; i < 6; i++) {
             float got;
             memcpy(&got, image + at[i], 4);
             assert(fabsf(got - stock[i] * hos_wonder_view_factor(steps[s])) < 0.0001f);
         }
         was = steps[s];
     }
-    for (int i = 0; i < 5; i++) assert(!memcmp(image + at[i], &stock[i], 4));
+    for (int i = 0; i < 6; i++) assert(!memcmp(image + at[i], &stock[i], 4));
+}
+/* DeadLine/Naraku backdrop: width = (viewW + zoomW * zoom) * scale and height = (15.5 + 4.5 * zoom) * scale.
+   Widening both terms keeps width / height at the screen's shape for every zoom step, covering 21:9 and 32:9 without
+   side gaps, while 16:9 and tall pictures keep the shipped constants. */
+static void check_backdrop_zoom(void) {
+    static uint8_t image[0x3aa0570 + 4];
+    const size_t view_at = 0x2c72098, zoom_at = 0x2c722f4;
+    const uint32_t view_stock_bits = 0x41dc71c9u, zoom_stock_bits = 0x41000002u;
+    float view_stock, zoom_stock;
+    memcpy(&view_stock, &view_stock_bits, 4);
+    memcpy(&zoom_stock, &zoom_stock_bits, 4);
+    const float ratios[] = {16.0f / 9.0f, 21.0f / 9.0f, 32.0f / 9.0f};
+    for (int r = 0; r < 3; r++) {
+        memcpy(image + view_at, &view_stock, 4);
+        memcpy(image + zoom_at, &zoom_stock, 4);
+        assert(hos_wonder_widen_view(image, sizeof image, ratios[r]) == (r == 0 ? 0 : 2));
+        if (r == 0) {
+            assert(!memcmp(image + view_at, &view_stock_bits, 4));
+            assert(!memcmp(image + zoom_at, &zoom_stock_bits, 4));
+        }
+        float view_w, zoom_w;
+        memcpy(&view_w, image + view_at, 4);
+        memcpy(&zoom_w, image + zoom_at, 4);
+        for (int step = 0; step <= 4; step++) {
+            const float zoom = step * 0.25f;
+            const float width = view_w + zoom_w * zoom;
+            const float height = 15.5f + 4.5f * zoom;
+            assert(fabsf(width / height - ratios[r]) < 0.0005f);
+            assert(width >= view_w);
+        }
+    }
+    memcpy(image + view_at, &view_stock, 4);
+    memcpy(image + zoom_at, &zoom_stock, 4);
+    assert(hos_wonder_widen_view(image, sizeof image, 4.0f / 3.0f) == 0);
+    assert(!memcmp(image + view_at, &view_stock_bits, 4));
+    assert(!memcmp(image + zoom_at, &zoom_stock_bits, 4));
 }
 int main(void) {
     check_view();
+    check_backdrop_zoom();
     set_arena_hooks(1);
     assert(!hos_wonder_window_aspect && wonder_tall_scale == 1.0f && wonder_view_ratio > 0);
     check(1920, 1080, 0, 5120, 2160, 1920, 1080);

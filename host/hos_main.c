@@ -2128,7 +2128,7 @@ static void wonder_aspect_commit(uint32_t w, uint32_t h, int window_mode) {
     }
     wonder_aspect_last_rewiden = rewiden;
     if (__atomic_load_n(&wonder_aspect_gen, __ATOMIC_RELAXED) != 0)   /* (a live change, not the boot call) */
-        hos_log("live: view widths %d of 5 rewiden (ratio %.4f -> %.4f, factor %.4f)",
+        hos_log("live: view widths %d of 6 rewiden (ratio %.4f -> %.4f, factor %.4f)",
                 rewiden, (double)was_ratio, (double)ratio, (double)hos_wonder_view_factor(ratio));
     else
         (void)rewiden;   /* (a build whose hos_log is compiled out, as the tests' fixture does) */

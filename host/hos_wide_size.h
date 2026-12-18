@@ -132,15 +132,18 @@ static inline void hos_wonder_output_picture(unsigned out_w, unsigned out_h, uns
 /* Besides the cameras' aspect float, Wonder's game logic holds its 16:9 view of 27.5556 x 15.5 units as
    constants of their own (the camera's view rectangle, what counts as on screen, where players are held
    inside it): widened by the same factor as the picture, or everything in the sides is treated as off screen
-   and appears late (Wondershot #44). Offsets in the main module's image; each is changed only when it still
-   holds the build's own value. A screen no wider than 16:9 keeps them. Returns how many were widened. */
+   and appears late (Wondershot #44). The DeadLine/Naraku backdrop's extra width per zoom step (8.000002 =
+   4.5 * 16:9) scales with them too, so its width stays the height times the screen's shape at every zoom
+   instead of keeping its 16:9 margin and leaving side gaps on an ultrawide screen. Offsets in the main
+   module's image; each is changed only when it still holds the build's own value. A screen no wider than
+   16:9 keeps them. Returns how many were widened. */
 static inline float hos_wonder_view_factor(float ratio) {
     const float factor = ratio / (16.0f / 9.0f);
     return factor > 1.01f ? factor : 1.0f;
 }
 
-/* From the view widths of `was` (16:9: the shipped ones) to those of `ratio`: Window mode changes shape while
-   the game runs. Returns how many changed. */
+/* From the view constants of `was` (16:9: the shipped ones) to those of `ratio`: Window mode changes shape
+   while the game runs. Returns how many changed. */
 static inline int hos_wonder_rewiden_view(uint8_t *image, size_t size, float was, float ratio) {
     static const struct { size_t offset; uint32_t original; } sites[] = {
         {0x2c72098, 0x41dc71c9},   /* 27.5556, the view's width */
@@ -148,6 +151,7 @@ static inline int hos_wonder_rewiden_view(uint8_t *image, size_t size, float was
         {0x2c72234, 0x415c71c9},   /* 13.7778, its right edge */
         {0x3aa0568, 0x41dc71c9},   /* the default view size, {27.5556, 15.5} twice */
         {0x3aa0570, 0x41dc71c9},
+        {0x2c722f4, 0x41000002},   /* 8.000002, extra width per zoom step (4.5 * 16:9) */
     };
     const float from = hos_wonder_view_factor(was), factor = hos_wonder_view_factor(ratio);
     int widened = 0;
