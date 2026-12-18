@@ -60,6 +60,74 @@ def only_layout(archive, name):
     return next(archive[start:end] for entry, _, start, end in ui.sarc_nodes(archive) if entry == name)
 
 
+def only_entry(archive, name):
+    return next(archive[start:end] for entry, _, start, end in ui.sarc_nodes(archive) if entry == name)
+
+
+def sarc_many(files):
+    names, placed, data = bytearray(), [], bytearray()
+    for name, blob in files:
+        offset = len(names)
+        names += name.encode() + b"\0"
+        names += b"\0" * (-len(names) % 4)
+        start = len(data)
+        data += blob
+        data += b"\0" * (-len(data) % 0x10)
+        placed.append((offset, start, start + len(blob)))
+    start = (0x20 + 0x10 * len(placed) + 8 + len(names) + 0xFF) & ~0xFF
+    head = struct.pack("<4sHHIII", b"SARC", 0x14, 0xFEFF, start + len(data), start, 0x100)
+    head += struct.pack("<4sHHI", b"SFAT", 0xC, len(placed), 0x65)
+    for offset, begin, end in placed:
+        head += struct.pack("<IIII", 0, 0x01000000 | (offset // 4), begin, end)
+    head += struct.pack("<4sHH", b"SFNT", 8, 0) + bytes(names)
+    return head.ljust(start, b"\0") + bytes(data)
+
+
+def window(name, width, height, scale_x=240.0, scale_y=240.0, frame=(8, 8, 8, 8)):
+    body = bytearray(0xA4)
+    body[4:28] = name.encode().ljust(24, b"\0")
+    struct.pack_into("<ff", body, 0x3C, scale_x, scale_y)
+    struct.pack_into("<ff", body, 0x44, width, height)
+    struct.pack_into("<4H", body, 0x54, *frame)
+    return section(b"wnd1", bytes(body))
+
+
+def bflan(entry_name, size_x, size_y):
+    targets = []
+    for target, keys in ((8, size_x), (9, size_y)):
+        blob = bytearray(struct.pack("<BBBBHHI", 0, target, 2, 0, len(keys), 0, 12))
+        for frame, value, slope in keys:
+            blob += struct.pack("<fff", frame, value, slope)
+        targets.append(bytes(blob))
+    first = 16
+    tag = b"FLPA" + struct.pack("<B3xII", 2, first, first + len(targets[0])) + targets[0] + targets[1]
+    entry = entry_name.encode().ljust(28, b"\0") + bytes([1, 0, 0, 0]) + struct.pack("<I", 0x24) + tag
+    body = struct.pack("<HBBHHI", 85, 0, 0, 0, 1, 0x14) + struct.pack("<I", 0x18) + entry
+    pai = b"pai1" + struct.pack("<I", 8 + len(body)) + body
+    return b"FLAN\xff\xfe\x14\x00" + b"\0" * 12 + pai
+
+
+def animation_keys(blob, target):
+    pai = blob.find(b"pai1")
+    count = struct.unpack_from("<H", blob, pai + 14)[0]
+    table = struct.unpack_from("<I", blob, pai + 16)[0]
+    for i in range(count):
+        entry = pai + struct.unpack_from("<I", blob, pai + table + 4 * i)[0]
+        if bytes(blob[entry:entry + 28]).split(b"\0")[0] != b"W_Wipe":
+            continue
+        tags = blob[entry + 28]
+        for j in range(tags):
+            tag = entry + struct.unpack_from("<I", blob, entry + 32 + 4 * j)[0]
+            for k in range(blob[tag + 4]):
+                a = tag + struct.unpack_from("<I", blob, tag + 8 + 4 * k)[0]
+                if blob[a + 1] != target:
+                    continue
+                keys = struct.unpack_from("<H", blob, a + 4)[0]
+                at = a + struct.unpack_from("<I", blob, a + 8)[0]
+                return [struct.unpack_from("<f", blob, at + q * 12 + 4)[0] for q in range(keys)]
+    return None
+
+
 def main():
     start, end = section(b"pas1", b""), section(b"pae1", b"")
     hud = layout([pane(b"pan1", "RootPane", width=1920.0), start, pane(b"pan1", "N_HUD_LT"), start,
@@ -120,6 +188,43 @@ def main():
     got = read(only_layout(ui.patch_archive("WipeCourseIn", sarc("blyt/WipeCourseIn.bflyt", wipe), 43 / 18, 12 / 5, []),
                            "blyt/WipeCourseIn.bflyt"))
     assert got["N_Cap"][1] == got["P_CapUse"][1] == got["canvas"] == 2580.0 and got["N_CapSmall"][1] == 900.0
+
+    # WipeCourseIn's fractal iris is a 9-slice window (W_Wipe) around a transparent opening animated by
+    # its bflan's SizeX/SizeY. Widen its frame and SizeX (leaving SizeY and the opening in 16:9 units), so
+    # the border covers ultrawide screens wherever the map places N_Pos, while N_Cap/P_CapUse still fill
+    # the canvas together (the #44 transition fill).
+    size_x = [(0.0, 25.5, -1.1163), (15.0, 17.0, 0.0), (25.0, 17.25, 0.0), (65.0, 17.25, 0.0), (85.0, 16.0, 0.0)]
+    size_y = [(0.0, 25.5, -1.1163), (15.0, 17.0, 0.0), (25.0, 17.25, 0.0), (65.0, 17.25, 0.0), (85.0, 16.0, 0.0)]
+    wipe_in = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                      pane(b"pan1", "N_Cap", width=1920.0), pane(b"pic1", "P_CapUse", width=1920.0),
+                      window("W_Wipe", 16.0, 16.0, 240.0, 240.0, (8, 8, 8, 8)), end])
+    for aspect, background in ((43 / 18, 12 / 5), (32 / 9, 32 / 9)):
+        archive = sarc_many([("blyt/WipeCourseIn.bflyt", wipe_in),
+                             ("anim/WipeCourseIn_In.bflan", bflan("W_Wipe", size_x, size_y)),
+                             ("anim/WipeCourseIn_Out.bflan", bflan("W_Wipe", [(0.0, 16.0, 0.0)], [(0.0, 16.0, 0.0)]))])
+        del missing[:]
+        out_arc = ui.patch_archive("WipeCourseIn", archive, aspect, background, missing)
+        assert not missing
+        out_layout = only_layout(out_arc, "blyt/WipeCourseIn.bflyt")
+        got = read(out_layout)
+        assert got["canvas"] == got["N_Cap"][1] == got["P_CapUse"][1]
+        at = ui.find_window(out_layout, "W_Wipe")
+        width = struct.unpack_from("<f", out_layout, at + 0x4C)[0]
+        scale_x = struct.unpack_from("<f", out_layout, at + 0x44)[0]
+        left, right, top, bottom = struct.unpack_from("<4H", out_layout, at + 0x5C)
+        assert left == right and top == bottom == 8 and scale_x == 240.0
+        assert width - left - right == 16.0 - 8 - 8 == 0.0, "rest width closes the opening"
+        assert width * scale_x / 2 >= ui.WIPE_MARGIN * got["canvas"], "frame covers N_Pos anywhere on the canvas"
+        changed_in = only_entry(out_arc, "anim/WipeCourseIn_In.bflan")
+        got_x = animation_keys(changed_in, 8)
+        got_y = animation_keys(changed_in, 9)
+        assert got_x == [round(k[1] + width - 16.0, 3) for k in size_x]
+        assert got_y == [k[1] for k in size_y]
+        for old_x, new_x, key_y in zip([k[1] for k in size_x], got_x, got_y):
+            assert abs((new_x - left - right) - (old_x - 16.0)) < 1e-4
+            assert abs((key_y - top - bottom) - (old_x - 16.0)) < 1e-4, "opening stays square, as in 16:9"
+        changed_out = only_entry(out_arc, "anim/WipeCourseIn_Out.bflan")
+        assert animation_keys(changed_out, 8) == [width] and animation_keys(changed_out, 9) == [16.0]
 
     # a screen-wide scissor spans the new canvas by its parent's scale; its own width (animated) and its
     # contents' size and place stay
