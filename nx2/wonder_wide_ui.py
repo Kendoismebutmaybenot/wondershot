@@ -346,12 +346,11 @@ def anchor(name, layout, shift, missing):
 
 
 # WipeCourseIn's fractal background is the 9-slice window W_Wipe: an 8-unit frame scaled by 240 around
-# a transparent centre for the captured map, the opening growing and closing as WipeCourseIn_In.bflan
-# animates SizeX and SizeY. A pane's base width alone is not enough: the animation writes 16:9 sizes over
-# it, and the map-positioned N_Pos puts that square off-centre, so on ultrawide screens the capture shows
-# beside the frame. Keep the opening and its 16:9 animation in layout units and widen the frame instead
-# (base width and SizeX + shift, left/right frame each + shift/2). The margin puts the frame a quarter of
-# a canvas beyond both edges even when N_Pos sits at an edge of the screen.
+# a transparent centre for the captured map. Its bflan animates SizeX and SizeY, and the centre opening
+# is the pane size less the frame: at full open it must show the whole canvas like one wide picture, then
+# close to nothing. Scale that opening with the canvas (SizeX and SizeY by canvas/1920, keeping it round);
+# give the frame integer sides that put its closed outer edge at least WIPE_MARGIN canvases out from N_Pos,
+# so even an off-centre N_Pos never exposes the captured map beside the fractal frame.
 WIPE_WINDOW = "W_Wipe"
 WIPE_MARGIN = 1.25
 
@@ -363,46 +362,52 @@ def find_window(layout, name):
     return None
 
 
-def wipe_window_shift(archive, name, canvas):
+def wipe_window_geometry(archive, name, canvas):
     if name != "WipeCourseIn":
-        return 0
+        return None
     for entry, _, start, end in sarc_nodes(archive):
         if entry != "blyt/WipeCourseIn.bflyt":
             continue
         layout = archive[start:end]
         at = find_window(layout, WIPE_WINDOW)
         if at is None:
-            return 0
-        width = struct.unpack_from("<f", layout, at + 0x4C)[0]
+            return None
+        width, height = struct.unpack_from("<ff", layout, at + 0x4C)
         scale_x = struct.unpack_from("<f", layout, at + 0x44)[0]
-        if scale_x <= 0.0:
-            return 0
-        need = 2.0 * WIPE_MARGIN * canvas / scale_x - width
-        return max(0, int(math.ceil(need / 2.0)) * 2)   # even, so the two frame sides share it equally
-    return 0
+        if scale_x <= 0.0 or width <= 0.0 or height <= 0.0:
+            return None
+        left, right, top, bottom = struct.unpack_from("<4H", layout, at + 0x5C)
+        factor = canvas / 1920.0
+        side = max(1, int(math.ceil(WIPE_MARGIN * canvas / scale_x)))
+        offset_x = 2.0 * side - factor * (left + right)
+        offset_y = 2.0 * side - factor * (top + bottom)
+        return {"factor": factor, "side": side, "offset_x": offset_x, "offset_y": offset_y,
+                "width": width, "height": height}
 
 
-def widen_wipe_window(old, layout, shift):
-    if not shift:
+def widen_wipe_window(old, layout, geom):
+    if not geom:
         return
     old_at, at = find_window(old, WIPE_WINDOW), find_window(layout, WIPE_WINDOW)
     if old_at is None or at is None:
         return
-    width = struct.unpack_from("<f", old, old_at + 0x4C)[0]
-    left, right = struct.unpack_from("<HH", old, old_at + 0x5C)
-    struct.pack_into("<f", layout, at + 0x4C, width + shift)
-    side = shift // 2
-    struct.pack_into("<HH", layout, at + 0x5C, left + side, right + side)
+    width, height = struct.unpack_from("<ff", old, old_at + 0x4C)
+    factor, side = geom["factor"], geom["side"]
+    struct.pack_into("<ff", layout, at + 0x4C,
+                     factor * width + geom["offset_x"], factor * height + geom["offset_y"])
+    struct.pack_into("<4H", layout, at + 0x5C, side, side, side, side)
 
 
-def widen_wipe_animation(blob, shift):
-    """Adds shift to W_Wipe's FLPA SizeX keys in a bflan. SizeY stays as authored, keeping the opening's
-    height (and its animation) in 16:9 layout units; the widened left/right frame above matches SizeX."""
+def widen_wipe_animation(blob, geom):
+    """Scales W_Wipe's FLPA SizeX and SizeY keys (values and slopes) and moves their rest size with the
+    frame, keeping the opening round, scaled with the canvas and fully closed at the last key."""
     pai = blob.find(b"pai1")
-    if pai < 0 or not shift:
+    if pai < 0 or not geom:
         return False
     count = struct.unpack_from("<H", blob, pai + 14)[0]
     table = struct.unpack_from("<I", blob, pai + 16)[0]
+    factor = geom["factor"]
+    offsets = {8: geom["offset_x"], 9: geom["offset_y"]}
     changed = False
     for i in range(count):
         entry = pai + struct.unpack_from("<I", blob, pai + table + 4 * i)[0]
@@ -419,26 +424,30 @@ def widen_wipe_animation(blob, shift):
             targets = blob[tag + 4]
             for k in range(targets):
                 a = tag + struct.unpack_from("<I", blob, tag + 8 + 4 * k)[0]
-                if blob[a + 1] != 8 or blob[a + 2] != 2:   # SizeX, Hermite curve
+                target = blob[a + 1]
+                if target not in offsets or blob[a + 2] != 2:   # SizeX/SizeY, Hermite curve
                     continue
                 keys = struct.unpack_from("<H", blob, a + 4)[0]
                 at = a + struct.unpack_from("<I", blob, a + 8)[0]
                 for q in range(keys):
-                    off = at + q * 12 + 4
-                    struct.pack_into("<f", blob, off, struct.unpack_from("<f", blob, off)[0] + shift)
+                    value_off, slope_off = at + q * 12 + 4, at + q * 12 + 8
+                    value = struct.unpack_from("<f", blob, value_off)[0]
+                    slope = struct.unpack_from("<f", blob, slope_off)[0]
+                    struct.pack_into("<f", blob, value_off, value * factor + offsets[target])
+                    struct.pack_into("<f", blob, slope_off, slope * factor)
                 changed = True
     return changed
 
 
 def patch_archive(name, archive, aspect, background, missing):
     canvas = float(round(1080 * aspect))
-    wipe_shift = wipe_window_shift(archive, name, canvas)
+    wipe_geom = wipe_window_geometry(archive, name, canvas)
     changed = {}
     for entry, _, start, end in sarc_nodes(archive):
-        if entry.startswith("anim/") and entry.endswith(".bflan") and wipe_shift:
+        if entry.startswith("anim/") and entry.endswith(".bflan") and wipe_geom:
             old = archive[start:end]
             blob = bytearray(old)
-            if widen_wipe_animation(blob, wipe_shift):
+            if widen_wipe_animation(blob, wipe_geom):
                 changed[entry] = bytes(blob)
             continue
         if not entry.startswith("blyt/") or not entry.endswith(".bflyt"):
@@ -453,7 +462,7 @@ def patch_archive(name, archive, aspect, background, missing):
                 widen_title(layout, (canvas - 1920.0) / 2, missing)
             layout = anchor(name, layout, (canvas - 1920.0) / 2, missing)
             if name == "WipeCourseIn":
-                widen_wipe_window(old, layout, wipe_shift)
+                widen_wipe_window(old, layout, wipe_geom)
         layout = widen_scissors(layout, canvas / 1920.0)
         if bytes(layout) != old:
             changed[entry] = bytes(layout)

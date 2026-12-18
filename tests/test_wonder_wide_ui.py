@@ -190,9 +190,10 @@ def main():
     assert got["N_Cap"][1] == got["P_CapUse"][1] == got["canvas"] == 2580.0 and got["N_CapSmall"][1] == 900.0
 
     # WipeCourseIn's fractal iris is a 9-slice window (W_Wipe) around a transparent opening animated by
-    # its bflan's SizeX/SizeY. Widen its frame and SizeX (leaving SizeY and the opening in 16:9 units), so
-    # the border covers ultrawide screens wherever the map places N_Pos, while N_Cap/P_CapUse still fill
-    # the canvas together (the #44 transition fill).
+    # its bflan's SizeX/SizeY. Scale the opening with the canvas (so the fully-open key shows the whole
+    # wide screen, like one picture), keep it round, and extend the frame outward enough to cover the
+    # edges when closing, even with its map-positioned N_Pos off-centre. N_Cap/P_CapUse still fill the
+    # canvas together (the #44 transition fill).
     size_x = [(0.0, 25.5, -1.1163), (15.0, 17.0, 0.0), (25.0, 17.25, 0.0), (65.0, 17.25, 0.0), (85.0, 16.0, 0.0)]
     size_y = [(0.0, 25.5, -1.1163), (15.0, 17.0, 0.0), (25.0, 17.25, 0.0), (65.0, 17.25, 0.0), (85.0, 16.0, 0.0)]
     wipe_in = layout([pane(b"pan1", "RootPane", width=1920.0), start,
@@ -209,22 +210,30 @@ def main():
         got = read(out_layout)
         assert got["canvas"] == got["N_Cap"][1] == got["P_CapUse"][1]
         at = ui.find_window(out_layout, "W_Wipe")
-        width = struct.unpack_from("<f", out_layout, at + 0x4C)[0]
-        scale_x = struct.unpack_from("<f", out_layout, at + 0x44)[0]
+        width, height = struct.unpack_from("<ff", out_layout, at + 0x4C)
+        scale_x, scale_y = struct.unpack_from("<ff", out_layout, at + 0x44)
         left, right, top, bottom = struct.unpack_from("<4H", out_layout, at + 0x5C)
-        assert left == right and top == bottom == 8 and scale_x == 240.0
-        assert width - left - right == 16.0 - 8 - 8 == 0.0, "rest width closes the opening"
+        factor = got["canvas"] / 1920.0
+        assert left == right == top == bottom and width == height == left + right == top + bottom
+        assert width - left - right == 0.0 and height - top - bottom == 0.0, "rest form closes the opening"
         assert width * scale_x / 2 >= ui.WIPE_MARGIN * got["canvas"], "frame covers N_Pos anywhere on the canvas"
         changed_in = only_entry(out_arc, "anim/WipeCourseIn_In.bflan")
         got_x = animation_keys(changed_in, 8)
         got_y = animation_keys(changed_in, 9)
-        assert got_x == [round(k[1] + width - 16.0, 3) for k in size_x]
-        assert got_y == [k[1] for k in size_y]
         for old_x, new_x, key_y in zip([k[1] for k in size_x], got_x, got_y):
-            assert abs((new_x - left - right) - (old_x - 16.0)) < 1e-4
-            assert abs((key_y - top - bottom) - (old_x - 16.0)) < 1e-4, "opening stays square, as in 16:9"
+            open_x = new_x - left - right
+            open_y = key_y - top - bottom
+            assert abs(open_x - (old_x - 16.0) * factor) < 1e-4
+            assert abs(open_y - open_x) < 1e-4, "opening stays round"
+            assert open_x >= 0.0
+        assert abs(got_x[-1] - width) < 1e-4 and abs(got_y[-1] - height) < 1e-4, "last key closes the opening"
+        full_open_w = (got_x[0] - left - right) * scale_x
+        full_open_h = (got_y[0] - top - bottom) * scale_y
+        assert full_open_w >= got["canvas"] + 360.0, "fully-open opening covers the wide canvas and N_Pos offset"
+        assert full_open_h >= 1080.0, "fully-open opening covers the canvas height"
+        assert abs(full_open_w - full_open_h) < 1e-3
         changed_out = only_entry(out_arc, "anim/WipeCourseIn_Out.bflan")
-        assert animation_keys(changed_out, 8) == [width] and animation_keys(changed_out, 9) == [16.0]
+        assert animation_keys(changed_out, 8) == [width] and animation_keys(changed_out, 9) == [height]
 
     # a screen-wide scissor spans the new canvas by its parent's scale; its own width (animated) and its
     # contents' size and place stay
