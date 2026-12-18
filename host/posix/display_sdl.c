@@ -321,8 +321,10 @@ static void wonder_live_publish(int w, int h) {
         __atomic_store_n(&wonder_live_pixels, (uint64_t)(unsigned)h << 32 | (unsigned)w, __ATOMIC_RELEASE);
 }
 static void wonder_publish_drawable(void) {
+    if (!window) return;
     int w = 0, h = 0;
-    if (window && hos_sdl_pixel_size(window, &w, &h)) wonder_live_publish(w, h);
+    hos_sdl_pixel_size(window, &w, &h);
+    wonder_live_publish(w, h);
 }
 uint64_t hos_wonder_window_pixels(void) { return wonder_window_pixels; }
 
