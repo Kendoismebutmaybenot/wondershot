@@ -16,7 +16,15 @@ def main():
     setup = host[host.index("/* The aspect= line of the settings file, when present. */"):host.index("int hos_camera_trace_enabled(")]
     fixture = r'''
 #include <assert.h>
+#include <errno.h>
 #include <stdint.h>
+#ifdef _WIN32
+#include <direct.h>
+#define TEST_MKDIR(p) _mkdir(p)
+#else
+#include <sys/stat.h>
+#define TEST_MKDIR(p) mkdir(p, 0755)
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include "host/hos_wide_size.h"
@@ -29,6 +37,7 @@ static uint8_t memory[0x3aa0570 + 4];
 static uint8_t *A64_MEM = memory;
 char hos_wonder_wide_ui_dir[1024];
 uint32_t hos_wonder_canvas_bits;
+uint32_t hos_wonder_canvas_h_bits;
 static int handheld, follow, sw, sh;
 /* Window mode: the drawable at the start, 0 when it is not chosen */
 static uint64_t window_pixels;
@@ -57,7 +66,7 @@ int hos_ini_option(const char *key, int fallback) {
 void hos_monitor_prepare(void) {}
 int hos_monitor_screen_size(int *w, int *h) { *w = sw; *h = sh; return sw && sh; }
 int GetSystemMetrics(int which) { return which ? sh : sw; }
-int hos_mods_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 1; }
+int hos_mods_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }
 #define hos_log(...) ((void)0)
 ''' + state + setup + r'''
 static void check_aspect(const char *text, unsigned exp_w, unsigned exp_h, unsigned base_w, unsigned base_h) {
@@ -122,6 +131,57 @@ static void check(unsigned w, unsigned h, int monitor, unsigned mw, unsigned mh,
     assert(hos_wide_out == hos_wonder_wide_size);
     assert(!hos_wonder_wide_size || (hos_aspect_ratio == hos_wide_ratio && fabs(hos_wide_ratio - (double)ew / eh) < 0.00001));
     assert(hos_wonder_wide_size == 0 || (uint64_t)ew * eh <= 3840ULL * 2160);
+}
+/* wide_ui loading: fixed 21:9/32:9/4:3/16:10 boots pick their folder and canvas width+height; loaded tall layouts
+   clear the fitted-narrow projection flag, and Window mode loads no fixed layouts. */
+static void check_ui_init(void) {
+    assert(TEST_MKDIR("wide_ui") == 0 || errno == EEXIST);
+    FILE* vf = fopen("wide_ui/version.txt", "w");
+    assert(vf);
+    fputs("2\n", vf);
+    fclose(vf);
+    static char path[256] = "ui-options.ini";
+    struct { const char *text; unsigned w, h; int id; const char *folder; float cw, ch; } cases[] = {
+        {"aspect=43:18\n", 2560, 1440, 1, "21x9", 2580.0f, 1080.0f},
+        {"aspect=32:9\n", 2560, 1440, 2, "32x9", 3840.0f, 1080.0f},
+        {"aspect=4:3\n", 2560, 1440, 3, "4x3", 1920.0f, 1440.0f},
+        {"aspect=16:10\n", 2560, 1440, 4, "16x10", 1920.0f, 1200.0f},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        FILE* f = fopen(path, "w");
+        assert(f);
+        fputs(cases[i].text, f);
+        fclose(f);
+        test_options_file = path;
+        follow = 0; handheld = 0; window_pixels = 0;
+        test_output_w = cases[i].w; test_output_h = cases[i].h;
+        wonder_wide_ui_active = 0; wonder_ui_projection_narrow = 0;
+        hos_wonder_canvas_bits = hos_wonder_canvas_h_bits = 0; hos_wonder_wide_ui_dir[0] = 0;
+        uint32_t original = 0x3fe38e3b;
+        memcpy(memory + 0x2c71b14, &original, 4);
+        hos_wonder_wide_size = hos_wide_out = 0;
+        wonder_wide_init(sizeof memory, cases[i].w, cases[i].h);
+        if (cases[i].id >= 3) assert(wonder_ui_projection_narrow == 1);
+        wonder_wide_ui_init("image.bin");
+        assert(wonder_wide_ui_active == cases[i].id);
+        assert(strstr(hos_wonder_wide_ui_dir, cases[i].folder) != NULL);
+        float cw, ch;
+        memcpy(&cw, &hos_wonder_canvas_bits, 4);
+        memcpy(&ch, &hos_wonder_canvas_h_bits, 4);
+        assert(cw == cases[i].cw && ch == cases[i].ch);
+        assert(wonder_ui_projection_narrow == 0);
+    }
+    remove(path);
+    test_options_file = "";
+    // Window mode changes shape live, so it loads no fixed layouts.
+    hos_wonder_wide_size = (uint64_t)1440 << 32 | 2560;
+    hos_wonder_wide_ui_dir[0] = 0;
+    hos_wonder_canvas_bits = hos_wonder_canvas_h_bits = 0;
+    wonder_wide_ui_active = 0; wonder_ui_projection_narrow = 1; hos_wonder_window_aspect = 1;
+    wonder_wide_ui_init("image.bin");
+    assert(hos_wonder_wide_ui_dir[0] == 0 && hos_wonder_canvas_bits == 0 && hos_wonder_canvas_h_bits == 0 &&
+           wonder_wide_ui_active == 0 && wonder_ui_projection_narrow == 1);
+    hos_wonder_window_aspect = 0;
 }
 /* The gameplay view's own 16:9 constants follow the picture, only when they hold the build's values. */
 static void check_view(void) {
@@ -195,15 +255,17 @@ int main(void) {
         for (int uw = 0; uw <= 1; uw++)
             for (size_t s = 0; s < sizeof screens / sizeof *screens; s++)
                 check_old(olds[i][0], olds[i][1], uw, screens[s][0], screens[s][1]);
-    if (0) wonder_wide_ui_init("");
+    check_ui_init();
+    (void)wonder_wide_ui_shape;
     return 0;
 }
 '''
     with tempfile.TemporaryDirectory(prefix="wonder-output-") as directory:
         source, exe = Path(directory)/"test.c", Path(directory)/"test.exe"
         source.write_text(fixture, encoding="utf-8")
-        subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(source), "-o", str(exe), "-lm"], check=True)
-        subprocess.run([str(exe)], check=True)
+        subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(source), "-o", str(exe), "-lm"],
+                       check=True, cwd=directory)
+        subprocess.run([str(exe)], check=True, cwd=directory)
     print("PASS: native Wonder docked output, monitor aspect, explicit sizes, pool cap and handheld isolation")
 
 

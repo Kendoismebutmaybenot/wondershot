@@ -1466,7 +1466,7 @@ def dump_hdr_programs(out, dumps):
 
 
 def make_wide_ui(out):
-    """wide_ui/ for 21:9 and 32:9 screens, from the folder's own layouts; a failure leaves the 16:9 UI in the middle"""
+    """wide_ui/ for 21:9, 32:9, 4:3 and 16:10 screens, from the folder's own layouts; a failure leaves the 16:9 UI in the middle"""
     r = subprocess.run(PY + [os.path.join(HERE, "wonder_wide_ui.py"), "--game", out], cwd=ROOT, capture_output=True,
                        text=True, encoding="utf-8", errors="replace",
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -1474,7 +1474,7 @@ def make_wide_ui(out):
         say(line)
     if r.returncode != 0:
         shutil.rmtree(os.path.join(out, "wide_ui"), ignore_errors=True)
-        say("The ultrawide UI was not made: %s" % ((r.stderr or r.stdout).strip().splitlines() or ["?"])[-1])
+        say("The wide/tall UI was not made: %s" % ((r.stderr or r.stdout).strip().splitlines() or ["?"])[-1])
 
 
 def make_hdr(out, tools):

@@ -1,5 +1,6 @@
 """Wonder's wide UI generator on made-up layouts: no game data."""
 import importlib.util
+import math
 import os
 from pathlib import Path
 import struct
@@ -16,12 +17,12 @@ def section(tag, body):
     return tag + struct.pack("<I", 8 + len(body)) + body
 
 
-def pane(tag, name, x=0.0, width=30.0, origin=0):
+def pane(tag, name, x=0.0, width=30.0, origin=0, y=0.0, height=40.0, align=None):
     body = bytearray(0x4C)
-    body[1] = origin
+    body[1] = origin if align is None else align
     body[4:28] = name.encode().ljust(24, b"\0")
-    struct.pack_into("<f", body, 0x24, x)
-    struct.pack_into("<ff", body, 0x44, width, 40.0)
+    struct.pack_into("<ff", body, 0x24, x, y)
+    struct.pack_into("<ff", body, 0x44, width, height)
     return section(tag, bytes(body))
 
 
@@ -53,6 +54,21 @@ def read(layout_bytes):
         elif tag in ui.PANE_TAGS:
             found[ui.pane_name(layout_bytes, at)] = (struct.unpack_from("<f", layout_bytes, at + 0x2C)[0],
                                                      struct.unpack_from("<f", layout_bytes, at + 0x4C)[0])
+    return found
+
+
+def read_tall(layout_bytes):
+    found = {"canvas": None, "panes": {}, "scales": {}, "align": {}}
+    for at, tag, _ in ui.sections(layout_bytes):
+        if tag == b"lyt1":
+            found["canvas"] = struct.unpack_from("<ff", layout_bytes, at + 0xC)
+        elif tag in ui.PANE_TAGS:
+            name = ui.pane_name(layout_bytes, at)
+            x, y = struct.unpack_from("<ff", layout_bytes, at + 0x2C)
+            w, h = struct.unpack_from("<ff", layout_bytes, at + 0x4C)
+            found["panes"][name] = (x, y, w, h)
+            found["scales"][name] = struct.unpack_from("<ff", layout_bytes, at + 0x44)
+            found["align"][name] = layout_bytes[at + 9]
     return found
 
 
@@ -131,10 +147,11 @@ def animation_keys(blob, target):
 def main():
     start, end = section(b"pas1", b""), section(b"pae1", b"")
     hud = layout([pane(b"pan1", "RootPane", width=1920.0), start, pane(b"pan1", "N_HUD_LT"), start,
-                  pane(b"txt1", "T_Coins", x=-860.0), end, pane(b"pan1", "N_BigRandomCoin00", x=1000.0), end])
-    archive = sarc("blyt/GameDisplay.bflyt", hud)
+                  pane(b"txt1", "T_Coins", x=-860.0), end, pane(b"pan1", "N_BigRandomCoin00", x=1000.0),
+                  pane(b"pan1", "N_StateTimer"), pane(b"pan1", "N_HelpMode"), end])
+    hud_archive = sarc("blyt/GameDisplay.bflyt", hud)
     missing = []
-    out = only_layout(ui.patch_archive("GameDisplay", archive, 12 / 5, 12 / 5, missing), "blyt/GameDisplay.bflyt")
+    out = only_layout(ui.patch_archive("GameDisplay", hud_archive, 12 / 5, 12 / 5, missing), "blyt/GameDisplay.bflyt")
     got = read(out)
     assert not missing
     assert got["canvas"] == 2592.0
@@ -197,7 +214,8 @@ def main():
     size_x = [(0.0, 25.5, -1.1163), (15.0, 17.0, 0.0), (25.0, 17.25, 0.0), (65.0, 17.25, 0.0), (85.0, 16.0, 0.0)]
     size_y = [(0.0, 25.5, -1.1163), (15.0, 17.0, 0.0), (25.0, 17.25, 0.0), (65.0, 17.25, 0.0), (85.0, 16.0, 0.0)]
     wipe_in = layout([pane(b"pan1", "RootPane", width=1920.0), start,
-                      pane(b"pan1", "N_Cap", width=1920.0), pane(b"pic1", "P_CapUse", width=1920.0),
+                      pane(b"pan1", "N_Cap", width=1920.0, height=1080.0),
+                      pane(b"pic1", "P_CapUse", width=1920.0, height=1080.0),
                       window("W_Wipe", 16.0, 16.0, 240.0, 240.0, (8, 8, 8, 8)), end])
     for aspect, background in ((43 / 18, 12 / 5), (32 / 9, 32 / 9)):
         archive = sarc_many([("blyt/WipeCourseIn.bflyt", wipe_in),
@@ -234,6 +252,45 @@ def main():
         assert abs(full_open_w - full_open_h) < 1e-3
         changed_out = only_entry(out_arc, "anim/WipeCourseIn_Out.bflan")
         assert animation_keys(changed_out, 8) == [width] and animation_keys(changed_out, 9) == [height]
+    # Taller variants: the same round iris opening takes the taller axis (canvas_h / 1080), still covers the
+    # whole tall canvas including the centre/edge margin, and the frame still closes over the taller edges.
+    for aspect, canvas_h in ((4 / 3, 1440.0), (16 / 10, 1200.0)):
+        archive = sarc_many([("blyt/WipeCourseIn.bflyt", wipe_in),
+                             ("anim/WipeCourseIn_In.bflan", bflan("W_Wipe", size_x, size_y)),
+                             ("anim/WipeCourseIn_Out.bflan", bflan("W_Wipe", [(0.0, 16.0, 0.0)], [(0.0, 16.0, 0.0)]))])
+        del missing[:]
+        out_arc = ui.patch_archive("WipeCourseIn", archive, aspect, aspect, missing)
+        assert not missing
+        out_layout = only_layout(out_arc, "blyt/WipeCourseIn.bflyt")
+        got = read_tall(out_layout)
+        assert got["canvas"] == (1920.0, canvas_h)
+        assert got["panes"]["N_Cap"][2:] == (1920.0, canvas_h)
+        assert got["panes"]["P_CapUse"][2:] == (1920.0, canvas_h)
+        at = ui.find_window(out_layout, "W_Wipe")
+        width, height = struct.unpack_from("<ff", out_layout, at + 0x4C)
+        scale_x, scale_y = struct.unpack_from("<ff", out_layout, at + 0x44)
+        left, right, top, bottom = struct.unpack_from("<4H", out_layout, at + 0x5C)
+        factor = canvas_h / 1080.0
+        assert left == right == top == bottom and width == height == left + right == top + bottom
+        assert width - left - right == 0.0 and height - top - bottom == 0.0, "rest form closes the opening"
+        assert width * scale_x / 2 >= ui.WIPE_MARGIN * math.hypot(1920.0, canvas_h) - 1e-3, \
+            "frame covers N_Pos anywhere on the tall canvas"
+        changed_in = only_entry(out_arc, "anim/WipeCourseIn_In.bflan")
+        got_x = animation_keys(changed_in, 8)
+        got_y = animation_keys(changed_in, 9)
+        for old_x, new_x, key_y in zip([k[1] for k in size_x], got_x, got_y):
+            open_x = new_x - left - right
+            open_y = key_y - top - bottom
+            assert abs(open_x - (old_x - 16.0) * factor) < 1e-4
+            assert abs(open_y - open_x) < 1e-4, "opening stays round"
+            assert open_x >= 0.0
+        assert abs(got_x[-1] - width) < 1e-4 and abs(got_y[-1] - height) < 1e-4, "last key closes the opening"
+        full_open_w = (got_x[0] - left - right) * scale_x
+        full_open_h = (got_y[0] - top - bottom) * scale_y
+        assert full_open_w >= 1920.0 + 360.0 and full_open_h >= canvas_h + 360.0
+        assert abs(full_open_w - full_open_h) < 1e-3
+        changed_out = only_entry(out_arc, "anim/WipeCourseIn_Out.bflan")
+        assert animation_keys(changed_out, 8) == [width] and animation_keys(changed_out, 9) == [height]
 
     # a screen-wide scissor spans the new canvas by its parent's scale; its own width (animated) and its
     # contents' size and place stay
@@ -251,7 +308,75 @@ def main():
                                                     "N_BG", "pae1", "pae1"]
     assert len(list(ui.sections(out))) == struct.unpack_from("<H", out, 0x10)[0]
 
-    # both variants and the size table, from a folder
+    # Taller variants (4:3 -> 1920 x 1440, 16:10 -> 1920 x 1200): the canvas grows in height, top/bottom pane groups
+    # get a parent moved by +-(canvas_h-1080)/2 (animations still write the original positions), and full-height
+    # backgrounds/captures take the taller height, with bottom-origin panes moved so their bottom edge stays at the
+    # new screen edge.
+    for aspect, canvas_h, shift in ((4 / 3, 1440.0, 180.0), (16 / 10, 1200.0, 60.0)):
+        del missing[:]
+        out = only_layout(ui.patch_archive("GameDisplay", hud_archive, aspect, aspect, missing), "blyt/GameDisplay.bflyt")
+        got = read_tall(out)
+        assert not missing
+        assert got["canvas"] == (1920.0, canvas_h)
+        for top_pane in ("UWY_N_HUD_LT", "UWY_N_BigRandomCoin00", "UWY_N_StateTimer"):
+            assert got["panes"][top_pane][:2] == (0.0, shift)
+            assert got["scales"][top_pane] == (1.0, 1.0)
+        assert got["panes"]["UWY_N_HelpMode"][:2] == (0.0, -shift)
+        assert got["panes"]["N_HUD_LT"][:2] == (0.0, 0.0)
+        assert got["panes"]["N_BigRandomCoin00"][:2] == (1000.0, 0.0), "positions animations write stay"
+        assert len(list(ui.sections(out))) == struct.unpack_from("<H", out, 0x10)[0]
+
+        fade = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                       pane(b"pic1", "P_Fade", width=1920.0, height=1080.0), end])
+        got = read_tall(only_layout(ui.patch_archive("FadeBlack", sarc("blyt/FadeBlack.bflyt", fade),
+                                                     aspect, aspect, []), "blyt/FadeBlack.bflyt"))
+        assert got["canvas"] == (1920.0, canvas_h) and got["panes"]["P_Fade"] == (0.0, 0.0, 1920.0, canvas_h)
+
+        # a bottom-origin full-screen backdrop moves its bottom edge to the taller canvas's bottom edge
+        option = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                         pane(b"pic1", "P_BG", y=-540.0, width=1920.0, height=1080.0, align=0x08),
+                         pane(b"pan1", "N_Header"), pane(b"pan1", "N_Footer"), pane(b"pan1", "N_LoadIcon"), end])
+        del missing[:]
+        got = read_tall(only_layout(ui.patch_archive("Option", sarc("blyt/Option.bflyt", option), aspect, aspect, missing),
+                                    "blyt/Option.bflyt"))
+        assert not missing
+        assert got["panes"]["P_BG"] == (0.0, -canvas_h / 2.0, 1920.0, canvas_h)
+        assert got["panes"]["UWY_N_Header"][1] == shift and got["panes"]["UWY_N_Footer"][1] == -shift
+        assert got["panes"]["UWY_N_LoadIcon"][1] == -shift
+
+        # a full-width capture (pan1 N_*Cap + its picture) takes the taller height once, not scaled twice
+        cap = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                      pane(b"pan1", "N_Cap", width=1920.0, height=1080.0),
+                      pane(b"pic1", "P_CapUse", width=1920.0, height=1080.0), end])
+        got = read_tall(only_layout(ui.patch_archive("NewCapture", sarc("blyt/NewCapture.bflyt", cap),
+                                                     aspect, aspect, []), "blyt/NewCapture.bflyt"))
+        assert got["canvas"] == (1920.0, canvas_h)
+        assert got["panes"]["N_Cap"][2:] == (1920.0, canvas_h)
+        assert got["panes"]["P_CapUse"][2:] == (1920.0, canvas_h)
+
+        # a scissor spanning the 16:9 canvas height is scaled vertically by a parent wrapper; the contents get the
+        # inverse scale inside so their 16:9 size and place stay (the vertical counterpart of widen_scissors)
+        card_tall = layout([pane(b"pan1", "RootPane", width=1920.0), start,
+                            pane(b"scr1", "S_All", x=960.0, y=0.0, width=1920.0, height=1080.0, origin=2), start,
+                            pane(b"pan1", "N_BG", x=-960.0, y=-120.0, width=1920.0, height=1080.0), end, end])
+        out = only_layout(ui.patch_archive("CardTall", sarc("blyt/CardTall.bflyt", card_tall), aspect, aspect, []),
+                          "blyt/CardTall.bflyt")
+        got = read_tall(out)
+        factor = canvas_h / 1080.0
+        assert got["canvas"] == (1920.0, canvas_h)
+        assert got["scales"]["UWS_S_All"][0] == 1.0 and abs(got["scales"]["UWS_S_All"][1] - factor) < 1e-6
+        assert got["scales"]["UWI_S_All"][0] == 1.0
+        assert abs(got["scales"]["UWI_S_All"][1] - 1.0 / factor) < 1e-6
+        assert got["panes"]["S_All"][2:] == (1920.0, 1080.0) and got["panes"]["N_BG"][2:] == (1920.0, 1080.0)
+        outer, inner = got["scales"]["UWS_S_All"], got["scales"]["UWI_S_All"]
+        final_y = outer[1] * (got["panes"]["S_All"][1] + got["panes"]["UWI_S_All"][1] +
+                              inner[1] * got["panes"]["N_BG"][1])
+        assert abs(final_y - (got["panes"]["S_All"][1] + got["panes"]["N_BG"][1])) < 1e-4
+        names = [ui.pane_name(out, at) if tag in ui.PANE_TAGS else tag.decode() for at, tag, _ in ui.sections(out)]
+        assert names[names.index("UWS_S_All"):][:9] == ["UWS_S_All", "pas1", "S_All", "pas1", "UWI_S_All", "pas1",
+                                                        "N_BG", "pae1", "pae1"]
+
+    # both wide and both tall variants and the size table, from a folder
     with tempfile.TemporaryDirectory(prefix="wide-ui-") as tmp:
         romfs, target = Path(tmp) / "romfs", Path(tmp) / "wide_ui"
         os.makedirs(romfs / "Layout")

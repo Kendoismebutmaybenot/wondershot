@@ -1963,10 +1963,13 @@ static volatile uint64_t wonder_aspect_rebuild_target;
    boot size): a fresh wide boot then follows main's boot path exactly. */
 static volatile int wonder_live_requested;
 static int wonder_aspect_last_rewiden;
-/* wide_ui: active is the variant this boot loaded (1 21x9, 2 32x9, 0 none). It cannot change during a run; a live
-   shape change that would use other layouts keeps the restart prompt. */
+/* wide_ui: active is the variant this boot loaded (1 21x9, 2 32x9, 3 4x3, 4 16x10, 0 none). It cannot change
+   during a run; a live shape change that would use other layouts keeps the restart prompt. */
 static int wonder_wide_ui_active;
+static int wonder_ui_projection_narrow;
 static int wonder_wide_ui_variant_for(uint32_t w, uint32_t h);
+static const char *wonder_wide_ui_folder(int variant);
+static const char *wonder_wide_ui_shape(int variant);
 
 static float wonder_span_169;
 void hos_wonder_tall_span(Ctx *c) {
@@ -1992,10 +1995,11 @@ void hos_wonder_wide_display(Ctx *c, uint64_t args) {
     hos_log("boot: Wonder native aspect display %ux%u", width, height);
 }
 
-/* The wide UI (nx2/wonder_wide_ui.py, <game folder>/wide_ui/<21x9|32x9>): layout files whose canvas has the
-   screen's shape, read in place of the game's (mods.c). The game's own canvas width follows it
-   (nx2/wonder_wide.py). Without them, or at another shape, the renderer fits the 16:9 layouts itself. */
+/* The wide/tall UI (nx2/wonder_wide_ui.py, <game folder>/wide_ui/<21x9|32x9|4x3|16x10>): layout files whose
+   canvas has the screen's shape, read in place of the game's (mods.c). The game's own canvas width and height
+   follow it (nx2/wonder_wide.py). Without them, or at another shape, the renderer fits the 16:9 layouts itself. */
 uint32_t hos_wonder_canvas_bits;
+uint32_t hos_wonder_canvas_h_bits;
 
 /* The aspect= line of the settings file, when present. */
 static int wonder_ini_text(const char *key, char *out, size_t cap) {
@@ -2034,14 +2038,23 @@ static int wonder_monitor_native_ratio(double *ratio) {
 static void wonder_monitor_ratio(double *ratio) {
     if (!wonder_monitor_native_ratio(ratio)) *ratio = 16.0 / 9.0;
 }
-/* The wide UI variant a fresh launch at w x h loads (when the game folder has the layouts): 1 21x9, 2 32x9, 0 none.
-   The shape decides it even where the files are missing: a live change cannot match a fresh start's layouts. */
+/* The wide/tall UI variant a fresh launch at w x h loads (when the game folder has the layouts): 1 21x9, 2 32x9,
+   3 4x3, 4 16x10, 0 none. The shape decides it even where the files are missing: a live change cannot match a
+   fresh start's layouts. */
 static int wonder_wide_ui_variant_for(uint32_t w, uint32_t h) {
     if (!h) return 0;
     const double ratio = (double)w / h;
     if (hos_output_is_21_9(w, h)) return 1;
     if (fabs(ratio / (32.0 / 9.0) - 1.0) < 0.02) return 2;
+    if (fabs(ratio / (4.0 / 3.0) - 1.0) < 0.02) return 3;
+    if (fabs(ratio / (16.0 / 10.0) - 1.0) < 0.02) return 4;
     return 0;
+}
+static const char *wonder_wide_ui_folder(int variant) {
+    return variant == 1 ? "21x9" : variant == 2 ? "32x9" : variant == 3 ? "4x3" : variant == 4 ? "16x10" : NULL;
+}
+static const char *wonder_wide_ui_shape(int variant) {
+    return variant == 1 ? "21:9" : variant == 2 ? "32:9" : variant == 3 ? "4:3" : variant == 4 ? "16:10" : "none";
 }
 static void wonder_wide_ui_init(const char *image_path) {
     const uint32_t width = (uint32_t)hos_wonder_wide_size, height = (uint32_t)(hos_wonder_wide_size >> 32);
@@ -2049,7 +2062,7 @@ static void wonder_wide_ui_init(const char *image_path) {
        fits the game's own 16:9 layouts to each shape instead. */
     if (!height || hos_wonder_window_aspect) return;
     const int variant_id = wonder_wide_ui_variant_for(width, height);
-    const char *variant = variant_id == 1 ? "21x9" : variant_id == 2 ? "32x9" : NULL;
+    const char *variant = wonder_wide_ui_folder(variant_id);
     if (!variant) return;
     const char *slash = strrchr(image_path, '/'), *back = strrchr(image_path, '\\');
     if (back > slash) slash = back;
@@ -2070,9 +2083,13 @@ static void wonder_wide_ui_init(const char *image_path) {
         return;
     }
     snprintf(hos_wonder_wide_ui_dir, sizeof hos_wonder_wide_ui_dir, "%.980s/%s", dir, variant);
-    const float canvas = variant_id == 2 ? 3840.0f : 2580.0f;   /* (21x9 is 43:18: 1080 * 43/18; 32x9 is 1080 * 32/9) */
-    memcpy(&hos_wonder_canvas_bits, &canvas, sizeof canvas);
+    /* (21x9 is 43:18: 1080 * 43/18; 32x9 is 1080 * 32/9; 4x3 is 1920 x 1440; 16:10 is 1920 x 1200) */
+    const float canvas_w = variant_id == 2 ? 3840.0f : variant_id >= 3 ? 1920.0f : 2580.0f;
+    const float canvas_h = variant_id == 3 ? 1440.0f : variant_id == 4 ? 1200.0f : 1080.0f;
+    memcpy(&hos_wonder_canvas_bits, &canvas_w, sizeof canvas_w);
+    memcpy(&hos_wonder_canvas_h_bits, &canvas_h, sizeof canvas_h);
     wonder_wide_ui_active = variant_id;
+    wonder_ui_projection_narrow = 0;
     hos_log("boot: wide UI %s", variant);
 }
 
@@ -2081,7 +2098,6 @@ static void wonder_wide_ui_init(const char *image_path) {
    (Wondershot #44), the vertical span, the view factors, the picture size, its ratio for DLSS/menus and the
    present fit. Boot and every live change (fixed aspect or a Window resize) go through it, so they cannot disagree. */
 static float wonder_view_w = 1.0f, wonder_view_h = 1.0f;
-static int wonder_ui_projection_narrow;
 static void wonder_view_factors(uint32_t w, uint32_t h) {
     const float tall = hos_wonder_vertical_span(w, h);
     wonder_view_h = tall;
@@ -2122,7 +2138,7 @@ static void wonder_aspect_commit(uint32_t w, uint32_t h, int window_mode) {
     hos_wide_out = hos_wonder_wide_size;
     hos_wide_ratio = ratio;
     hos_aspect_ratio = ratio;
-    wonder_ui_projection_narrow = !window_mode && ratio <= 16.0f / 9.0f + 1e-4f;
+    wonder_ui_projection_narrow = !window_mode && ratio <= 16.0f / 9.0f + 1e-4f && !wonder_wide_ui_active;
     hos_wonder_window_aspect = window_mode;
     if (!window_mode) {   /* (leaving Window mode: the camera and layout UI go back to the whole picture) */
         wonder_span_169 = 0.0f;
@@ -2170,8 +2186,8 @@ int hos_wonder_aspect_applied_ratio(void) { return (int)(wonder_aspect_last_rati
 
 /* Publish a live aspect choice from the menu (host/rx_backend.c MkwVkHost.wonder_aspect_set). Returns 1 when the live
    path can match a fresh launch at that choice; 0 when the change keeps its restart prompt (Window mode from a booted
-   wide UI layout, or a 21:9/32:9 wide UI layout the boot did not load). On 1 the game's own render-size routine applies
-   it at the next frame boundary. */
+   wide/tall UI layout, or a 4:3, 16:10, 21:9 or 32:9 UI layout the boot did not load). On 1 the game's own render-size
+   routine applies it at the next frame boundary. */
 int hos_wonder_aspect_set(int window_mode, double ratio) {
     /* mode: 0 fixed ratio, 1 Window mode, 2 Monitor's shape (the host works out its ratio). */
     if (window_mode == 1) {
@@ -2206,13 +2222,13 @@ int hos_wonder_aspect_set(int window_mode, double ratio) {
     if (want_variant != wonder_wide_ui_active) {
         if (wonder_wide_ui_active) {
             /* The booted wide_ui layout files are already loaded (and their size table in use): a different shape would
-               mix canvases. The fitted renderer path cannot replace loaded wide layouts, so this one needs a restart. */
+               mix canvases. The fitted renderer path cannot replace loaded wide/tall layouts, so this one needs a restart. */
             hos_log("live: aspect change refused: the booted wide UI %s layout needs a restart to change shape "
-                    "(view widths stay at ratio %.4f)", wonder_wide_ui_active == 2 ? "32:9" : "21:9", (double)wonder_view_ratio);
+                    "(view widths stay at ratio %.4f)", wonder_wide_ui_shape(wonder_wide_ui_active), (double)wonder_view_ratio);
             return 0;
         }
         hos_log("live: aspect change refused: %s needs the wide UI layout and a restart (view widths stay at ratio %.4f)",
-                want_variant == 2 ? "32:9" : "21:9", (double)wonder_view_ratio);
+                wonder_wide_ui_shape(want_variant), (double)wonder_view_ratio);
         return 0;
     }
     __atomic_store_n(&wonder_aspect_failed_logged, 0, __ATOMIC_RELAXED);

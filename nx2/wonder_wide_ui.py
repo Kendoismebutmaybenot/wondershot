@@ -1,14 +1,17 @@
-"""Wonder's UI for screens wider than 16:9, made from the player's own layout files.
+"""Wonder's UI for screens wider or taller than 16:9, made from the player's own layout files.
 
 Changes to each Switch 2 Edition layout:
 
-- its canvas (the lyt1 size the game builds the UI's projection from) takes the screen's width, so
-  nothing is stretched;
-- backgrounds, bars, fades and wipes that span the 16:9 canvas are made as wide as the new one;
+- its canvas (the lyt1 size the game builds the UI's projection from) takes the screen's shape: wider
+  variants widen the canvas, taller variants (4:3, 16:10) keep 1920 wide and raise it to 1440 or 1200;
+- backgrounds, bars, fades and wipes that span the 16:9 canvas are made as wide (wider variants) or as
+  tall (taller variants) as the new one;
 - a screen capture (wipes, zooms, blurred backdrops) takes the whole canvas and is shown at the same size;
 - a scissor that spans the 16:9 canvas (the course card, banners) clips at the new one's edges;
-- what sits at a side of the screen gets a parent pane that moves it out to that side. A parent,
-  not the pane's own position, because animations write the position.
+- what sits at a side of the screen gets a parent pane that moves it out to that side (wider variants).
+  Taller variants do the same vertically for the top/bottom anchor table (ANCHOR_Y): headers, footers,
+  corner prompts and dialogue boxes move to the taller canvas's edges while full 16:9 content stays centred.
+  A parent, not the pane's own position, because animations write the position.
 
 The pane tables are SuperWonders v1.1.1's (third_party/superwonders; tools/wonder_uw_screen_backgrounds.py and
 wonder_uw_map_hud.py, MIT, Copyright (c) 2026 BelmanteGu, https://github.com/vfjoo888/SuperWonders),
@@ -31,8 +34,14 @@ import zlib
 SUFFIX = ".Nin_Ounce_NVN2.blarc.zs"
 TABLES = "ResourceSizeTable.*Nin_Ounce_NVN2.rsizetable.zs"
 # folder: (the canvas's shape, the shape backgrounds cover). 21:9 screens are 64:27, 43:18 and 12:5:
-# the canvas takes the middle one, the backgrounds the widest.
-VARIANTS = {"21x9": (43 / 18, 12 / 5), "32x9": (32 / 9, 32 / 9)}
+# the canvas takes the middle one, the backgrounds the widest. Taller shapes keep the 1920-wide canvas and
+# raise its height (4:3: 1440, 16:10: 1200); their backgrounds cover the same canvas shape.
+VARIANTS = {
+    "21x9": (43 / 18, 12 / 5),
+    "32x9": (32 / 9, 32 / 9),
+    "4x3": (4 / 3, 4 / 3),
+    "16x10": (16 / 10, 16 / 10),
+}
 STAMP = "version.txt"
 VERSION = "2"
 
@@ -144,6 +153,118 @@ ANCHOR = {
     "RaceTimer": (("N_All", 1),),
     "StaffCreditsDisplay": (("N_OverlapArea00", -1), ("N_Cap", -1), ("P_CapUse", -1),
                             ("N_OverlapArea01", 1), ("N_BestScore", 1)),
+}
+
+# Taller variants (4:3, 16:10): full-height backgrounds, captures, fades, wipes and full-height side panels
+# that take the taller canvas's height. Each pane's height is multiplied by canvas_h / 1080; a pane held by
+# its top or bottom edge also moves half the added height so that edge stays on the taller canvas's edge.
+TALL_STRETCH = {
+    "Boot": ("P_BG",),
+    "CmnOnUIBlurBg": ("P_Dot",),
+    "ControlGuide": ("P_BG",),
+    "CourseIn": ("P_BG",),
+    "CourseOut": ("P_BG_00",),
+    "FadeBlack": ("P_Fade",),
+    "FadeBlackDemo": ("P_Fade",),
+    "FadeWhite": ("P_Fade",),
+    "FadeWhiteDemo": ("P_Fade",),
+    # the right-hand lift-gauge strip: its backdrop spans the screen height, while its markers stay centred
+    "GameDisplayLift": ("P_CapUse", "P_Under"),
+    "GameOver": ("P_BG",),
+    "GrandWorldMap": ("P_GrandWorldMap",),
+    "KakashiGet": ("P_Dot",),
+    "MainMenu": ("P_Dot",),
+    "MissZanki": ("P_BG",),
+    "Option": ("P_BG",),
+    "Pause": ("P_BGLeft",),
+    "RescueFrame": ("W_Frame",),
+    "TalkFlowerCutIn": ("W_Glow",),
+    "TitleBlurBG": ("P_Mask",),
+    # The title's tiling pattern and key-art panels cover the whole canvas height; the logo and menu prompts
+    # stay at their 16:9 sizes, with the version and prompts anchored to the top/bottom edges in ANCHOR_Y.
+    "Title": ("P_NormalSh", "P_NormalPtn", "P_PtnCompleteSh", "P_PtnComplete",
+              "P_SpredPtn", "P_SpredBG", "P_NormalBG"),
+    "WipeToDown": ("P_WipeToDown",),
+    "WipeToLeft": ("P_WipeToLeft",),
+    "WipeToRight": ("P_WipeToLeft",),
+    "WipeToUp": ("P_WipeToUp",),
+    "WipeWarp": ("P_WipeToUp",),
+}
+# In a layout with no table of its own, a full-height backdrop picture/window is stretched too (the vertical
+# counterpart of BACKDROP).
+TALL_BACKDROP = re.compile(r"[PW]_(BG|Bg|Header|Footer|Fade|Wipe|CapUse|CapBGUse|Dot|Garland|ColorBar|"
+                           r"ColorLine|Shuffle|PtnBG|EffBG|Blur|Ptn|Mask|Sh)")
+
+# Taller variants: panes moved to the top (+1) or bottom (-1) edge of the taller canvas, by half its added
+# height (180 units at 4:3, 60 at 16:10). A wrapper around the pane (not its own position) carries the shift so
+# entrance/exit animations keep writing the pane's own coordinates. Full 16:9 content without an edge stays
+# centred: only bars, corner groups, prompts, and dialogue/window boxes that sit on an edge are listed here.
+ANCHOR_Y = {
+    "AccountSelect01": (("N_Header", 1), ("N_DeleteSaveData", 1), ("N_Footer", -1)),
+    "AttractionSelect": (("N_Header", 1), ("N_Footer", -1)),
+    "AttractionSyncTimer": (("N_Cap", 1), ("N_All", 1)),
+    "AttractionTourSelect": (("N_Header", 1), ("N_Footer", -1)),
+    "BadgeSelect01": (("P_ShuffleHeader", 1), ("P_ShuffleFooter", -1), ("N_KeyGuide", -1)),
+    "BadgeSelectAttraction": (("P_ShuffleHeader", 1), ("P_ShuffleFooter", -1)),
+    "BadgeShop": (("N_Header", 1), ("N_Footer", -1)),
+    "Boot": (("L_WonderFlowerMorphing", -1),),
+    "CharacterSelect": (("N_Header", 1), ("N_Footer", -1), ("N_Tico", 1), ("N_HelpMode", -1)),
+    "ControlGuide": (("N_Header", 1), ("N_Footer", -1)),
+    "CourseIn": (("N_ZankiInOut", 1), ("S_CourseName", 1), ("S_TrainingConditionName", 1),
+                 ("N_BadgeInOut", -1), ("L_BadgeReccomend", -1)),
+    "CourseList": (("N_Header", 1), ("N_Footer", -1)),
+    "CourseMiddleDemo": (("P_Header", 1), ("P_HeaderFlash", 1), ("P_Footer", -1), ("P_FooterFlash", -1)),
+    "CourseOut": (("N_Flash", 1), ("L_BadgeReccomend", -1), ("N_LoadIcon", -1), ("N_Tips", -1)),
+    "FlowerShop": (("N_Header", 1), ("N_Footer", -1)),
+    "FloorNum": (("N_Pos", -1),),
+    "GameDisplay": (("N_HUD_LT", 1), ("N_BigRandomCoin00", 1), ("N_StateTimer", 1), ("N_HelpMode", -1)),
+    "GameDisplayBomb": (("N_OverlapArea", 1), ("N_All", 1)),
+    "GameDisplayExplain": (("N_All", 1),),
+    "GameDisplayPitari": (("N_InOutPos", 1),),
+    "GameDisplayTimer": (("N_OverlapArea", 1), ("N_All", 1), ("N_BestScore", 1)),
+    "GameDisplayOverlay": (("N_State", -1), ("N_StateHertPoint", -1)),
+    "GameDisplayRace": (("N_OverlapArea", 1), ("N_All", 1)),
+    "GameDisplayRank": (("N_OverlapArea", 1), ("N_All", 1)),
+    "GameDisplayTagLocal": (("N_HUD_LT", 1),),
+    "GameOver": (("N_TipsAll", -1),),
+    "GardeningHF": (("N_Header", 1), ("N_Footer", -1)),
+    "GetMotherSeed": (("N_Header", 1), ("N_Footer", -1), ("N_ColorBarHeader", 1), ("N_ColorBarFooter", -1)),
+    "KakashiCollection": (("N_Header", 1), ("N_Footer", -1)),
+    "LBadgeSelectHF00": (("N_Header", 1), ("N_Footer", -1)),
+    "LBadgeSelectHF01": (("N_Header", 1), ("N_Footer", -1)),
+    "LCollectionTalkWindow": (("N_All", -1),),
+    "LFlowerGetTalkWindow": (("N_All", -1),),
+    "LHeaderFooter": (("N_Header", 1), ("N_Footer", -1)),
+    "LoadingIcon": (("L_WonderFlowerMorphing", -1), ("L_LoadinIconS", -1)),
+    "LoadingIconS": (("L_LoadingIcon", -1),),
+    "MainMenu": (("N_Header", 1), ("N_Footer", -1)),
+    "MemberList": (("N_Header", 1), ("N_Footer", -1)),
+    "MissZanki": (("L_BadgeReccomend", -1),),
+    "ModeSelect": (("N_Header", 1), ("N_Footer", -1)),
+    "MusicTitle": (("W_BG", -1),),
+    "NowConnectingCmn": (("N_Pos", -1),),
+    "NowSaving": (("N_Pos", 1),),
+    "OnlineSelect": (("N_Header", 1), ("N_Footer", -1)),
+    "Option": (("N_Header", 1), ("N_Footer", -1), ("N_LoadIcon", -1)),
+    "Pause": (("L_MMPGauge", 1), ("N_CourseInfo", 1), ("N_BadgeInfo", -1)),
+    "PlayerNumSelect": (("N_Header", 1), ("N_Footer", -1)),
+    "RaceFinish": (("P_Header", 1), ("P_Footer", -1)),
+    "RaceFrame": (("P_Header", 1), ("P_Footer", -1)),
+    "RaceTimer": (("N_All", 1),),
+    "RescueFrameKeyGuide": (("A_ShortcutKey", -1),),
+    "Result": (("N_Header", 1), ("N_Footer", -1), ("N_ColorBarHeader", 1), ("N_ColorBarFooter", -1),
+               ("N_FlashA", 1), ("N_FlashB", 1), ("N_TitlePos", 1)),
+    "SpecialWindow": (("N_All", -1),),
+    "StaffCreditsDisplay": (("N_InOutPos", 1),),
+    "TalkFlowerCutIn": (("N_Anchor00", 1), ("N_Anchor01", -1), ("N_Anchor02", -1), ("N_Anchor03", -1)),
+    "TalkWindow": (("N_All", -1),),
+    "TalkWindowImage": (("N_All", -1),),
+    "TalkWindowMiniMap": (("N_All", -1),),
+    "TeamSelect": (("N_Header", 1), ("N_Footer", -1)),
+    "Title": (("T_Version", 1), ("N_PressStart", -1), ("N_Boot", -1)),
+    "Wipe": (("L_WonderFlowerMorphing", -1),),
+    "WorldMapDisplay": (("N_Header00", 1), ("N_Footer00", -1), ("N_null_00", -1), ("N_null_01", -1),
+                        ("N_null_02", -1)),
 }
 
 PANE_TAGS = (b"pan1", b"pic1", b"prt1", b"wnd1", b"txt1", b"bnd1", b"ali1", b"scr1", b"cpt1")
@@ -296,14 +417,14 @@ def children_end(table, i):
     return first, j
 
 
-def wrap(out, start, end, name, x, scale_x):
-    """Puts the sections in out[start:end] under a new pane at (x, 0), scaled across by scale_x."""
+def wrap(out, start, end, name, x, scale_x, y=0.0, scale_y=1.0):
+    """Puts the sections in out[start:end] under a new pane at (x, y), scaled by scale_x and scale_y."""
     root = next((at, size) for at, tag, size in sections(out) if tag == b"pan1" and pane_name(out, at) == "RootPane")
     parent = bytearray(out[root[0]:root[0] + root[1]])   # the root pane's format
     parent[0xC:0x24] = name.encode().ljust(24, b"\0")[:24]
-    struct.pack_into("<fff", parent, 0x2C, x, 0.0, 0.0)
+    struct.pack_into("<fff", parent, 0x2C, x, y, 0.0)
     struct.pack_into("<fff", parent, 0x38, 0.0, 0.0, 0.0)
-    struct.pack_into("<ff", parent, 0x44, scale_x, 1.0)
+    struct.pack_into("<ff", parent, 0x44, scale_x, scale_y)
     out[start:end] = parent + b"pas1" + struct.pack("<I", 8) + out[start:end] + b"pae1" + struct.pack("<I", 8)
     struct.pack_into("<I", out, 0xC, len(out))
     struct.pack_into("<H", out, 0x10, struct.unpack_from("<H", out, 0x10)[0] + 3)
@@ -345,6 +466,101 @@ def anchor(name, layout, shift, missing):
     return out
 
 
+def resize_canvas(layout, width, height):
+    """Taller variants' canvas: the same 1920-wide layout at a taller height."""
+    for at, tag, _ in sections(layout):
+        if tag == b"lyt1" and struct.unpack_from("<ff", layout, at + 0xC) == (1920.0, 1080.0):
+            struct.pack_into("<ff", layout, at + 0xC, width, height)
+            return True
+    return False
+
+
+def stretch_height(layout, at, height, factor, shift):
+    """Multiplies a full-height pane's height by factor; with a top/bottom origin, moves it so that edge stays on
+    the taller canvas's edge."""
+    struct.pack_into("<f", layout, at + 0x50, height * factor)
+    origin_y = (layout[at + 9] >> 2) & 3
+    if origin_y and height >= 1000.0:
+        y = struct.unpack_from("<f", layout, at + 0x30)[0]
+        struct.pack_into("<f", layout, at + 0x30, y + shift if origin_y == 1 else y - shift)
+
+
+def stretch_captures(layout, factor, shift):
+    """A screen capture's pane and the picture of it take the canvas's height by the same amount, or the picture
+    is stretched. Returns their names."""
+    panes = [(at, tag, pane_name(layout, at), struct.unpack_from("<f", layout, at + 0x4C)[0],
+              struct.unpack_from("<f", layout, at + 0x50)[0])
+             for at, tag, _ in sections(layout) if tag in (b"pan1", b"pic1")]
+    full = [(at, tag, name, width, height) for at, tag, name, width, height in panes
+            if "Cap" in name and width >= 1900.0]
+    if not any(tag == b"pan1" and name.startswith("N_") for _, tag, name, _, _ in full):
+        return set()
+    for at, _, _, _, height in full:
+        stretch_height(layout, at, height, factor, shift)
+    return {name for _, _, name, _, _ in full}
+
+
+def stretch_panes(name, layout, factor, shift, missing, done=()):
+    """Taller variants' full-height backgrounds/wipes: the explicit TALL_STRETCH panes, or for a layout with no
+    table of its own any full-height backdrop picture/window."""
+    wanted = TALL_STRETCH.get(name)
+    explicit = wanted is not None
+    found = set()
+    for at, tag, _ in sections(layout):
+        if tag not in (b"pic1", b"wnd1"):
+            continue
+        pane = pane_name(layout, at)
+        height = struct.unpack_from("<f", layout, at + 0x50)[0]
+        if explicit:
+            if pane not in wanted:
+                continue
+        elif name in WIDEN or height < 1070.0 or not TALL_BACKDROP.match(pane):
+            continue
+        found.add(pane)
+        if pane in done:
+            continue
+        stretch_height(layout, at, height, factor, shift)
+    if explicit:
+        missing += ["%s/%s" % (name, p) for p in wanted if p not in found]
+
+
+def anchor_y(name, layout, shift, missing):
+    """Each listed pane, with its children, under a new pane moved by +shift (top) or -shift (bottom)."""
+    out = bytearray(layout)
+    for target, side in ANCHOR_Y.get(name, ()):
+        table = list(sections(out))
+        found = [i for i, (at, tag, _) in enumerate(table) if tag in PANE_TAGS and pane_name(out, at) == target]
+        if len(found) != 1 or in_alignment(out, table, found[0]):
+            missing.append("%s/%s" % (name, target))
+            continue
+        end = children_end(table, found[0])[1]
+        wrap(out, table[found[0]][0], table[end][0] if end < len(table) else len(out), "UWY_" + target,
+             0.0, 1.0, side * shift, 1.0)
+    return out
+
+
+def tall_scissors(layout, scale_y):
+    """A scissor that spans the whole 16:9 canvas height is scaled vertically to the taller canvas by a parent,
+    and a pane inside takes the scale off its contents again (the vertical counterpart of widen_scissors)."""
+    out = bytearray(layout)
+    names = [pane_name(out, at) for at, tag, _ in sections(out) if tag == b"scr1"
+             and struct.unpack_from("<f", out, at + 0x50)[0] >= 1070.0
+             and pane_name(out, at).startswith(("S_All", "S_BG"))]
+    for name in names:
+        table = list(sections(out))
+        i = next(i for i, (at, tag, _) in enumerate(table) if tag == b"scr1" and pane_name(out, at) == name)
+        y = struct.unpack_from("<f", out, table[i][0] + 0x30)[0]
+        first, end = children_end(table, i)
+        if end > first:   # inside the scissor's own pas1 ... pae1
+            start, stop = table[first][0] + table[first][2], table[end - 1][0]
+            wrap(out, start, stop, "UWI_" + name, 0.0, 1.0, y * (1.0 - scale_y) / scale_y, 1.0 / scale_y)
+        table = list(sections(out))
+        i = next(i for i, (at, tag, _) in enumerate(table) if tag == b"scr1" and pane_name(out, at) == name)
+        end = children_end(table, i)[1]
+        wrap(out, table[i][0], table[end][0] if end < len(table) else len(out), "UWS_" + name, 0.0, 1.0, 0.0, scale_y)
+    return out
+
+
 # WipeCourseIn's fractal background is the 9-slice window W_Wipe: an 8-unit frame scaled by 240 around
 # a transparent centre for the captured map. Its bflan animates SizeX and SizeY, and the centre opening
 # is the pane size less the frame: at full open it must show the whole canvas like one wide picture, then
@@ -362,7 +578,7 @@ def find_window(layout, name):
     return None
 
 
-def wipe_window_geometry(archive, name, canvas):
+def wipe_window_geometry(archive, name, canvas, height=None):
     if name != "WipeCourseIn":
         return None
     for entry, _, start, end in sarc_nodes(archive):
@@ -372,17 +588,23 @@ def wipe_window_geometry(archive, name, canvas):
         at = find_window(layout, WIPE_WINDOW)
         if at is None:
             return None
-        width, height = struct.unpack_from("<ff", layout, at + 0x4C)
+        width, height_px = struct.unpack_from("<ff", layout, at + 0x4C)
         scale_x = struct.unpack_from("<f", layout, at + 0x44)[0]
-        if scale_x <= 0.0 or width <= 0.0 or height <= 0.0:
+        if scale_x <= 0.0 or width <= 0.0 or height_px <= 0.0:
             return None
         left, right, top, bottom = struct.unpack_from("<4H", layout, at + 0x5C)
-        factor = canvas / 1920.0
-        side = max(1, int(math.ceil(WIPE_MARGIN * canvas / scale_x)))
+        if height is None:
+            factor = canvas / 1920.0
+            extent = canvas
+        else:
+            factor = height / 1080.0
+            # a round opening scaled by the taller axis still covers the whole canvas from any map point
+            extent = math.hypot(canvas, height)
+        side = max(1, int(math.ceil(WIPE_MARGIN * extent / scale_x)))
         offset_x = 2.0 * side - factor * (left + right)
         offset_y = 2.0 * side - factor * (top + bottom)
         return {"factor": factor, "side": side, "offset_x": offset_x, "offset_y": offset_y,
-                "width": width, "height": height}
+                "width": width, "height": height_px}
 
 
 def widen_wipe_window(old, layout, geom):
@@ -439,7 +661,40 @@ def widen_wipe_animation(blob, geom):
     return changed
 
 
+def patch_archive_tall(name, archive, aspect, missing):
+    canvas_w = 1920.0
+    canvas_h = float(round(1920.0 / aspect))
+    factor = canvas_h / 1080.0
+    shift = (canvas_h - 1080.0) / 2.0
+    wipe_geom = wipe_window_geometry(archive, name, canvas_w, canvas_h)
+    changed = {}
+    for entry, _, start, end in sarc_nodes(archive):
+        if entry.startswith("anim/") and entry.endswith(".bflan") and wipe_geom:
+            old = archive[start:end]
+            blob = bytearray(old)
+            if widen_wipe_animation(blob, wipe_geom):
+                changed[entry] = bytes(blob)
+            continue
+        if not entry.startswith("blyt/") or not entry.endswith(".bflyt"):
+            continue
+        old = archive[start:end]
+        layout = bytearray(old)
+        resize_canvas(layout, canvas_w, canvas_h)
+        captures = stretch_captures(layout, factor, shift)
+        if entry == "blyt/%s.bflyt" % name:
+            stretch_panes(name, layout, factor, shift, missing, captures)
+            layout = anchor_y(name, layout, shift, missing)
+            if name == "WipeCourseIn":
+                widen_wipe_window(old, layout, wipe_geom)
+        layout = tall_scissors(layout, factor)
+        if bytes(layout) != old:
+            changed[entry] = bytes(layout)
+    return sarc_replace(archive, changed) if changed else None
+
+
 def patch_archive(name, archive, aspect, background, missing):
+    if aspect < 16.0 / 9.0 - 1e-6:
+        return patch_archive_tall(name, archive, aspect, missing)
     canvas = float(round(1080 * aspect))
     wipe_geom = wipe_window_geometry(archive, name, canvas)
     changed = {}

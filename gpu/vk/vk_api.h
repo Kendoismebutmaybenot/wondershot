@@ -423,7 +423,7 @@ typedef struct MkwVkHost {
     int (*pad_wanted)(int player, char *name, size_t cap);
     /* Version 44: Wonder's native non-16:9 framebuffer, height in the high word, or zero. */
     uint64_t (*wonder_wide_size)(void);
-    /* Version 45: Wonder's layouts are made for that shape (nx2/wonder_wide_ui.py): drawn as they are. */
+    /* Version 45: Wonder's wide/tall layouts are made for that shape (nx2/wonder_wide_ui.py): drawn as they are. */
     int (*wonder_wide_ui)(void);
     /* Version 46 (Wondershot): a game file of a direct-read build, which is in the player's .nup (host/romfs.h). path: a host
        path under romfs_dir. -1: not in such a mount (read it from disk). Otherwise its size (0 when it is not there), copied
@@ -444,9 +444,9 @@ typedef struct MkwVkHost {
     /* Version 50: select and persist the NFC folder, or reset it to the default. */
     int (*nfc_choose_folder)(int reset);
     /* Version 52 (Wondershot): publish a live Aspect ratio choice to the host. mode 0 fixes the picture's shape to ratio
-       (its width/height); 1 selects Window mode (live unless the boot loaded the wide UI layouts); 2 is the Monitor's
+       (its width/height); 1 selects Window mode (live unless the boot loaded the wide/tall UI layouts); 2 is the Monitor's
        shape (the host works out its ratio). Returns 1 when the live path can match a fresh launch at that choice, 0 when
-       the change keeps its restart prompt (Window mode from a booted wide UI layout, or a 21:9/32:9 wide UI shape the
+       the change keeps its restart prompt (Window mode from a booted wide/tall UI layout, or a 4:3, 16:10, 21:9 or 32:9 shape the
        boot did not load). On 1 the host applies it at the game's next frame boundary. */
     int (*wonder_aspect_set)(int mode, double ratio);
 } MkwVkHost;

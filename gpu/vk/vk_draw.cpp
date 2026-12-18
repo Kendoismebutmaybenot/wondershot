@@ -5847,7 +5847,7 @@ static bool wonder_sampled_size(size_t i, uint32_t width, uint32_t height) {
 
 static bool wonder_native_ui_target(const Targets& at) {
     if (!at.height || !host || host->version < 44 || !host->wonder_wide_size) return false;
-    // (the layouts made for this shape place and fill themselves: nothing here to fit)
+    // (the wide/tall layouts made for this shape place and fill themselves: nothing here to fit)
     if (host->version >= 45 && host->wonder_wide_ui && host->wonder_wide_ui()) return false;
     const uint64_t size = host->wonder_wide_size();
     return at.width == (uint32_t)size && at.height == size >> 32;
@@ -6347,7 +6347,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             live_at.width = lw, live_at.height = lh;
     }
     const bool wide_fixed = !live && (uint64_t)live_at.width * 9 > (uint64_t)live_at.height * 16;
-    if (!mesh && !wide_fixed && code_key(p) == 0xb8137d604f8f3c66ULL && wonder_panel(s, p)) ps.wonder_course_intro = true;
+    if (!mesh && !wide_fixed && wonder_native_ui_target(live_at) && code_key(p) == 0xb8137d604f8f3c66ULL &&
+        wonder_panel(s, p)) ps.wonder_course_intro = true;
     const float ui_scale = mesh ? 1.0f : wonder_ui_scale(s, live_at, p);
     float ui_shift = ui_scale < 1.0f ? ps.wonder_pause_left : 0.0f;
     if (ui_scale < 1.0f && code_key(p) == 0x17eae0d5631a64d9ULL && wonder_sampled_size(0, 72, 72)) {

@@ -16,14 +16,18 @@ SITES = (
     (0x8088D2A8, 0xF2C08708, SIZE +
      " if (wide) c->x[8] = ((wide >> 33) << 32) | ((uint32_t)wide / 2);"),
     # The UI canvas's size (1920 x 1080): what world positions are turned into screen positions with
-    # (markers, name tags, speech bubbles), the width of the wide UI's layouts when they are in use.
+    # (markers, name tags, speech bubbles), the width and height of the wide/tall UI's layouts when they are in use.
     (0x80960940, 0x52A89E08, "extern uint32_t hos_wonder_canvas_bits; "
      "if (hos_wonder_canvas_bits) c->x[8] = hos_wonder_canvas_bits;"),
+    (0x80960948, 0x52A890E8, "extern uint32_t hos_wonder_canvas_h_bits; "
+     "if (hos_wonder_canvas_h_bits) c->x[8] = hos_wonder_canvas_h_bits;"),
     # A world position on the virtual 1280 x 720 screen, turned into UI units as x / 640 * 960: the 960 is half
     # the canvas's width (speech bubbles and labels, which otherwise drift off their spot as the camera moves).
     # (One less in a float's exponent halves it.)
     (0x80097E38, 0x52A88E08, "extern uint32_t hos_wonder_canvas_bits; "
      "if (hos_wonder_canvas_bits) c->x[8] = hos_wonder_canvas_bits - 0x00800000u;"),
+    (0x80097E44, 0x52A880E8, "extern uint32_t hos_wonder_canvas_h_bits; "
+     "if (hos_wonder_canvas_h_bits) c->x[8] = hos_wonder_canvas_h_bits - 0x00800000u;"),
 )
 
 

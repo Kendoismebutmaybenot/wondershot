@@ -921,7 +921,7 @@ void hos_mods_init(const char *image_path) {
 }
 
 /* nn_fs.c: the mod file for a RomFS path ("UI/x.zs", no mount, no leading slash), or 0 */
-/* Wonder's wide UI (nx2/wonder_wide_ui.py), "" when off: its layouts and size table stand in for the game's,
+/* Wonder's wide/tall UI (nx2/wonder_wide_ui.py), "" when off: its layouts and size table stand in for the game's,
    under any mod's file (hos_main.c wonder_wide_ui_init) */
 char hos_wonder_wide_ui_dir[1024];
 
