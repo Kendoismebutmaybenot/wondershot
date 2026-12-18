@@ -124,7 +124,8 @@ Row rows[] = {
 ''' + rows + r'''
 };
 int ultrawide_read = 1;
-''' + between(menu, "std::string aspect_key_read;", "static double aspect_shape_ratio(int v) {") + "\n" + definition(menu, "void outputs_sync") + r'''
+bool menu_refresh = false;
+''' + between(menu, "std::string aspect_key_read;", "static double aspect_shape_ratio(int v) {") + "\n" + definition(menu, "static void outputs_poll_running") + "\n" + definition(menu, "void outputs_sync") + r'''
 static bool pending_restart;
 bool restart_changed(const Row& r) { return pending_restart && r.value == &opts.output_res; }
 bool dlss_fg_forced_here = false; // RX_VK_DLSS_FG=1 fixes Frame generation by at DLSS FG (vk_dlss.cpp dlss_fg_forced)
@@ -280,15 +281,21 @@ def main():
         for case in cases:
             env = {key: value for key, value in os.environ.items() if not key.startswith(("HOS_", "RX_", "LONGSHOT_"))}
             env["HOS_DISPLAY_MODES"] = "1920x1080,5120x1440"
-            if case in ("output-context", "aspect-changed-wide"): env["HOS_DISPLAY_MODES"] = "1920x1080,3440x1440,3840x2160"
-            if case == "reordered-shapes": env["HOS_DISPLAY_MODES"] = "1280x1024,1600x1200,1920x1080,3440x1440,5120x1440"
-            if case == "model-env": env["RX_VK_DLSS_PRESET"] = "M"
+            if case in ("output-context", "aspect-changed-wide"):
+                env["HOS_DISPLAY_MODES"] = "1920x1080,3440x1440,3840x2160"
+            if case == "reordered-shapes":
+                env["HOS_DISPLAY_MODES"] = "1280x1024,1600x1200,1920x1080,3440x1440,5120x1440"
+            if case == "model-env":
+                env["RX_VK_DLSS_PRESET"] = "M"
             result = subprocess.run([str(exe), case], cwd=tmp, env=env, text=True, capture_output=True, timeout=30)
             print(result.stdout, end="")
-            if result.stderr: print(result.stderr, end="")
-            if result.returncode: failed.append(case)
+            if result.stderr:
+                print(result.stderr, end="")
+            if result.returncode:
+                failed.append(case)
     print("report defaults: %d cases, %d failed%s" % (len(cases), len(failed), ": " + ", ".join(failed) if failed else ""))
-    if failed: raise SystemExit(1)
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

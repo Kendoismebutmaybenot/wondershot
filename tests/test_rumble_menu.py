@@ -94,6 +94,8 @@ namespace mr { constexpr int kMax = 8; }
 namespace i18n { inline void set_game_language(int) {} }
 void restart_values(int*) {}
 struct { void note(const int*) {} void restart_value(int, int) {} } restart_state;
+int aspect_running = -1;
+void aspect_follow_output() {}   // Live aspect/output has its own fixture.
 int aspect_publish_live(int) { return 0; }
 int restart_slot_of(const Row&) { return -1; }
 %(is_slider)s

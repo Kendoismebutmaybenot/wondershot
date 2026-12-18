@@ -17,7 +17,9 @@ OLD, NEW = 'v0.1.1-alpha.33', 'v0.1.1-alpha.34'
 
 class BuilderReplaceTests(unittest.TestCase):
     def setUp(self):
-        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # The installer resolves its paths. Windows TEMP can use an 8.3 alias;
+        # use the same canonical paths for expected results and cleanup markers.
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.source = self.base / 'WondershotBuilder-updates' / 'download'
         self.target = self.base / 'My Builder'
         for app, tag in ((self.source, NEW), (self.target, OLD)):
