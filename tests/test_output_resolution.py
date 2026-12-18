@@ -214,6 +214,20 @@ int main(int argc, char **argv) {
         assert(shown_output().w == 4416 && shown_output().h == 1864);
         game_size(1.0f, scene_w, scene_h);
         assert(scene_w == 4416 && scene_h == 1864);
+        // A pending Aspect ratio restart with the same Output resolution ID shows the queued picture; cancelling it back
+        // to the running aspect restores the host's applied 4416x1864 fallback.
+        const int running_aspect = aspect_index("16:9"), pending_aspect = aspect_index("32:9");
+        assert(running_aspect >= 0 && pending_aspect >= 0 && pending_aspect != running_aspect);
+        opts.ultrawide = aspect_started = running_aspect;
+        assert(strcmp(tx_output_res(saved_choice), "4416x1864") == 0);
+        opts.ultrawide = pending_aspect;
+        assert(strcmp(tx_output_res(saved_choice), "5120x2160") == 0);
+        assert(shown_output().w == 5120 && shown_output().h == 2160);
+        game_size(1.0f, scene_w, scene_h);
+        assert(scene_w == 5120 && scene_h == 2160);
+        opts.ultrawide = running_aspect;
+        assert(strcmp(tx_output_res(saved_choice), "4416x1864") == 0);
+        assert(shown_output().w == 4416 && shown_output().h == 1864);
         running_output = {5120, 2160};
         assert(strcmp(tx_output_res(saved_choice), "5120x2160") == 0);
         assert(shown_output().w == 5120 && shown_output().h == 2160);

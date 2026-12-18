@@ -686,7 +686,7 @@ def menu_fixture():
     if source not in sys.path:
         sys.path.insert(0, source)
     from menu_model_fixture import output_engine
-    engine = output_engine(ROOT, "Out shown_output()")
+    engine = output_engine(ROOT, "/// The Aspect ratio row (ultrawide=):")
     helpers = menu[menu.index("std::string aspect_key_read;"):menu.index("/// (longshot) The Aspect ratio and Output resolution rows' ends")]
     outputs_sync = menu[menu.index("void outputs_sync() {"):menu.index("\n}\n", menu.index("void outputs_sync() {")) + 3]
     aspect_follow = menu[menu.index("/// When Output resolution changes"):menu.index("void set_row(Row& r, int v, int dir, bool keep = true) {")]
@@ -764,6 +764,14 @@ int restart_slot_of(const Row& r) { return r.value == &opts.ultrawide ? 0 : 1; }
 void restart_values(int* now) { now[0] = *rows[0].value; now[1] = *rows[1].value; }
 static std::atomic<int> hdr_request_atomic{0};
 ''' + outputs_sync + "\n" + aspect_follow + "\n" + set_row + "\n" + aspect_tick + r'''
+static void expect_output_display(const char* label, uint32_t w, uint32_t h) {
+    assert(strcmp(tx_output_res(opts.output_res), label) == 0);
+    const Out o = shown_output();
+    assert(o.w == w && o.h == h);
+    uint32_t gw, gh;
+    game_size(1.0f, gw, gh);
+    assert(gw == w && gh == h);
+}
 int main() {
     rows[0] = {&opts.ultrawide, 0, 2, 1, nullptr, true};
     rows[1] = {&opts.output_res, 0, 0, 1, nullptr, true};
@@ -970,6 +978,133 @@ int main() {
     test_wide = (uint64_t)2160 << 32 | 5120;
     outputs_poll_running();
     assert(running_output.w == 5120 && running_output.h == 2160);
+    test_wide = 0;
+    // --- Pending Aspect ratio restart keeps the queued Output resolution even when its ID is output_started.
+    // Boot a fixed ultrawide shape with a 4K Output resolution and the host's applied 4416x1864 cap.
+    opts = {};
+    screen_w = 1920; screen_h = 1080;
+    opts.output_res = parse_output("3840x2160");
+    opts.ultrawide = aspect_index("21:9");
+    assert(aspect_shape(opts.ultrawide) == "21:9" && output_at(opts.output_res).w == 3840 && output_at(opts.output_res).h == 2160);
+    aspect_key_read = "21:9"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    test_wide = (uint64_t)1864 << 32 | 4416;
+    outputs_sync();
+    assert(opts.output_res == output_started && aspect_started == opts.ultrawide);
+    expect_output_display("4416x1864", 4416, 1864);
+    restart_state = {};
+    restart_state.add(opts.ultrawide);
+    restart_state.add(opts.output_res);
+    const int saved_choice = opts.output_res;
+    callback_result = 0;   // the host refuses leaving the fixed 21:9 boot shape for 16:9
+    set_row(rows[0], aspect_index("16:9"), 1);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 1u && opts.output_res == output_started);
+    assert(aspect_started == aspect_index("21:9"));
+    expect_output_display("3840x2160", 3840, 2160);   // queued, not the host's running 4416x1864 fallback
+    // Save/reload: the saved 16:9 monitor shape and 4K request launch at the queued 3840x2160.
+    assert(output_at(opts.output_res).w == 3840 && output_at(opts.output_res).h == 2160 && parse_output("3840x2160") == opts.output_res);
+    int aw = 0, am = 0; double ar = 0.0;
+    assert(hos_aspect_text_parse(aspect_text_value(opts.ultrawide).c_str(), &aw, &am, &ar) && !aw);
+    if (am) ar = (double)screen_w / screen_h;
+    assert(ar > 0.0);
+    unsigned pw = 0, ph = 0;
+    hos_wonder_aspect_picture(3840, 2160, ar, &pw, &ph);
+    assert(pw == 3840 && ph == 2160);
+    // Arrows walk 16:9 sizes: no Right arrow at 4K, Left steps down, Right steps back; aspect pending stays.
+    assert(step_output_choice(saved_choice, 1) == saved_choice);
+    const int down = step_output_choice(saved_choice, -1);
+    assert(down != saved_choice && dm::ratio_name(size_of(output_at(down))) == "16:9");
+    assert(step_output_choice(down, 1) == saved_choice);
+    const Out down_pic = picture_for(down);
+    assert(down_pic.w <= 3840 && down_pic.h <= 2160 && (down_pic.w < 3840 || down_pic.h < 2160));
+    set_row(rows[1], down, 0);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 3u && opts.output_res == down);
+    {
+        bool native = false;
+        const Out p = picture_for(down, &native);
+        char label[64];
+        snprintf(label, sizeof label, "%ux%u%s", p.w, p.h, native ? " (native)" : down ? "" : " (reduced)");
+        assert(strcmp(tx_output_res(down), label) == 0);
+        const Out sh = shown_output();
+        assert(sh.w == p.w && sh.h == p.h);
+        uint32_t gw = 0, gh = 0;
+        game_size(1.0f, gw, gh);
+        assert(gw == p.w && gh == p.h);
+    }
+    set_row(rows[1], saved_choice, 0);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 1u && opts.output_res == output_started);
+    expect_output_display("3840x2160", 3840, 2160);
+    // Cancel the aspect change back to the started 21:9: the truthful runtime fallback returns.
+    callback_result = 0;
+    set_row(rows[0], aspect_index("21:9"), 1);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 0 && opts.ultrawide == aspect_index("21:9"));
+    expect_output_display("4416x1864", 4416, 1864);
+    // Stepping Output resolution down and back with no pending change restores the fallback at the started ID too.
+    set_row(rows[1], down, 0);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 2u);
+    assert(shown_output().w == down_pic.w && shown_output().h == down_pic.h);
+    set_row(rows[1], saved_choice, 0);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 0);
+    expect_output_display("4416x1864", 4416, 1864);
+    // Live Window mode applies without a pending restart and still shows the host's applied window picture, while the
+    // saved start's aspect stays for save().
+    opts = {};
+    opts.output_res = parse_output("3840x2160");
+    opts.ultrawide = aspect_index("16:9");
+    aspect_key_read = "16:9"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    test_wide = (uint64_t)2160 << 32 | 3840;
+    outputs_sync();
+    restart_state = {};
+    restart_state.add(opts.ultrawide);
+    restart_state.add(opts.output_res);
+    callback_result = 1;
+    const int win = aspect_window_value();
+    assert(win >= 0);
+    set_row(rows[0], win, 1);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 0 && opts.ultrawide == win);
+    assert(aspect_started == aspect_index("16:9"));
+    test_wide = (uint64_t)720 << 32 | 1280;
+    outputs_poll_running();
+    assert(running_output.w == 1280 && running_output.h == 720);
+    expect_output_display("1280x720", 1280, 720);
+    // 32:9 boot with the 4K request: the host's 5400x1520 cap is shown while running; a refused 16:9 change queues 4K;
+    // cancelling back returns to the applied 32:9 picture, and the 32:9 arrows stay on 32:9 choices both ways.
+    opts = {};
+    opts.output_res = parse_output("3840x2160");
+    opts.ultrawide = aspect_index("32:9");
+    assert(aspect_shape(opts.ultrawide) == "32:9");
+    aspect_key_read = "32:9"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    test_wide = (uint64_t)1520 << 32 | 5400;
+    outputs_sync();
+    assert(opts.output_res == output_started && aspect_started == opts.ultrawide);
+    expect_output_display("5400x1520", 5400, 1520);
+    restart_state = {};
+    restart_state.add(opts.ultrawide);
+    restart_state.add(opts.output_res);
+    callback_result = 0;
+    set_row(rows[0], aspect_index("16:9"), -1);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 1u && opts.output_res == output_started);
+    expect_output_display("3840x2160", 3840, 2160);
+    set_row(rows[0], aspect_index("32:9"), 1);
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 0);
+    expect_output_display("5400x1520", 5400, 1520);
+    {
+        opts.ultrawide = aspect_index("32:9");
+        const int id32 = parse_output("5120x1440");
+        assert(dm::ratio_name(size_of(output_at(id32))) == "32:9");
+        for (int dir : {-1, 1}) {
+            const int stepped = step_output_choice(id32, dir);
+            assert(output_shape_of(stepped) == aspect_index("32:9"));
+        }
+    }
     test_wide = 0;
     std::puts("PASS: aspect menu: old files load as before, aspect= wins and round trips, output_res stays, live changes are live and wide/tall UI refusals keep the restart prompt");
     return 0;
