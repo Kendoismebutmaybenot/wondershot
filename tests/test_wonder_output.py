@@ -69,6 +69,22 @@ int GetSystemMetrics(int which) { return which ? sh : sw; }
 int hos_mods_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }
 #define hos_log(...) ((void)0)
 ''' + state + setup + r'''
+static void set_arena_hooks(int present) {
+    const size_t at[] = {0x98a5a4, 0x4f43a4, 0x98a690, 0x1525b0, 0x889c20};
+    const uint32_t word[] = {0xAA0003F3u, 0xF85E03A8u, 0xF9552A69u, 0xD503237Fu, 0xD503237Fu};
+    for (int i = 0; i < 5; i++) {
+        uint32_t v = present ? word[i] : 0;
+        memcpy(memory + at[i], &v, 4);
+    }
+}
+static void set_gfx_hooks(int present) {
+    const size_t at[] = {0x1525b0, 0x889c20};
+    const uint32_t word[] = {0xD503237Fu, 0xD503237Fu};
+    for (int i = 0; i < 2; i++) {
+        uint32_t v = present ? word[i] : 0;
+        memcpy(memory + at[i], &v, 4);
+    }
+}
 static void check_aspect(const char *text, unsigned exp_w, unsigned exp_h, unsigned base_w, unsigned base_h) {
     uint32_t original = 0x3fe38e3b;
     memcpy(memory + 0x2c71b14, &original, 4);
@@ -86,7 +102,8 @@ static void check_aspect(const char *text, unsigned exp_w, unsigned exp_h, unsig
     remove(path);
     test_options_file = "";
     assert((uint32_t)hos_wonder_wide_size == exp_w && (hos_wonder_wide_size >> 32) == exp_h);
-    assert((uint64_t)exp_w * exp_h <= 3840ULL * 2160);
+    assert((exp_w == 5120 && exp_h == 2160) || (exp_w == 7680 && exp_h == 2160) ||
+           (uint64_t)exp_w * exp_h <= 3840ULL * 2160);
     assert(wonder_span_169 == 0.0f);
     const float tall = hos_wonder_vertical_span(exp_w, exp_h);
     assert(fabsf(wonder_view_h - tall) < 1e-5f);
@@ -130,7 +147,8 @@ static void check(unsigned w, unsigned h, int monitor, unsigned mw, unsigned mh,
     assert((hos_wonder_wide_size >> 32) == eh);
     assert(hos_wide_out == hos_wonder_wide_size);
     assert(!hos_wonder_wide_size || (hos_aspect_ratio == hos_wide_ratio && fabs(hos_wide_ratio - (double)ew / eh) < 0.00001));
-    assert(hos_wonder_wide_size == 0 || (uint64_t)ew * eh <= 3840ULL * 2160);
+    assert(hos_wonder_wide_size == 0 || (ew == 5120 && eh == 2160) || (ew == 7680 && eh == 2160) ||
+           (uint64_t)ew * eh <= 3840ULL * 2160);
 }
 /* wide_ui loading: fixed 21:9/32:9/4:3/16:10 boots pick their folder and canvas width+height; loaded tall layouts
    clear the fitted-narrow projection flag, and Window mode loads no fixed layouts. */
@@ -219,6 +237,7 @@ static void check_view(void) {
 }
 int main(void) {
     check_view();
+    set_arena_hooks(1);
     assert(!hos_wonder_window_aspect && wonder_tall_scale == 1.0f && wonder_view_ratio > 0);
     check(1920, 1080, 0, 5120, 2160, 1920, 1080);
     check(2560, 1440, 0, 5120, 2160, 2560, 1440);
@@ -226,14 +245,34 @@ int main(void) {
     check(2560, 1440, 1, 3440, 1440, 3440, 1440);
     check(1920, 1080, 1, 5120, 2160, 2560, 1080);
     check(3440, 1440, 0, 1920, 1080, 3440, 1440);
-    check(5120, 2160, 0, 5120, 2160, 4416, 1864);
+    check(5120, 2160, 0, 5120, 2160, 5120, 2160);   // the explicit 5120 x 2160 own-shape startup request
+    check(7680, 2160, 0, 5120, 2160, 7680, 2160);   // the explicit 7680 x 2160 (32:9) own-shape startup request
     check(5120, 2880, 0, 5120, 2880, 3840, 2160);
+    check(5120, 1440, 0, 5120, 1440, 5120, 1440);   // 32:9 within the 4K cap (its pixels are below it)
+    check(7680, 1440, 0, 7680, 1440, 6528, 1224);   // 48:9 stays capped
     check(2560, 1440, 1, 0, 0, 2560, 1440);
     check(0, 0, 1, 3440, 1440, 0, 0);
     window_pixels = (uint64_t)1080 << 32 | 2560;   /* the drawable decides, not the size or the screen */
     check(1920, 1080, 0, 1920, 1080, 2560, 1080);
     assert(hos_wonder_window_aspect == 1 && wonder_view_ratio == 2560.0f / 1080);
+    window_pixels = (uint64_t)2160 << 32 | 5120;   /* Window mode's drawable stays capped */
+    check(1920, 1080, 0, 1920, 1080, 4416, 1864);
+    assert(hos_wonder_window_aspect == 1);
     window_pixels = 0, hos_wonder_window_aspect = 0;
+    set_arena_hooks(0);   /* missing arena hooks: the full requests fall back to the old capped aspect */
+    check(5120, 2160, 0, 5120, 2160, 4416, 1864);
+    check(7680, 2160, 0, 5120, 2160, 5400, 1520);
+    set_arena_hooks(1);
+    set_gfx_hooks(0);     /* missing graphics-heap hooks: the same early fallback before any target is made */
+    check(5120, 2160, 0, 5120, 2160, 4416, 1864);
+    check(7680, 2160, 0, 5120, 2160, 5400, 1520);
+    set_gfx_hooks(1);
+    check_aspect("aspect=64:27\n", 5120, 2160, 5120, 2160);
+    check_aspect("aspect=16:9\n", 3840, 2160, 5120, 2160);
+    check_aspect("aspect=21:9\n", 4384, 1880, 5120, 2160);
+    check_aspect("aspect=32:9\n", 5400, 1520, 5120, 2160);
+    check_aspect("aspect=32:9\n", 7680, 2160, 7680, 2160);   // (7680 x 2160 is 32:9's own exact shape)
+    check_aspect("aspect=16:9\n", 3840, 2160, 7680, 2160);
     handheld = 1;
     check(2560, 1440, 1, 3440, 1440, 0, 0);
     // (Wondershot live aspect) aspect= drives the picture over output_res, with the same 4K pool cap as boot.
@@ -265,7 +304,7 @@ int main(void) {
         source.write_text(fixture, encoding="utf-8")
         subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(source), "-o", str(exe), "-lm"],
                        check=True, cwd=directory)
-        subprocess.run([str(exe)], check=True, cwd=directory)
+        subprocess.run([str(exe)], check=True, cwd=directory)   # (temporary option files stay out of a read-only checkout)
     print("PASS: native Wonder docked output, monitor aspect, explicit sizes, pool cap and handheld isolation")
 
 

@@ -98,6 +98,9 @@ int main() {
     }
     const std::string wide = sizes(with_common(offered(parse_list("3440x1440"))));   // (an ultrawide: 21:9's)
     assert(wide == "2560x1080 3440x1440 3840x1600 5120x2160");
+    const std::string superwide = sizes(with_common(offered(parse_list("3440x1440,5120x1440"))));   // (21:9 and 32:9's)
+    assert(superwide == "2560x1080 3440x1440 3840x1080 3840x1600 5120x1440 5120x2160 7680x2160");
+    assert(hos_output_size_valid(7680, 2160) && !hos_output_size_valid(7680, 4320) && !hos_output_size_valid(6144, 2560));
     // (no modes known: nothing offered, no shapes)
     assert(offered({}).empty() && shapes({}).empty() && parse_list(nullptr).empty() && parse_list("").empty());
     // (the host and the menu: a size more than 1 % off 16:9 keeps its own shape, a 16:9 one does not)

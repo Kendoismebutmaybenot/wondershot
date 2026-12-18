@@ -136,7 +136,7 @@ def output_size(values):
     m = re.match(r"^\s*(\d+)\s*[xX]\s*(\d+)", text)
     if m:
         w, h = int(m.group(1)) & ~7, int(m.group(2)) & ~7
-        if w >= 640 and h >= 360 and w * h <= 5120 * 2880 and 4 * w >= 5 * h and 9 * w <= 48 * h:   # (hos_output_size_valid)
+        if w >= 640 and h >= 360 and (w * h <= 5120 * 2880 or (w == 7680 and h == 2160)) and 4 * w >= 5 * h and 9 * w <= 48 * h:   # (hos_output_size_valid)
             return w, h, "the game's own" if (w, h) == OUTPUTS[0] else ""
         return OUTPUTS[0][0], OUTPUTS[0][1], "the game's own"
     v = _int(values, "output_res")

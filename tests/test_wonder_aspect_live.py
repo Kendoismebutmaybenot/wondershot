@@ -82,11 +82,17 @@ static const char *test_variant_folder(int v) { return wonder_wide_ui_folder(v);
 static const char *test_variant_shape(int v) { return wonder_wide_ui_shape(v); }
 static const size_t view_at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570};
 static const float view_stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f};
+static int test_no_hooks;
 static void init_image(void) {
     memset(memory, 0, sizeof memory);
     uint32_t original = 0x3fe38e3b;
     memcpy(memory + 0x2c71b14, &original, 4);
     for (int i = 0; i < 5; i++) memcpy(memory + view_at[i], &view_stock[i], 4);
+    if (!test_no_hooks) {
+        const size_t at[] = {0x98a5a4, 0x4f43a4, 0x98a690, 0x1525b0, 0x889c20};
+        const uint32_t word[] = {0xAA0003F3u, 0xF85E03A8u, 0xF9552A69u, 0xD503237Fu, 0xD503237Fu};
+        for (int i = 0; i < 5; i++) memcpy(memory + at[i], &word[i], 4);
+    }
 }
 static void set_options(const char *text) {
     FILE *f = fopen(hos_options_file(), "w");
@@ -102,6 +108,7 @@ static void boot(const char *options, unsigned base_w, unsigned base_h, uint64_t
     test_output_w = base_w; test_output_h = base_h;
     test_window_pixels = test_live_pixels = window_px;
     test_ready = 0; test_arena_pixels = 0; test_most = 0;
+    test_no_hooks = 0;
     test_log[0] = 0;
     wonder_wide_ui_active = 0;
     wonder_ui_projection_narrow = 0;
@@ -232,6 +239,32 @@ int main(void) {
         SNAP_EQ(fresh, 0);
         assert(hos_wonder_wide_size == size_of(cases[i].w, cases[i].h));
     }
+    // The one explicit 5120 x 2160 own-shape startup reaches 5120 x 2160; neighboring modes keep the old cap and the
+    // missing arena hooks fall back to the old 4416 x 1864 aspect.
+    boot("aspect=64:27\n", 5120, 2160, 0);
+    assert(hos_wonder_wide_size == size_of(5120, 2160));
+    boot("aspect=16:9\n", 5120, 2160, 0);
+    assert(hos_wonder_wide_size == size_of(3840, 2160));
+    boot("aspect=21:9\n", 5120, 2160, 0);
+    assert(hos_wonder_wide_size == size_of(4384, 1880));
+    boot(NULL, 5120, 2160, 0);
+    assert(hos_wonder_wide_size == size_of(5120, 2160));   // no aspect=: the output's own 64:27 shape
+    boot(NULL, 7680, 2160, 0);
+    assert(hos_wonder_wide_size == size_of(7680, 2160));   // the explicit 32:9 full-size own-shape startup
+    boot("aspect=32:9\n", 7680, 2160, 0);
+    assert(hos_wonder_wide_size == size_of(7680, 2160));
+    boot("aspect=16:9\n", 7680, 2160, 0);
+    assert(hos_wonder_wide_size == size_of(3840, 2160));
+    test_no_hooks = 1;
+    boot("aspect=64:27\n", 5120, 2160, 0);
+    test_no_hooks = 0;
+    assert(hos_wonder_wide_size == size_of(4416, 1864));
+    assert(strstr(test_log, "5120x2160 hooks missing") && strstr(test_log, "4416x1864"));
+    test_no_hooks = 1;
+    boot("aspect=32:9\n", 7680, 2160, 0);
+    test_no_hooks = 0;
+    assert(hos_wonder_wide_size == size_of(5400, 1520));
+    assert(strstr(test_log, "7680x2160 hooks missing") && strstr(test_log, "5400x1520"));
 
     // 16:9 and Window mode stay live; 4:3, 16:10, 21:9 and 32:9 keep the restart prompt when entered or left.
     boot("aspect=16:9\n", 2560, 1440, 0);
@@ -635,6 +668,7 @@ def menu_fixture():
     engine = output_engine(ROOT, "Out shown_output()")
     helpers = menu[menu.index("std::string aspect_key_read;"):menu.index("/// (longshot) The Aspect ratio and Output resolution rows' ends")]
     outputs_sync = menu[menu.index("void outputs_sync() {"):menu.index("\n}\n", menu.index("void outputs_sync() {")) + 3]
+    aspect_follow = menu[menu.index("/// When Output resolution changes"):menu.index("void set_row(Row& r, int v, int dir, bool keep = true) {")]
     set_row = menu[menu.index("void set_row(Row& r, int v, int dir, bool keep = true) {"):menu.index("\n}\n", menu.index("void set_row(Row& r, int v, int dir, bool keep = true) {")) + 3]
     aspect_tick = menu[menu.index("void aspect_live_tick() {"):menu.index("\n}\n", menu.index("void aspect_live_tick() {")) + 3]
     return r'''
@@ -708,7 +742,7 @@ mr::State restart_state;
 int restart_slot_of(const Row& r) { return r.value == &opts.ultrawide ? 0 : 1; }
 void restart_values(int* now) { now[0] = *rows[0].value; now[1] = *rows[1].value; }
 static std::atomic<int> hdr_request_atomic{0};
-''' + outputs_sync + "\n" + set_row + "\n" + aspect_tick + r'''
+''' + outputs_sync + "\n" + aspect_follow + "\n" + set_row + "\n" + aspect_tick + r'''
 int main() {
     rows[0] = {&opts.ultrawide, 0, 2, 1, nullptr, true};
     rows[1] = {&opts.output_res, 0, 0, 1, nullptr, true};
@@ -837,6 +871,85 @@ int main() {
     assert(aspect_text_value(aspect_index("21:9")) == kept_text);
     aspect_live_tick();
     assert(saves == 3 && aspect_shape(opts.ultrawide) == "21:9");
+    // Output resolution within the Aspect ratio row's shape saves the new size's exact ratio (both menus go through
+    // set_row): 3840x1600 (12:5) -> 5120x2160 saves 64:27 and a restart's host picture is native 5120x2160.
+    opts = {};
+    screen_w = 1920; screen_h = 1080;
+    opts.output_res = parse_output("3840x1600"); opts.ultrawide = 1;
+    test_wide = (uint64_t)1600 << 32 | 3840;
+    aspect_key_read.clear(); aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    outputs_sync();
+    assert(aspect_shape(opts.ultrawide) == "21:9" && aspect_text_value(opts.ultrawide) == "12:5");
+    set_row(rows[1], parse_output("5120x2160"), 0);
+    assert(opts.output_res == parse_output("5120x2160") && aspect_shape(opts.ultrawide) == "21:9");
+    assert(aspect_text_value(opts.ultrawide) == "64:27");
+    {
+        int aw = 0, am = 0; double ar = 0.0;
+        assert(hos_aspect_text_parse(aspect_text_value(opts.ultrawide).c_str(), &aw, &am, &ar) && !aw && !am);
+        unsigned pw = 0, ph = 0;
+        hos_wonder_aspect_picture(5120, 2160, ar, &pw, &ph);
+        assert(pw == 5120 && ph == 2160 && hos_wonder_full_own_shape(5120, 2160, ar));
+    }
+    // 16:9 -> 21:9 -> 5120x2160 saves exact 64:27 as well (not the literal 21:9 ratio).
+    opts = {};
+    opts.output_res = parse_output("3840x2160"); opts.ultrawide = aspect_index("16:9");
+    aspect_key_read = "16:9"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    test_wide = (uint64_t)2160 << 32 | 3840;
+    outputs_sync();
+    callback_result = 1; saves = 0;
+    set_row(rows[0], aspect_index("21:9"), 1);
+    assert(saves == 1 && aspect_shape(opts.ultrawide) == "21:9");
+    set_row(rows[1], parse_output("5120x2160"), 0);
+    assert(aspect_text_value(opts.ultrawide) == "64:27");
+    // 3840x1600 -> 5120x2160 with a legacy saved aspect=21:9 repairs the ratio; 5120x2160 -> 3840x1600 saves 12:5.
+    opts = {};
+    opts.output_res = parse_output("5120x2160"); opts.ultrawide = aspect_index("21:9");
+    aspect_key_read = "21:9"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    test_wide = (uint64_t)2160 << 32 | 5120;
+    outputs_sync();
+    assert(aspect_text_value(opts.ultrawide) == "21:9");
+    set_row(rows[1], parse_output("3840x1600"), 0);
+    assert(aspect_text_value(opts.ultrawide) == "12:5");
+    set_row(rows[1], parse_output("5120x2160"), 0);
+    assert(aspect_text_value(opts.ultrawide) == "64:27");
+    // 32:9: 3840x1080 -> 7680x2160 keeps exact 32:9 and a restart's host picture is native 7680x2160.
+    opts = {};
+    opts.output_res = parse_output("3840x1080"); opts.ultrawide = 1;
+    test_wide = (uint64_t)1080 << 32 | 3840;
+    aspect_key_read.clear(); aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    outputs_sync();
+    assert(aspect_shape(opts.ultrawide) == "32:9" && aspect_text_value(opts.ultrawide) == "32:9");
+    set_row(rows[1], parse_output("7680x2160"), 0);
+    assert(opts.output_res == parse_output("7680x2160") && aspect_text_value(opts.ultrawide) == "32:9");
+    {
+        int aw = 0, am = 0; double ar = 0.0;
+        assert(hos_aspect_text_parse(aspect_text_value(opts.ultrawide).c_str(), &aw, &am, &ar) && !aw && !am);
+        unsigned pw = 0, ph = 0;
+        hos_wonder_aspect_picture(7680, 2160, ar, &pw, &ph);
+        assert(pw == 7680 && ph == 2160 && hos_wonder_full_own_shape(7680, 2160, ar));
+    }
+    screen_w = 1920; screen_h = 1080;
+    // A runtime 5120x2160 -> 4416x1864 fallback reports the actual applied size while the saved 5120 request stays.
+    // An older file without aspect= must not save the fallback picture's ratio over the 5120 request.
+    opts = {};
+    opts.output_res = parse_output("5120x2160"); opts.ultrawide = 1;
+    test_wide = (uint64_t)1864 << 32 | 4416;
+    aspect_key_read.clear(); aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    outputs_sync();
+    assert(output_at(opts.output_res).w == 5120 && output_at(opts.output_res).h == 2160);
+    assert(aspect_shape(opts.ultrawide) == "21:9" && aspect_text_value(opts.ultrawide) == "64:27");
+    opts = {};
+    opts.output_res = parse_output("5120x2160"); opts.ultrawide = aspect_index("21:9");
+    aspect_key_read = "64:27"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    test_wide = (uint64_t)1864 << 32 | 4416;
+    outputs_sync();
+    assert(output_at(opts.output_res).w == 5120 && output_at(opts.output_res).h == 2160);
+    assert(opts.output_res == parse_output("5120x2160"));
+    assert(running_output.w == 4416 && running_output.h == 1864);
+    test_wide = (uint64_t)2160 << 32 | 5120;
+    outputs_poll_running();
+    assert(running_output.w == 5120 && running_output.h == 2160);
+    test_wide = 0;
     std::puts("PASS: aspect menu: old files load as before, aspect= wins and round trips, output_res stays, live changes are live and wide/tall UI refusals keep the restart prompt");
     return 0;
 }

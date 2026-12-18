@@ -177,7 +177,7 @@ int main(int argc, char **argv) {
     unsigned scene_w, scene_h;
     game_size(1.0f, scene_w, scene_h);
     unsigned fitted_w = mode ? w : 2048, fitted_h = mode ? h : 1152;
-    hos_wonder_wide_fit(&fitted_w, &fitted_h);
+    hos_wonder_output_picture(fitted_w, fitted_h, &fitted_w, &fitted_h);
     assert(hos_wonder_frame_size(0) == (mode ? w : 2048));
     assert(hos_wonder_frame_size(1) == (mode ? h : 1152));
     assert(scene_w == (opts.handheld ? 1536 : fitted_w));
@@ -203,6 +203,22 @@ int main(int argc, char **argv) {
         assert(strcmp(tx_output_res(6), "1360x768 (native)") == 0);
         screen_w = screen_h = 0;
     }
+    // The runtime actual picture is shown for the running choice without replacing the saved request: a host 5120x2160
+    // refusal leaves opts.output_res at 5120x2160 while the row, shown_output and game_size report 4416x1864.
+    if (!opts.handheld && opts.output_res && output_at(opts.output_res).w == 5120 && output_at(opts.output_res).h == 2160) {
+        const int saved_choice = opts.output_res;
+        output_started = saved_choice;
+        running_output = {4416, 1864};
+        assert(strcmp(tx_output_res(saved_choice), "4416x1864") == 0);
+        assert(output_at(opts.output_res).w == 5120 && output_at(opts.output_res).h == 2160);
+        assert(shown_output().w == 4416 && shown_output().h == 1864);
+        game_size(1.0f, scene_w, scene_h);
+        assert(scene_w == 4416 && scene_h == 1864);
+        running_output = {5120, 2160};
+        assert(strcmp(tx_output_res(saved_choice), "5120x2160") == 0);
+        assert(shown_output().w == 5120 && shown_output().h == 2160);
+        running_output = {0, 0};
+    }
 }
 '''
     # (saved, handheld, HOS_OUTPUT_RES, the menu's choice, the size, its label, the pool for 305 MB, what the menu saves)
@@ -224,7 +240,8 @@ int main(int argc, char **argv) {
         ("5120x2880", 0, None, 5, 5120, 2880, "3840x2160", 900, "5120x2880"),
         ("3440x1440", 0, None, 6, 3440, 1440, "3440x1440", 512, "3440x1440"),   # (the player's own)
         ("1366x768", 0, None, 6, 1360, 768, "1360x768", 512, "1360x768"),   # (a multiple of 8, rounded down)
-        ("5120x2160", 0, None, 6, 5120, 2160, "4416x1864", 900, "5120x2160"),   # (between the two 5120s)
+        ("5120x2160", 0, None, 6, 5120, 2160, "5120x2160", 900, "5120x2160"),   # (between the two 5120s)
+        ("7680x2160", 0, None, 6, 7680, 2160, "7680x2160", 900, "7680x2160"),   # (the 32:9 full-size own shape)
         ("0", 0, "5120x2880", 5, 5120, 2880, "3840x2160", 900, "5120x2880"),
         ("2560x1080", 0, None, 6, 2560, 1080, "2560x1080", 512, "2560x1080"),   # (2560 wide, not 1440 high)
         ("2560x1600", 0, None, 6, 2560, 1600, "2560x1600", 512, "2560x1600"),

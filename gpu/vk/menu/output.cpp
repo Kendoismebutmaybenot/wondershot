@@ -96,7 +96,7 @@ std::vector<display_modes::Size> screen_modes() {
 constexpr Out kOutputs[] = {{2048, 1152}, {2560, 1440}, {3840, 2160}, {1920, 1080}, {5120, 1440}, {5120, 2880}};
 Out outputs_screen{0, 0};   // (the window's screen's size the choices were read for: outputs_follow_screen)
 /// A screen's own size among the modes, and its shape at the most pixels a picture of another shape takes when the size itself
-/// is past what the game accepts: a 7680x2160 32:9 screen gets 6256x1760, so its shape is still offered
+/// is past what the game accepts: a 11520x2160 48:9 screen gets 7680x1440, so its shape is still offered
 void add_screen_size(std::vector<dm::Size>& modes, uint32_t sw, uint32_t sh) {
     modes.push_back({sw, sh});
     unsigned w = 0, h = 0;
@@ -298,6 +298,7 @@ int step_output_choice(int id, int dir) {
 /// (display_modes.h pick)
 int aspect_started = -1;   // (the Aspect ratio row's value at the start, from the size the run started with: outputs_sync)
 int output_started = 0;    // (the Output resolution the run started with)
+Out running_output{0, 0};  // (the actual picture the host applied, including a runtime 4416x1864 fallback)
 int output_for_aspect(int v) {
     const std::string name = aspect_shape(v);
     if (v == aspect_started && output_choice(output_started) == output_started &&
@@ -315,12 +316,16 @@ Out picture_for(int v, bool* native) {
     uint32_t sw = 0, sh = 0;
     if (native) *native = false;
     screen_size(&sw, &sh);
-    if (!opts.handheld) hos_wonder_wide_fit(&o.w, &o.h);
+    if (!opts.handheld) hos_wonder_output_picture(o.w, o.h, &o.w, &o.h);
     if (native && v && !opts.handheld) *native = sw && o.w == (sw & ~7u) && o.h == (sh & ~7u);
     return o;
 }
 Out shown_output() {
-    return opts.handheld ? Out{1536, 864} : picture_for(opts.output_res);   // (the real picture)
+    if (opts.handheld) return Out{1536, 864};
+    // The selected output is the one running now: show what the host really applied (the runtime 4416x1864 fallback
+    // included) without changing the saved request. Another selected size is the picture it will make after a restart.
+    if (opts.output_res == output_started && running_output.w && running_output.h) return running_output;
+    return picture_for(opts.output_res);
 }
 // The size the game draws the 3D at for a fixed scale of its output, a twelfth of it: every twelfth asked came out exact at the three
 // outputs (2048x1152: 0.58 drew 1195x672, 0.6667 1366x768). So the scale the game is given is the twelfth too: 0.67 drew 2615x1471 at
@@ -338,7 +343,13 @@ const char* tx_output_res(int v) {
     // when it is the screen's own size; the game's own reduced size (0, 80% of its 2560x1440: hos_output_parse) marked so,
     // not the default since a new install takes 2560x1440, host/hos_wide_size.h hos_output_default)
     bool native = false;
-    const Out o = picture_for(v, &native);
+    const bool applied = !opts.handheld && v == output_started && opts.output_res == output_started &&
+                         running_output.w && running_output.h;
+    Out o = applied ? running_output : picture_for(v, &native);
+    if (applied) {
+        uint32_t sw = 0, sh = 0;
+        native = v && screen_size(&sw, &sh) && o.w == (sw & ~7u) && o.h == (sh & ~7u);
+    }
     snprintf(b, sizeof b, "%ux%u%s", o.w, o.h, native ? " (native)" : v ? "" : " (reduced)");
     return b;
 }

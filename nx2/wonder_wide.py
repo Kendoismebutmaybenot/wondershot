@@ -71,6 +71,15 @@ def install(lifter, image, build_id):
     if all(image.word(pc) == expected for pc, expected, _ in ARENA):
         for pc, _, code in ARENA:
             lifter.after[pc] = code
+    # Private 5120x2160 spike: the CPU graphics heaps sized for the explicit 5120x2160 picture (host/hos_main.c).
+    # Instruction words checked; any mismatch leaves both out (and the host falls back to 4416x1864 before boot).
+    GFXGROW = (
+        (0x801525B0, 0xD503237F, "{ extern void hos_wonder_graphics_root(Ctx *); hos_wonder_graphics_root(c); }"),
+        (0x80889C20, 0xD503237F, "{ extern void hos_wonder_graphics_budget(Ctx *); hos_wonder_graphics_budget(c); }"),
+    )
+    if all(image.word(pc) == expected for pc, expected, _ in GFXGROW):
+        for pc, _, code in GFXGROW:
+            lifter.after[pc] = code
 
     # Track the map camera's instance and refresh it before copying to the render view.
     MAP_LIVE = ((0x8085782C, 0xBD00B268, "hos_wonder_map_perspective_created"),

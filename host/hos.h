@@ -180,6 +180,7 @@ void hos_fatal(Ctx *c, const char *fmt, ...);
 /* ---- guest memory (hos_mem.c) */
 uint64_t hos_sys_alloc(uint64_t size, uint64_t align);     /* zeroed, from the system region, never freed */
 uint64_t hos_region_alloc(uint64_t size, uint64_t align);  /* address space above the heap */
+uint64_t hos_region_try_alloc(uint64_t size, uint64_t align);  /* the same, 0 (not fatal) when no space or commit refused */
 void hos_region_free(uint64_t addr);
 int hos_regions(uint64_t (*out)[2], int cap);   /* the regions: {start, end}, at most cap; how many */
 void hos_mem_init(uint64_t image_end);

@@ -1943,6 +1943,7 @@ int hos_wonder_window_aspect;   /* set before the renderer starts; the applied W
 volatile uint64_t hos_wide_out, hos_wide_scene;
 volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;
 uint64_t hos_wonder_wide_size;
+static int wonder_full_size;   /* an explicit full-size own-shape startup picture (5120 x 2160 or 7680 x 2160) is in use */
 static float wonder_view_ratio = 16.0f / 9.0f;   /* the shape the view widths are widened for */
 static size_t wonder_image_size;
 static float wonder_tall_scale = 1.0f;
@@ -2240,6 +2241,27 @@ int hos_wonder_aspect_set(int window_mode, double ratio) {
     return 1;
 }
 
+/* The lifted image's 5120 x 2160 hooks (nx2/wonder_wide.py ARENA and GFXGROW) are installed only when these
+   instruction words match. If any are absent, 5120 x 2160 must fall back to the old capped 4416 x 1864 aspect before any
+   window or target is made. */
+static int wonder_arena_hooks_in_image(size_t image_size) {
+    static const struct { size_t offset; uint32_t word; } sites[] = {
+        {0x98a5a4, 0xAA0003F3},   /* 0x8098a5a4: after the arena config is seen */
+        {0x4f43a4, 0xF85E03A8},   /* 0x804f43a4: before the manager / virtual pool size is committed */
+        {0x98a690, 0xF9552A69},   /* 0x8098a690: after the arena manager call */
+        {0x1525b0, 0xD503237F},   /* 0x801525b0: ExpHeap::create wrapper, the GameGraphicsRoot size is chosen */
+        {0x889c20, 0xD503237F},   /* 0x80889c20: HeapSizeDB heap creation, the GameGraphics budget is read */
+    };
+    const uint8_t *image = A64_MEM + IMAGE_BASE;
+    for (size_t i = 0; i < sizeof sites / sizeof *sites; i++) {
+        uint32_t got;
+        if (image_size < sites[i].offset + sizeof got) return 0;
+        memcpy(&got, image + sites[i].offset, sizeof got);
+        if (got != sites[i].word) return 0;
+    }
+    return 1;
+}
+
 static void wonder_wide_init(size_t image_size, unsigned width, unsigned height) {
     /* Read by the default perspective camera and the routine that computes
        the horizontal bounds of the orthographic gameplay camera. */
@@ -2279,6 +2301,14 @@ static void wonder_wide_init(size_t image_size, unsigned width, unsigned height)
         hos_wonder_aspect_picture(width, height, wonder_aspect_req_ratio, &w, &h);
         width = w, height = h;
         if (!width || !height) return;
+        if (hos_wonder_full_size(width, height) && !wonder_arena_hooks_in_image(image_size)) {
+            const unsigned fw = width, fh = height;
+            hos_wonder_wide_fit(&width, &height);
+            hos_log("boot: Wonder %ux%u unavailable: %ux%u hooks missing in the image; falling back to %ux%u", fw, fh, fw, fh,
+                    width, height);
+            (void)fw, (void)fh;   /* (a build whose hos_log is compiled out, as the tests' fixture does) */
+            wonder_aspect_req_ratio = (double)width / (double)height;
+        }
     } else {
         if (!hos_output_size_valid(width, height) || image_size < aspect_offset + sizeof(float)) return;
     }
@@ -2289,6 +2319,7 @@ static void wonder_wide_init(size_t image_size, unsigned width, unsigned height)
     if (original != 0x3fe38e3b) return;
 
     if (follow_window) hos_wonder_wide_fit(&width, &height);
+    wonder_full_size = !follow_window && hos_wonder_full_size(width, height);
     hos_wonder_window_aspect = follow_window;
     __atomic_store_n(&wonder_aspect_req_window, follow_window, __ATOMIC_RELEASE);
     __atomic_store_n(&wonder_live_requested, follow_window, __ATOMIC_RELEASE);
@@ -2300,6 +2331,7 @@ static void wonder_wide_init(size_t image_size, unsigned width, unsigned height)
     hos_log("boot: Wonder native camera ratio %.4f, picture %ux%u, %d view widths widened", (double)hos_wide_ratio, width,
             height, wonder_aspect_last_rewiden);
     (void)wonder_aspect_last_rewiden;   /* (a build whose hos_log is compiled out, as the tests' fixture does) */
+    (void)wonder_full_size;   /* (the arena hooks in the full host read it below this boot helper) */
 }
 int hos_camera_trace_enabled(void) {
     FILE *marker = fopen("camera-clearance.trace", "rb");
@@ -3119,20 +3151,23 @@ void hos_wonder_cam_view(Ctx *c) {   /* after 0x8043cd50: s0 top, s1 bottom, s2 
     }
 }
 
-/* ---- The scene arena sized from need (private live-size spike) ----
+/* ---- The scene arena sized from need ----
    0x8098a580 makes the scene arena: x1 is the graphics config, its +8 the arena's bytes (0x1a000000 as shipped). 0x8098a670
    passes them to 0x804f4310, which takes that much from a game heap for the physical pool (0x802a87c0), then (x20) gives the
    same size to the arena's manager (+0x28, 0x804f43b0) and to 0x804f4110: the virtual pool (0x804f41e0, nvnMemoryPoolInitialize
    at 0x804f42a0) mapped whole onto the physical pool (MapVirtual at 0x804f42f4). The game's render sizes are its preset table at
    0x82d6e3f8 (seven entries, 0x80988a60; its own clamp 0x80988be0 picks one): the arena is the game's bytes for its largest
-   preset's pixels. Sized here for the most pixels this session's window can have: the screen's (the window does not outgrow
-   it) or the window's now, whichever has more; never below the game's own.
+   preset's pixels. Sized here for the most pixels this session can have: Window mode's screen/window as before, or the one
+   explicit 5120 x 2160 startup picture. Never any other output or default.
    The game heap refused 1664 MB for the physical pool (build 1: MapVirtual got no pool, no title). So the game's physical pool
-   keeps its size; only the virtual pool and the manager get the larger one (after 0x804f43a4), and the pages past the game's
-   pool map onto a host pool of the rest (nvn_native.c, hos_wonder_arena_split): guest memory that nothing touches until a
-   target is drawn there. */
+   keeps its size; only the virtual pool and the manager get the larger one (after 0x804f43a4), and the arena maps onto one
+   pre-reserved host pool (nvn_native.c, hos_wonder_arena_split) whose allocation is checked before the manager is committed.
+   If that allocation is unavailable, the explicit 5120 x 2160 startup falls back to the old capped 4416 x 1864 picture before
+   the arena manager sees the larger size. */
 static uint64_t wonder_arena_game, wonder_arena_bytes;
 static volatile int wonder_arena_pending;
+static int wonder_arena_virtual_done, wonder_arena_expanded;
+static uint64_t wonder_arena_host_addr, wonder_arena_host_rest, wonder_arena_host_first;
 static uint64_t wonder_preset_pixels(Ctx *c) {
     uint64_t most = 0;
     for (int i = 0; i < 7; i++) {
@@ -3145,6 +3180,114 @@ static uint64_t wonder_arena_pixels(Ctx *c) {   /* the most render pixels the ar
     if (!wonder_arena_game || !wonder_arena_bytes) return 0;
     return wonder_preset_pixels(c) * wonder_arena_bytes / wonder_arena_game;
 }
+static void wonder_arena_release_reserved(void) {
+    const uint64_t addr = wonder_arena_host_addr;
+    wonder_arena_host_addr = wonder_arena_host_rest = wonder_arena_host_first = 0;
+    if (addr) hos_region_free(addr);
+}
+/* An unavailable explicit full-size startup (5120 x 2160 or 7680 x 2160) falls back to the old capped 4K-pixel aspect
+   before rendering. The boot display and window were already given the full size, so the existing live
+   aspect/window-rebuild path replaces the window and render sizes with the fallback; all host globals and game camera
+   constants change together. */
+static void wonder_full_fallback(const char *why) {
+    if (!wonder_full_size) return;
+    const uint32_t sw = (uint32_t)hos_wonder_wide_size, sh = (uint32_t)(hos_wonder_wide_size >> 32);
+    if (!hos_wonder_full_size(sw, sh)) {
+        wonder_full_size = 0;
+        return;
+    }
+    wonder_full_size = 0;
+    unsigned w = sw, h = sh;
+    hos_wonder_wide_fit(&w, &h);
+    hos_log("live: Wonder %ux%u unavailable (%s): falling back to %ux%u", sw, sh, why, w, h);
+    wonder_aspect_req_ratio = (double)w / (double)h;
+    __atomic_store_n(&wonder_aspect_req_window, 0, __ATOMIC_RELEASE);
+    wonder_aspect_commit(w, h, 0);
+    __atomic_store_n(&wonder_aspect_rebuild_ok, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&wonder_aspect_rebuild_target, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&wonder_aspect_failed_logged, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&wonder_live_requested, 1, __ATOMIC_RELEASE);
+}
+/* ---- The CPU graphics heaps sized for the explicit full-size pictures ----
+   Measured at boot: GameGraphicsRoot (123 MB) holds two picture-sized CPU buffers before the game's GameScene heap is
+   made: 2 x width x round_up_128(height) x 4. At 5120 x 2160 that is 2 x 44.5 MB, leaving GameScene only 18.5 MB
+   instead of 54.8 MB at 3840 x 1600 (39.8 MB at 3840 x 2160), and going play -> loading -> menu then failed the game's
+   4 MB FluidDrawMgr heap allocation (0x80800a50 got null). At 7680 x 2160 it is 2 x 66.8 MB (127.5 MB) plus the fixed
+   19.5 MB, more than the whole 123 MB root. The game creates GameGraphics (124 MB) from its HeapSizeDB table entry
+   0x7c00000 (0x80889c20) and GameGraphicsRoot (123 MB) from it in the ExpHeap::create wrapper (0x801525b0).
+   For these explicit startups only, add 64 MB (5120 x 2160: GameScene heap 82.5 MB) or 128 MB (7680 x 2160: GameScene
+   heap 104 MB) to GameGraphics' budget/size and to GameGraphicsRoot: both heaps keep the game's 1 MB difference, and
+   GameGraphics' leftover budget matches the game's own 1 MB shape. No other output, Window mode or default is touched. */
+#define WONDER_GFX_HEAP_BASE 0x7c00000ULL
+#define WONDER_GFX_ROOT_BASE 0x7b00000ULL
+static int wonder_gfx_budget_grown, wonder_gfx_root_grown, wonder_gfx_grow_warned;
+static uint64_t wonder_gfx_growth(void) {
+    return (uint32_t)hos_wonder_wide_size == 7680 ? 0x8000000ULL : 0x4000000ULL;
+}
+static const char *wonder_heap_name(uint64_t name) {
+    if (!name || !hos_guest_range(name, 8)) return NULL;
+    const uint64_t p = *(const uint64_t *)GP(name);
+    if (!p || !hos_guest_range(p, 17)) return NULL;
+    return (const char *)GP(p);
+}
+void hos_wonder_graphics_budget(Ctx *c) {   /* before 0x80889c20: HeapSizeDB heap creation (the heap's size entry) */
+    if (!wonder_full_size || wonder_gfx_budget_grown) return;
+    const uint64_t tab = c->x[6];
+    if (!tab || !hos_guest_range(tab, 16)) return;
+    const uint32_t count = *(const uint32_t *)GP(tab);
+    const uint64_t entries = *(const uint64_t *)GP(tab + 8);
+    if (!entries || !count || !hos_guest_range(entries, (uint64_t)count * 8)) return;
+    const uint64_t diff = c->x[1] - c->x[2];
+    const uint32_t idx = (uint32_t)(diff >> 3);
+    const uint32_t sel = count > idx ? (uint32_t)((diff >> 3) & 0xff) : 0;
+    /* GameGraphics is HeapSizeDB entry 38 (count 63) at 124 MB; patch only that slot, and only once for the boot. */
+    if (sel >= count || idx != 38 || sel != 38) return;
+    const uint64_t growth = wonder_gfx_growth();
+    uint64_t *slot = (uint64_t *)GP(entries + sel * 8);
+    if (*slot == WONDER_GFX_HEAP_BASE) {
+        *slot = WONDER_GFX_HEAP_BASE + growth;
+        wonder_gfx_budget_grown = 1;
+        hos_log("live: graphics heap budget %llu MB -> %llu MB for %ux%u (GameGraphics)",
+                (unsigned long long)(WONDER_GFX_HEAP_BASE >> 20),
+                (unsigned long long)((WONDER_GFX_HEAP_BASE + growth) >> 20),
+                (unsigned)(uint32_t)hos_wonder_wide_size, (unsigned)(hos_wonder_wide_size >> 32));
+    }
+}
+void hos_wonder_graphics_root(Ctx *c) {   /* at 0x801525b0: the ExpHeap::create wrapper, GameGraphicsRoot's size */
+    if (!wonder_full_size) return;
+    const char *name = wonder_heap_name(c->x[1]);
+    if (!name || strncmp(name, "GameGraphicsRoot", 17) != 0) return;
+    if (wonder_gfx_root_grown) return;   /* (no live expansion beyond the boot heap budget) */
+    const uint64_t growth = wonder_gfx_growth();
+    if (c->x[0] != WONDER_GFX_ROOT_BASE) {
+        if (!wonder_gfx_grow_warned) {
+            wonder_gfx_grow_warned = 1;
+            hos_log("live: graphics heaps for %ux%u unavailable (GameGraphicsRoot size %#llx, expected %#llx): falling back",
+                    (unsigned)(uint32_t)hos_wonder_wide_size, (unsigned)(hos_wonder_wide_size >> 32),
+                    (unsigned long long)c->x[0], (unsigned long long)WONDER_GFX_ROOT_BASE);
+            wonder_full_fallback("graphics heap root size mismatch");
+        }
+        return;
+    }
+    const uint64_t parent = c->x[2];
+    const uint64_t parent_size = parent && hos_guest_range(parent + 0x30, 8) ? *(const uint64_t *)GP(parent + 0x30) : 0;
+    if (!wonder_gfx_budget_grown || parent_size < WONDER_GFX_HEAP_BASE + growth) {
+        if (!wonder_gfx_grow_warned) {
+            wonder_gfx_grow_warned = 1;
+            hos_log("live: graphics heaps for %ux%u unavailable (budget grown %d, the GameGraphics heap %llu MB): falling back",
+                    (unsigned)(uint32_t)hos_wonder_wide_size, (unsigned)(hos_wonder_wide_size >> 32), wonder_gfx_budget_grown,
+                    (unsigned long long)(parent_size >> 20));
+            wonder_full_fallback("graphics heap growth unavailable");
+        }
+        return;
+    }
+    c->x[0] = WONDER_GFX_ROOT_BASE + growth;
+    wonder_gfx_root_grown = 1;
+    hos_log("live: graphics scene heap for %ux%u: GameGraphicsRoot %llu MB -> %llu MB, GameGraphics %llu MB -> %llu MB",
+            (unsigned)(uint32_t)hos_wonder_wide_size, (unsigned)(hos_wonder_wide_size >> 32),
+            (unsigned long long)(WONDER_GFX_ROOT_BASE >> 20), (unsigned long long)((WONDER_GFX_ROOT_BASE + growth) >> 20),
+            (unsigned long long)(WONDER_GFX_HEAP_BASE >> 20), (unsigned long long)((WONDER_GFX_HEAP_BASE + growth) >> 20));
+}
 void hos_wonder_arena_size(Ctx *c) {   /* after 0x8098a5a4 */
     const uint64_t cfg = c->x[20];
     const uint64_t game = recomp_load64(c, cfg + 8);
@@ -3152,11 +3295,28 @@ void hos_wonder_arena_size(Ctx *c) {   /* after 0x8098a5a4 */
     const uint64_t screen = (uint64_t)(uint32_t)GetSystemMetrics(SM_CXSCREEN) * (uint32_t)GetSystemMetrics(SM_CYSCREEN);
     const uint64_t window = hos_wonder_window_aspect ? hos_wonder_live_pixels() : 0;   /* (a fresh fixed boot matches main) */
     const uint64_t window_px = (window & 0xffffffffULL) * (window >> 32);
-    const uint64_t need = screen > window_px ? screen : window_px;
+    const uint64_t wide_px = (uint64_t)(uint32_t)hos_wonder_wide_size * (uint32_t)(hos_wonder_wide_size >> 32);
+    uint64_t need = preset;
+    int grow = 0;
+    if (window) {
+        need = screen > window_px ? screen : window_px;
+        grow = 1;
+    } else if (wonder_full_size) {
+        if (wide_px > need) need = wide_px;
+        grow = 1;
+    }
     wonder_arena_game = game;
     wonder_arena_bytes = game;
-    if (!window || !env_on_or("HOS_WONDER_ARENA_NEED", 1) ||
-        !game || !preset || need <= preset) {
+    wonder_arena_virtual_done = wonder_arena_expanded = 0;
+    void hos_wonder_arena_unprepare(Ctx *c);   /* (nvn_native.c) */
+    hos_wonder_arena_unprepare(c);
+    wonder_arena_release_reserved();
+    const int allowed = env_on_or("HOS_WONDER_ARENA_NEED", 1);
+    if (!grow || !allowed || !game || !preset || need <= preset) {
+        if (wonder_full_size) {
+            if (!game || !preset) wonder_full_fallback("scene arena config unavailable");
+            else if (!allowed || need <= preset) wonder_full_fallback("scene arena growth disabled");
+        }
         hos_log("live: scene arena %llu MB, the game's (need %llu pixels, the game's largest preset %llu)",
                 (unsigned long long)(game >> 20), (unsigned long long)need, (unsigned long long)preset);
         return;
@@ -3164,30 +3324,131 @@ void hos_wonder_arena_size(Ctx *c) {   /* after 0x8098a5a4 */
     const uint64_t grain = game & (~game + 1);   /* (the game's size's own granularity: its lowest set bit) */
     uint64_t bytes = (uint64_t)((double)game * need / preset);
     bytes = (bytes + grain - 1) / grain * grain;
+    if (bytes <= game) {
+        if (wonder_full_size) wonder_full_fallback("scene arena size did not grow");
+        hos_log("live: scene arena %llu MB, the game's (need %llu pixels, the game's largest preset %llu)",
+                (unsigned long long)(game >> 20), (unsigned long long)need, (unsigned long long)preset);
+        return;
+    }
+    const int split = !wonder_full_size && env_on("HOS_WONDER_ARENA_SPLIT");
+    const uint64_t first = split ? game : 0;
+    const uint64_t rest = bytes - first;
+    const uint64_t region = 0x10000 + rest;
+    const uint64_t addr = rest && region > rest ? hos_region_try_alloc(region, 0x10000) : 0;
+    if (!addr) {
+        hos_log("live: scene arena preflight refused: %llu MB arena needs a %llu MB host pool (game's %llu MB kept)",
+                (unsigned long long)(bytes >> 20), (unsigned long long)(region >> 20), (unsigned long long)(game >> 20));
+        if (wonder_full_size) wonder_full_fallback("scene arena allocation unavailable");
+        return;
+    }
+    wonder_arena_host_addr = addr;
+    wonder_arena_host_rest = rest;
+    wonder_arena_host_first = first;
     wonder_arena_bytes = bytes;
     __atomic_store_n(&wonder_arena_pending, 1, __ATOMIC_RELEASE);
-    hos_log("live: scene arena %llu MB for %llu pixels (the screen %ux%u, the window %ux%u; the game's %llu MB for %llu)",
-            (unsigned long long)(bytes >> 20), (unsigned long long)need, (unsigned)GetSystemMetrics(SM_CXSCREEN),
-            (unsigned)GetSystemMetrics(SM_CYSCREEN), (unsigned)window, (unsigned)(window >> 32), (unsigned long long)(game >> 20),
-            (unsigned long long)preset);
+    hos_log("live: scene arena preflight: %llu MB host region at %#llx for %llu MB arena, %llu pixels (the screen %ux%u, the "
+            "window %ux%u; the game's %llu MB for %llu)",
+            (unsigned long long)(region >> 20), (unsigned long long)addr, (unsigned long long)(bytes >> 20),
+            (unsigned long long)need, (unsigned)GetSystemMetrics(SM_CXSCREEN), (unsigned)GetSystemMetrics(SM_CYSCREEN),
+            (unsigned)window, (unsigned)(window >> 32), (unsigned long long)(game >> 20), (unsigned long long)preset);
 }
+int hos_wonder_arena_prepare(Ctx *c, uint64_t addr, uint64_t rest);   /* (nvn_native.c) */
 void hos_wonder_arena_virtual(Ctx *c) {   /* after 0x804f43a4: x20, the size for the manager and the virtual pool */
-    if (!__atomic_load_n(&wonder_arena_pending, __ATOMIC_ACQUIRE) || c->x[20] != wonder_arena_game) return;
+    if (!__atomic_load_n(&wonder_arena_pending, __ATOMIC_ACQUIRE) || wonder_arena_virtual_done) return;
+    if (c->x[20] != wonder_arena_game || !wonder_arena_host_addr) {
+        hos_log("live: scene arena: virtual hook size mismatch (%#llx, the game's %#llx): keeping the game's %llu MB",
+                (unsigned long long)c->x[20], (unsigned long long)wonder_arena_game,
+                (unsigned long long)(wonder_arena_game >> 20));
+        __atomic_store_n(&wonder_arena_pending, 0, __ATOMIC_RELEASE);
+        wonder_arena_bytes = wonder_arena_game;
+        wonder_arena_release_reserved();
+        wonder_full_fallback("scene arena hook mismatch");
+        return;
+    }
+    /* Back the expanded manager with a prepared host-physical pool before committing the larger size: on refusal the
+       manager and virtual pool stay the game's own size and map normally onto the game's physical pool. */
+    if (!hos_wonder_arena_prepare(c, wonder_arena_host_addr, wonder_arena_host_rest)) {
+        hos_log("live: scene arena: host pool init refused (%llu MB): keeping the game's %llu MB",
+                (unsigned long long)(wonder_arena_host_rest >> 20), (unsigned long long)(wonder_arena_game >> 20));
+        __atomic_store_n(&wonder_arena_pending, 0, __ATOMIC_RELEASE);
+        wonder_arena_bytes = wonder_arena_game;
+        wonder_arena_release_reserved();
+        wonder_full_fallback("scene arena host pool unavailable");
+        return;
+    }
     c->x[20] = wonder_arena_bytes;
+    wonder_arena_virtual_done = 1;
 }
 void hos_wonder_arena_made(Ctx *c) {   /* after 0x8098a690: the arena made */
     (void)c;
-    if (__atomic_exchange_n(&wonder_arena_pending, 0, __ATOMIC_ACQ_REL))
-        hos_log("live: scene arena: the virtual pool was never split (the game's %llu MB kept)", (unsigned long long)(wonder_arena_game >> 20));
+    if (__atomic_exchange_n(&wonder_arena_pending, 0, __ATOMIC_ACQ_REL)) {
+        hos_log("live: scene arena: mapping did not run (the game's %llu MB kept)", (unsigned long long)(wonder_arena_game >> 20));
+        void hos_wonder_arena_unprepare(Ctx *c);   /* (nvn_native.c) */
+        hos_wonder_arena_unprepare(c);
+        wonder_arena_release_reserved();
+        wonder_arena_bytes = wonder_arena_game;
+        wonder_arena_virtual_done = 0;
+        wonder_full_fallback("scene arena mapping hook missing");
+        return;
+    }
+    if (wonder_arena_expanded)
+        hos_log("live: scene arena %llu MB made (the game's %llu MB physical pool kept)", (unsigned long long)(wonder_arena_bytes >> 20),
+                (unsigned long long)(wonder_arena_game >> 20));
+    wonder_arena_virtual_done = 0;
 }
-/* (nvn_native.c, at MapVirtual from 0x804f42f4) the arena's size and the game's physical pool's, if this is the one to split;
-   0 otherwise. Called once: the split is done or refused after it. */
-uint64_t hos_wonder_arena_split(uint64_t *game) {
+/* (nvn_native.c, at MapVirtual from 0x804f42f4) the arena's size, pre-reserved host region and split shape; 0 when this
+   request is not the expanded arena. Called once: the mapping is done or refused after it. */
+uint64_t hos_wonder_arena_split(uint64_t *game, uint64_t *host_addr, uint64_t *host_rest, uint64_t *host_first) {
     if (!__atomic_exchange_n(&wonder_arena_pending, 0, __ATOMIC_ACQ_REL)) return 0;
+    if (!wonder_arena_virtual_done || !wonder_arena_host_addr) {
+        hos_log("live: scene arena: virtual hook did not run (the game's %llu MB kept)", (unsigned long long)(wonder_arena_game >> 20));
+        wonder_arena_release_reserved();
+        wonder_arena_bytes = wonder_arena_game;
+        wonder_arena_virtual_done = 0;
+        wonder_full_fallback("scene arena virtual hook missing");
+        return 0;
+    }
     *game = wonder_arena_game;
+    *host_addr = wonder_arena_host_addr;
+    *host_rest = wonder_arena_host_rest;
+    *host_first = wonder_arena_host_first;
     return wonder_arena_bytes;
 }
-void hos_wonder_arena_refused(void) { wonder_arena_bytes = wonder_arena_game; }
+void hos_wonder_arena_mapped(int ok) {
+    if (ok) {
+        wonder_arena_expanded = 1;
+        wonder_arena_host_addr = wonder_arena_host_rest = wonder_arena_host_first = 0;
+        wonder_arena_virtual_done = 0;
+        return;
+    }
+    hos_log("live: scene arena: mapping refused (the game's %llu MB kept)", (unsigned long long)(wonder_arena_game >> 20));
+    wonder_arena_release_reserved();
+    wonder_arena_bytes = wonder_arena_game;
+    wonder_arena_virtual_done = 0;
+    wonder_full_fallback("scene arena mapping refused");
+}
+void hos_wonder_arena_refused(void) { hos_wonder_arena_mapped(0); }
+/* At the first present: if the scene arena hooks never ran or never expanded while a full-size picture was chosen, fall
+   back to the old capped aspect before the first window rebuild/render. */
+int hos_wonder_arena_boot_check(void) {
+    if (!wonder_full_size) return 0;
+    if (!wonder_arena_game) {
+        wonder_full_fallback("scene arena hooks did not run");
+        return 1;
+    }
+    if (!wonder_arena_expanded) {
+        wonder_full_fallback("scene arena was not expanded");
+        return 1;
+    }
+    if (!wonder_gfx_budget_grown || !wonder_gfx_root_grown) {
+        hos_log("live: graphics heaps for %ux%u were not grown (budget grown %d, GameGraphicsRoot grown %d): falling back",
+                (unsigned)(uint32_t)hos_wonder_wide_size, (unsigned)(hos_wonder_wide_size >> 32), wonder_gfx_budget_grown,
+                wonder_gfx_root_grown);
+        wonder_full_fallback("graphics heap growth did not run");
+        return 1;
+    }
+    return 0;
+}
 
 /* The dynamic resolution controller multiplies each axis, then rounds down to the
    target alignment. NGX gives us two integer dimensions, including odd sizes. */

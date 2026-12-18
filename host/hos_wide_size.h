@@ -11,9 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The host and the menu accept the same custom output shapes and pixel budget. */
+/* The host and the menu accept the same custom output shapes and pixel budget (5120 x 2880's pixels, plus the explicit
+   7680 x 2160 32:9 own-shape option). */
 static inline int hos_output_size_valid(uint32_t w, uint32_t h) {
-    return w >= 640 && h >= 360 && (uint64_t)w * h <= 5120ULL * 2880 &&
+    const uint64_t px = (uint64_t)w * h;
+    return w >= 640 && h >= 360 && (px <= 5120ULL * 2880 || (w == 7680 && h == 2160)) &&
            (uint64_t)w * 4 >= (uint64_t)h * 5 && (uint64_t)w * 9 <= (uint64_t)h * 48;
 }
 
@@ -99,10 +101,32 @@ static inline void hos_wide_size(unsigned out_h, double r, double max_px, unsign
     *w = ow, *h = oh;
 }
 
-/* Wonder's startup render pool is sized for a 4K framebuffer. */
+/* Wonder's startup render pool is sized for a 4K framebuffer. Window mode and every ordinary output use this cap.
+   Two explicit startup requests of their own shape may use the whole frame: 5120 x 2160 (64:27, 21:9's full size) and
+   7680 x 2160 (32:9). They are not arbitrary outputs, Window-mode or default changes. */
 static inline void hos_wonder_wide_fit(unsigned *w, unsigned *h) {
     if ((uint64_t)*w * *h > 3840ULL * 2160)
         hos_wide_size(*h, (double)*w / *h, 3840.0 * 2160.0, w, h);
+}
+
+/* The two full-size own-shape Wonder pictures: 5120 x 2160 and 7680 x 2160, each when the picture ratio is the output's
+   own (5120/2160 = 64:27; 7680/2160 = 32:9). */
+static inline int hos_wonder_full_size(unsigned out_w, unsigned out_h) {
+    return out_h == 2160 && (out_w == 5120 || out_w == 7680);
+}
+static inline int hos_wonder_full_own_shape(unsigned out_w, unsigned out_h, double ratio) {
+    return hos_wonder_full_size(out_w, out_h) && ratio > 0.0 &&
+           fabs(ratio - (double)out_w / (double)out_h) <= 1e-12;
+}
+
+/* The menu's Output resolution picture: the same full-size choices (the menu shows the requested output's own shape,
+   not an aspect choice), every other size at the 4K startup-render-pool cap. */
+static inline void hos_wonder_output_picture(unsigned out_w, unsigned out_h, unsigned *w, unsigned *h) {
+    if (hos_wonder_full_size(out_w, out_h)) {
+        *w = out_w, *h = out_h;
+        return;
+    }
+    hos_wonder_wide_fit(w, h);
 }
 
 /* Besides the cameras' aspect float, Wonder's game logic holds its 16:9 view of 27.5556 x 15.5 units as
@@ -171,7 +195,8 @@ static inline void hos_wonder_aspect_picture(unsigned out_w, unsigned out_h, dou
     } else if (r > 0.0 && out_h) {
         hos_wide_size(out_h, r, 3840.0 * 2160.0, &ow, &oh);
     }
-    hos_wonder_wide_fit(&ow, &oh);
+    if (!hos_wonder_full_own_shape(out_w, out_h, ratio))
+        hos_wonder_wide_fit(&ow, &oh);
     *w = ow, *h = oh;
 }
 

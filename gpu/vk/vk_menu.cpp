@@ -859,10 +859,26 @@ static int aspect_publish_live(int v) {
     aspect_pending_saved_shape = aspect_saved_shape;
     return 1;
 }
+extern bool menu_refresh;   // (defined below; set by the output-size poll)
+/// Poll the host's actually applied picture (version 44's wonder_wide_size): a runtime fallback from 5120x2160 to
+/// 4416x1864, or a live aspect pump, is shown as the applied size while the saved output_res= stays the player's request.
+static void outputs_poll_running() {
+    Out r{0, 0};
+    if (!opts.handheld && host && host->version >= 44 && host->wonder_wide_size) {
+        const uint64_t running = host->wonder_wide_size();
+        const uint32_t w = (uint32_t)running, h = (uint32_t)(running >> 32);
+        if (w && h) r = {w, h};
+    }
+    if (r.w != running_output.w || r.h != running_output.h) {
+        running_output = r;
+        menu_refresh = true;
+    }
+}
 /// (longshot) The Aspect ratio and Output resolution rows' ends from the screen's sizes and the player's own (known once the
 /// options and HOS_OUTPUT_RES are read), and the Aspect ratio of the size chosen: a size of a shape of its own is that shape,
 /// a 16:9 one is the monitor's shape or 16:9, as ultrawide= says (menu_init, before restart_init: what the run starts with)
 void outputs_sync() {
+    outputs_poll_running();
     const std::vector<dm::Shape> shapes = output_shapes();
     for (Row& r : rows) {
         if (r.value == &opts.output_res) r.hi = last_choice();
@@ -875,6 +891,11 @@ void outputs_sync() {
     double parsed_ratio = 0.0;
     const int have_aspect = !aspect_key_read.empty() &&
                              hos_aspect_text_parse(aspect_key_read.c_str(), &parsed_window, &parsed_monitor, &parsed_ratio);
+    if (!opts.handheld && running_output.w == 4416 && running_output.h == 1864) {
+        const Out selected = output_at(opts.output_res);
+        if (selected.w == 5120 && selected.h == 2160)
+            logf("vk: Output resolution 5120x2160 fell back to 4416x1864 at runtime (the saved request is kept)");
+    }
     if (aspect_key_read.empty()) {
         if (!opts.handheld && host && host->version >= 44 && host->wonder_wide_size) {
             const uint64_t running = host->wonder_wide_size();
@@ -905,7 +926,14 @@ void outputs_sync() {
         if (!opts.handheld && host && host->version >= 44 && host->wonder_wide_size && !follow) {
             const uint64_t running = host->wonder_wide_size();
             if (running) {
-                aspect_saved_ratio = (double)(uint32_t)running / (double)(running >> 32);
+                // A full-size own-shape output that the host fell back from (5120x2160 -> 4416x1864) keeps its own
+                // exact ratio for a save, so restarting retries the full request instead of saving the fallback's.
+                const Out selected = output_at(opts.output_res);
+                const bool own_full = hos_wonder_full_size(selected.w, selected.h);
+                if (own_full && ((uint32_t)running != selected.w || (uint32_t)(running >> 32) != selected.h))
+                    aspect_saved_ratio = (double)selected.w / (double)selected.h;
+                else
+                    aspect_saved_ratio = (double)(uint32_t)running / (double)(running >> 32);
                 aspect_saved_ratio_valid = 1;
                 aspect_saved_shape = aspect_shape(opts.ultrawide);
             }
@@ -1378,6 +1406,19 @@ bool debug_warning = false;
 int debug_warning_choice = 0;
 
 static bool request_native_preview(Out target, bool from_field = false);
+/// When Output resolution changes to a size of the Aspect ratio row's shape, keep the exact ratio of that size: e.g.
+/// 3840x1600 (12:5) -> 5120x2160 (64:27), so the saved aspect= line makes the next launch draw the requested 5120x2160
+/// natively (the 21:9 row still names the same shape). Monitor's shape and Window are left alone.
+static void aspect_follow_output(void) {
+    if (opts.ultrawide < 0 || opts.ultrawide == aspect_window_value() || opts.ultrawide == aspect_monitor_value() ||
+        aspect_is_monitors(opts.ultrawide)) return;
+    const Out o = output_at(opts.output_res);
+    const std::string shape = dm::ratio_name(size_of(o));
+    if (shape != aspect_shape(opts.ultrawide)) return;
+    aspect_saved_ratio = (double)o.w / (double)o.h;
+    aspect_saved_ratio_valid = 1;
+    aspect_saved_shape = shape;
+}
 void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &opts.debug_tools && !opts.debug_tools && v > 0) {
         debug_warning = true;
@@ -1442,6 +1483,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         restart_values(now);
         restart_state.note(now);
     }
+    if (r.value == &opts.output_res) aspect_follow_output();
     if (keep) save();
 }
 
@@ -5459,6 +5501,7 @@ void menu_tick() {
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
+    outputs_poll_running();   // (Wondershot: show the host's applied picture, including runtime 5120 -> 4416 fallback)
     aspect_live_tick();   // (Wondershot live aspect: confirm or roll back a live change)
     game_lang_tick();
     outputs_follow_screen();

@@ -98,6 +98,7 @@ bool screen_size(uint32_t* w, uint32_t* h) {
 bool host_screen_size(uint32_t* w, uint32_t* h) { return screen_size(w, h); }
 std::vector<display_modes::Size> screen_modes() { return {{1920, 1080}, {1024, 576}}; }
 void logf(const char*, ...) {}
+static void outputs_poll_running() {}   // (the runtime applied-size poll: its own test is test_wonder_aspect_live)
 #include "gpu/vk/compat/longshot_env.h"
 bool row_needs_restart(const Row& r) { return r.restart; } // No button-prompt row is exercised.
 static int saves = 0;

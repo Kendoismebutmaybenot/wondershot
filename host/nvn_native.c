@@ -431,53 +431,115 @@ NV(nvnMemoryPoolInvalidateMappedRange) {   /* the CPU is about to read what the 
     if ((int64_t)U64(1) >= 0) rx_nvn_invalidate(o->gpu + U64(1), U64(2));
 }
 NV(nvnMemoryPoolSetDebugLabel) {}
-/* (private live-size spike) Wonder's scene arena, larger than the game's physical pool (hos_main.c hos_wonder_arena_size): all its
-   pages map onto one host pool of the arena's size, made here in guest memory above the heap. The game's physical pool stays
-   made and unmapped (its pages are never touched). Builds 2 and 3 of the arena spike mapped the first pages onto the game's
-   pool and the rest onto a host pool: a target across that seam (one 3840x2160 at 0x10019e68c00, the pause blur's) sampled
-   solid blue. HOS_WONDER_ARENA_SPLIT=1 (a test): that split again. */
-static uint64_t wonder_arena_seam;   /* (the game's pool's size: the arena offset where builds 2 and 3 had their seam) */
+/* Wonder's scene arena, larger than the game's physical pool (hos_main.c hos_wonder_arena_size): its pre-reserved host
+   region holds the pool object and storage; every page maps onto that one host pool by default. The game's physical pool
+   stays made and unmapped (its pages are never touched). Mapping the first pages onto the game's pool and the rest onto
+   a host pool leaves a seam across which a render target samples wrong (one 3840x2160 pause-blur target sampled solid
+   blue); HOS_WONDER_ARENA_SPLIT=1 keeps that old split for tests of the old Window-mode arena path, never the 5120x2160 one. */
+static uint64_t wonder_arena_seam;   /* actual seam offset, 0 when one host pool holds the whole arena */
+static uint64_t wonder_arena_vgpu, wonder_arena_vsize;   /* the one scene arena virtual pool being measured */
+static uint64_t wonder_arena_prepared_addr;   /* host pool prepared at the virtual hook, cleared once mapped */
 
-uint64_t hos_wonder_arena_split(uint64_t *game);
+uint64_t hos_wonder_arena_split(uint64_t *game, uint64_t *host_addr, uint64_t *host_rest, uint64_t *host_first);
+void hos_wonder_arena_mapped(int ok);
 void hos_wonder_arena_refused(void);
-static int wonder_arena_map(Ctx *c, struct nvn_vmap *vm, uint64_t pool, uint64_t size) {
-    uint64_t game = 0;
-    const uint64_t want = hos_wonder_arena_split(&game);
-    if (!want) return 0;
-    const nvn_pool *p = (const nvn_pool *)gw(pool, sizeof(nvn_pool));
-    if (want != size || !p->mem || p->size != game || game % VPAGE || size <= game) {
-        hos_log("live: scene arena: not split (%#llx bytes asked, the game's pool %#llx)", (unsigned long long)size,
-                (unsigned long long)p->size);
-        hos_wonder_arena_refused();
-        return 0;
-    }
-    const int split = env_on("HOS_WONDER_ARENA_SPLIT");
-    const uint64_t first = split ? game : 0;   /* (the arena's pages on the game's pool) */
-    const uint64_t rest = size - first, region = 0x10000 + rest;
-    const uint64_t addr = hos_region_alloc(region, 0x10000);
-    if (!addr) die("scene arena: no guest memory for %#llx bytes", (unsigned long long)rest);
-    memset(GP(addr), 0, 0x10000);   /* (the pool object and its builder; the storage after is fresh, zero, untouched) */
+/* (a prepared host pool that was never mapped, or a mapping refusal after prepare: undo its tracking before the reserved
+   region is freed, so no live GPU pool range is left pointing at memory the allocator may reuse) */
+static void wonder_arena_pool_discard(Ctx *c, uint64_t addr) {
+    if (!c || !addr || !hos_guest_range(addr, 0x10000)) return;
+    nvn_pool *o = (nvn_pool *)GP(addr);
+    if (o->magic != NVN_MAGIC('P', 'O', 'O', 'L') || (o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || !o->mem) return;
+    const Ctx saved = *c;
+    c->x[0] = addr;
+    n_nvnMemoryPoolFinalize(c, NULL);
+    *c = saved;
+}
+void hos_wonder_arena_unprepare(Ctx *c) {
+    const uint64_t addr = wonder_arena_prepared_addr;
+    if (!addr) return;
+    wonder_arena_prepared_addr = 0;
+    wonder_arena_pool_discard(c, addr);
+}
+/* Preinitialize the host-physical pool backing the expanded scene arena before the arena manager is committed to the
+   larger virtual size (called from hos_wonder_arena_virtual). A refusal here leaves the manager at the game's own 416 MB
+   so MapVirtual maps it normally onto the game's physical pool. */
+int hos_wonder_arena_prepare(Ctx *c, uint64_t addr, uint64_t rest) {
+    if (!c || !addr || !rest || !hos_guest_range(addr, 0x10000) || !hos_guest_range(addr + 0x10000, rest)) return 0;
     struct { nvn_pool pool; nvn_pool_builder builder; } *hp = (void *)GP(addr);
+    memset(GP(addr), 0, 0x10000);   /* (the pool object and its builder; the storage after is fresh, zero, untouched) */
     hp->builder.mem = addr + 0x10000;
     hp->builder.size = rest;
-    hp->builder.flags = p->flags;
+    hp->builder.flags = 0;    /* (physical host pool: no VIRTUAL flag; replay tracks by gpu/size) */
     const Ctx saved = *c;
     c->x[0] = h2g(&hp->pool);
     c->x[1] = h2g(&hp->builder);
     n_nvnMemoryPoolInitialize(c, NULL);
     const int ok = (int)c->x[0];
     *c = saved;
-    if (!ok) die("scene arena: host pool of %#llx bytes", (unsigned long long)rest);
+    if (!ok) return 0;
+    if (hp->pool.magic != NVN_MAGIC('P', 'O', 'O', 'L') || (hp->pool.flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
+        hp->pool.size != rest || hp->pool.mem != addr + 0x10000 || hp->pool.gpu != addr + 0x10000) {
+        wonder_arena_pool_discard(c, addr);
+        return 0;
+    }
+    wonder_arena_prepared_addr = addr;
+    return 1;
+}
+/* A failure after the virtual pool was already created at the expanded size (mismatch or an unprepared host pool):
+   fall back to 4416/5400 and map only the pages physically backed by the game's pool; the rest stay explicitly unmapped
+   (0), never pretending to be backed. Returns 1: the MapVirtual request is handled and must not fall through to die. */
+static int wonder_arena_map_fallback(struct nvn_vmap *vm, const nvn_pool *p, uint64_t size) {
+    uint64_t backed = 0;
+    if (p && p->mem && p->gpu == p->mem && p->size) {
+        uint64_t limit = p->size < size ? p->size : size;
+        limit = limit / VPAGE * VPAGE;
+        if (limit && hos_guest_range(p->gpu, limit)) backed = limit;
+    }
+    AcquireSRWLockExclusive(&vmap_lock);
+    for (uint64_t k = 0; k < size / VPAGE; k++)
+        vm->page[k] = k < backed / VPAGE ? p->gpu + k * VPAGE : 0;
+    vmap_runs(vm);
+    InterlockedIncrement(&vpage_gen);
+    ReleaseSRWLockExclusive(&vmap_lock);
+    hos_log("live: scene arena: fallback map kept %llu MB backed by the game's pool, %llu MB unbacked (unmapped)",
+            (unsigned long long)(backed >> 20), (unsigned long long)((size - backed) >> 20));
+    return 1;
+}
+static int wonder_arena_map(Ctx *c, struct nvn_vmap *vm, uint64_t pool, uint64_t size) {
+    uint64_t game = 0, addr = 0, rest = 0, first = 0;
+    const uint64_t want = hos_wonder_arena_split(&game, &addr, &rest, &first);
+    if (!want) return 0;
+    const nvn_pool *p = pool && hos_guest_range(pool, sizeof(nvn_pool)) ? (const nvn_pool *)GP(pool) : NULL;
+    struct { nvn_pool pool; nvn_pool_builder builder; } *hp =
+        addr && hos_guest_range(addr, sizeof *hp) ? (void *)GP(addr) : NULL;
+    const int mapped = want == size && addr && size > game && !(game % VPAGE) && !(first % VPAGE) && rest && first <= size &&
+                       rest == size - first && (!first || (p && p->mem && p->size >= first)) && hp &&
+                       hp->pool.magic == NVN_MAGIC('P', 'O', 'O', 'L') &&
+                       !(hp->pool.flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && hp->pool.size == rest &&
+                       hp->pool.mem == addr + 0x10000 && hp->pool.gpu == addr + 0x10000 &&
+                       !(hp->pool.gpu % VPAGE);
+    if (!mapped) {
+        hos_log("live: scene arena: preflight/map mismatch or unprepare (want %llu MB, map %llu MB, game %llu MB, host %#llx, "
+                "rest %llu MB)", (unsigned long long)(want >> 20), (unsigned long long)(size >> 20),
+                (unsigned long long)(game >> 20), (unsigned long long)addr, (unsigned long long)(rest >> 20));
+        hos_wonder_arena_unprepare(c);
+        hos_wonder_arena_refused();
+        return wonder_arena_map_fallback(vm, p, size);
+    }
+    wonder_arena_prepared_addr = 0;   /* (owned by the live mapping now) */
     AcquireSRWLockExclusive(&vmap_lock);
     for (uint64_t k = 0; k < size / VPAGE; k++)
         vm->page[k] = k < first / VPAGE ? p->gpu + k * VPAGE : hp->pool.gpu + (k - first / VPAGE) * VPAGE;
     vmap_runs(vm);
     InterlockedIncrement(&vpage_gen);
     ReleaseSRWLockExclusive(&vmap_lock);
-    wonder_arena_seam = game;
-    hos_log("live: scene arena %llu MB: %llu MB on the game's pool %#llx (%llu MB made), then %llu MB on one host pool at %#llx",
-            (unsigned long long)(size >> 20), (unsigned long long)(first >> 20), (unsigned long long)p->gpu,
-            (unsigned long long)(game >> 20), (unsigned long long)(rest >> 20), (unsigned long long)hp->pool.gpu);
+    wonder_arena_vgpu = vm->gpu;
+    wonder_arena_vsize = vm->size;
+    wonder_arena_seam = first ? game : 0;
+    hos_wonder_arena_mapped(1);
+    hos_log("live: scene arena %llu MB: %llu MB on one host pool at %#llx%s (game's physical pool %llu MB kept)",
+            (unsigned long long)(size >> 20), (unsigned long long)(rest >> 20), (unsigned long long)hp->pool.gpu,
+            first ? ", plus the game's pool before the split" : "", (unsigned long long)(game >> 20));
     return 1;
 }
 /* NVNmappingRequest (0x28 bytes): physical pool (guest pointer), physical offset, virtual offset, size, storage class */
@@ -496,7 +558,17 @@ NV(nvnMemoryPoolMapVirtual) {
         memcpy(&voff, r + 0x28 * i + 16, 8);
         memcpy(&size, r + 0x28 * i + 24, 8);
         TIER_NV("pool-map virtual=%llx pool=%llx bytes=%llu", (unsigned long long)U64(0), (unsigned long long)pool, (unsigned long long)size);
-        if (c->x[30] == 0x804f42f4 && pool && !poff && !voff && size == vm->size && wonder_arena_map(c, vm, pool, size)) continue;
+        if (c->x[30] == 0x804f42f4 && pool && !poff && !voff && size == vm->size) {
+            /* The scene arena virtual pool, expanded or the game's own: measure only this pool. */
+            if (size > (256ULL << 20)) {
+                if (wonder_arena_vgpu != v->gpu || wonder_arena_vsize != vm->size)
+                    hos_log("live: scene arena: measuring virtual pool GPU %#llx, %llu MB (one pool only)",
+                            (unsigned long long)v->gpu, (unsigned long long)(vm->size >> 20));
+                wonder_arena_vgpu = v->gpu;
+                wonder_arena_vsize = vm->size;
+            }
+            if (wonder_arena_map(c, vm, pool, size)) continue;
+        }
         if (voff < 0 || poff < 0 || !size || size > vm->size || (uint64_t)voff > vm->size - size ||
             ((uint64_t)voff | (uint64_t)poff | size) % VPAGE)
             die("MapVirtual request %d: virtual %#llx physical %#llx size %#llx", i, (unsigned long long)voff,
@@ -845,6 +917,20 @@ static int wonder_range_cmp(const void *a, const void *b) {
     const struct wonder_arena_live *x = a, *y = b;
     return x->lo < y->lo ? -1 : x->lo > y->lo;
 }
+/* The union of the live textures' arena byte ranges (the same measure as the peak), not the aliased sum: two textures
+   may overlap in the pool and the sum can exceed the arena's capacity. Caller holds wonder_arena_lock. */
+static uint64_t wonder_arena_union_locked(void) {
+    static struct wonder_arena_live sorted[WONDER_ARENA_LIVE];
+    const int n = wonder_arena_live_n;
+    memcpy(sorted, wonder_arena_live, (size_t)n * sizeof *sorted);
+    qsort(sorted, (size_t)n, sizeof *sorted, wonder_range_cmp);
+    uint64_t total = 0, at = 0;
+    for (int i = 0; i < n; i++) {
+        const uint64_t a = sorted[i].lo > at ? sorted[i].lo : at;
+        if (sorted[i].hi > a) total += sorted[i].hi - a, at = sorted[i].hi;
+    }
+    return total;
+}
 static void wonder_arena_use_del_locked(const nvn_tex *o) {
     for (int i = 0; i < wonder_arena_live_n; i++)
         if (wonder_arena_live[i].t == o) {
@@ -853,8 +939,14 @@ static void wonder_arena_use_del_locked(const nvn_tex *o) {
             return;
         }
 }
+/* Only the scene arena virtual pool is measured; another virtual pool of 256 MiB or more (a second window or a
+   different allocation) must not be mixed into these totals. */
+static int wonder_arena_pool(const nvn_pool *p) {
+    return p && (p->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && wonder_arena_vgpu &&
+           p->gpu == wonder_arena_vgpu && p->size == wonder_arena_vsize;
+}
 static void wonder_arena_use_del(const nvn_tex *o) {
-    if (!o->pool || !(o->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || o->pool->size < (256ULL << 20)) return;
+    if (!wonder_arena_pool(o->pool)) return;
     AcquireSRWLockExclusive(&wonder_arena_lock);
     wonder_arena_use_del_locked(o);
     ReleaseSRWLockExclusive(&wonder_arena_lock);
@@ -868,16 +960,8 @@ static void wonder_arena_use_add(const nvn_tex *o) {
         wonder_arena_live_sum += hi - lo;
     } else if (!wonder_arena_live_over++) hos_log("live: scene arena: more than %d live textures, the rest not counted", WONDER_ARENA_LIVE);
     if (wonder_arena_live_sum > wonder_arena_peak) {   /* (the union is at most the sum: worked out only when it could be a new peak) */
-        static struct wonder_arena_live sorted[WONDER_ARENA_LIVE];
-        const int n = wonder_arena_live_n;
-        memcpy(sorted, wonder_arena_live, n * sizeof *sorted);
-        qsort(sorted, n, sizeof *sorted, wonder_range_cmp);
-        uint64_t total = 0, at = 0;
-        for (int i = 0; i < n; i++) {
-            const uint64_t a = sorted[i].lo > at ? sorted[i].lo : at;
-            if (sorted[i].hi > a) total += sorted[i].hi - a, at = sorted[i].hi;
-        }
-        if (total > wonder_arena_peak) wonder_arena_peak = total, wonder_arena_peak_n = n;
+        const uint64_t total = wonder_arena_union_locked();
+        if (total > wonder_arena_peak) wonder_arena_peak = total, wonder_arena_peak_n = (uint64_t)wonder_arena_live_n;
     }
     ReleaseSRWLockExclusive(&wonder_arena_lock);
     if (wonder_arena_seam && lo < wonder_arena_seam && hi > wonder_arena_seam) {
@@ -924,7 +1008,7 @@ NV(nvnTextureInitialize) {
         if (!o->gpu || !nvn_gpu_write(o->gpu, gw(b->pkg_data, o->L.size), o->L.size)) die("packaged texture data without storage");
     }
     o->serial = new_serial();
-    if (o->pool && (o->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && o->pool->size >= (256ULL << 20)) {
+    if (wonder_arena_pool(o->pool)) {
         wonder_arena_use_add(o);
         /* (live-size spike: how much of Wonder's boot scene arena the frame's targets reach) */
         extern volatile uint64_t hos_wonder_arena_high;
@@ -4125,6 +4209,18 @@ HLE(nvnBootstrapLoader) {
    published: hos_wonder_live_size asks no larger render than the window holds. */
 volatile uint64_t hos_wonder_arena_high;
 uint64_t hos_wonder_arena_take_high(void) { return __atomic_exchange_n(&hos_wonder_arena_high, 0, __ATOMIC_RELAXED); }
+static void wonder_arena_report(void) {
+    AcquireSRWLockExclusive(&wonder_arena_lock);
+    const uint64_t peak = wonder_arena_peak, peak_n = wonder_arena_peak_n;
+    const uint64_t live = wonder_arena_union_locked();   /* (same union metric as the peak) */
+    const int live_n = wonder_arena_live_n;
+    ReleaseSRWLockExclusive(&wonder_arena_lock);
+    const uint64_t high = __atomic_load_n(&hos_wonder_arena_high, __ATOMIC_RELAXED);
+    hos_log("live: scene arena stats (one virtual pool only): capacity %llu MB, high offset %.2f MiB, union live peak "
+            "%.2f MiB (%llu textures), union live now %.2f MiB (%d textures)",
+            (unsigned long long)(wonder_arena_vsize >> 20), (double)high / 1048576.0, (double)peak / 1048576.0,
+            (unsigned long long)peak_n, (double)live / 1048576.0, live_n);
+}
 static volatile uint64_t wonder_window_ready;
 uint64_t hos_wonder_window_ready(void) { return __atomic_load_n(&wonder_window_ready, __ATOMIC_ACQUIRE); }
 uint64_t hos_wonder_live_pixels(void);
@@ -4154,6 +4250,7 @@ static void wonder_pool_retire_step(Ctx *c) {
 
 uint64_t hos_wonder_aspect_target_now(void);
 int hos_wonder_live_requested(void);
+int hos_wonder_arena_boot_check(void);
 void hos_wonder_aspect_window_rebuild(uint64_t want, int ok);
 void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
     const uint64_t owner = c->x[19];
@@ -4164,6 +4261,15 @@ void hos_wonder_window_present(Ctx *c) {   /* after 0x8033AE78 */
         hos_log("live: window textures %ux%u at the first present", (unsigned)r, (unsigned)(r >> 32));
     }
     wonder_pool_retire_step(c);
+    (void)hos_wonder_arena_boot_check();
+    {
+        extern volatile LONG64 hos_present_count;
+        static LONG64 report_at = -1;
+        if (report_at < 0 || hos_present_count - report_at >= 300) {
+            report_at = hos_present_count;
+            wonder_arena_report();
+        }
+    }
     const uint64_t want = hos_wonder_live_requested() ? hos_wonder_aspect_target_now() : 0;
     if (!want || (c->x[8] & 0xff) == 1) return;
     uint32_t w = (uint32_t)want, h = (uint32_t)(want >> 32);

@@ -138,7 +138,7 @@ void hos_output_boot_region(uint64_t *addr, uint64_t *size) {
     UNLOCK();
 }
 
-static uint64_t region_alloc(uint64_t size, uint64_t align, int boot_output, int force_refusal) {
+static uint64_t region_alloc(uint64_t size, uint64_t align, int boot_output, int force_refusal, int soft) {
     if (align < 0x1000) align = 0x1000;
     size = (size + 0xFFF) & ~0xFFFULL;
     LOCK();
@@ -186,7 +186,7 @@ static uint64_t region_alloc(uint64_t size, uint64_t align, int boot_output, int
             Range *grown = (Range *)realloc(regions, capacity * sizeof *regions);
             if (!grown) {
                 UNLOCK();
-                if (boot_output) return 0;
+                if (boot_output || soft) return 0;
                 hos_fatal(NULL, "cannot grow guest address region table");
                 return 0;
             }
@@ -222,20 +222,39 @@ static uint64_t region_alloc(uint64_t size, uint64_t align, int boot_output, int
     }
     UNLOCK();
     if (boot_output) return found;
-    if (found) hos_commit(found, size);
-    if (!found) hos_fatal(NULL, "address space exhausted (%#llx bytes asked, heap %#llx)", (unsigned long long)size,
-                          (unsigned long long)hos_heap_size);
+    if (!found) {
+        if (soft) return 0;
+        hos_fatal(NULL, "address space exhausted (%#llx bytes asked, heap %#llx)", (unsigned long long)size,
+                  (unsigned long long)hos_heap_size);
+    }
+    if (!hos_commit(found, size) && soft) {
+        /* The caller asked not to die on an unavailable arena: give the range back before returning 0. */
+        LOCK();
+        for (int i = 0; i < nregions; i++)
+            if (regions[i].addr == found && regions[i].size == size && !regions[i].freeing) {
+                memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Range));
+                nregions--;
+                break;
+            }
+        UNLOCK();
+        return 0;
+    }
     return found;
 }
 
 uint64_t hos_region_alloc(uint64_t size, uint64_t align) {
-    return region_alloc(size, align, 0, 0);
+    return region_alloc(size, align, 0, 0, 0);
+}
+
+/* A normal region allocation whose commit refusal is returned (0) instead of being fatal/ignored. */
+uint64_t hos_region_try_alloc(uint64_t size, uint64_t align) {
+    return region_alloc(size, align, 0, 0, 1);
 }
 
 uint64_t hos_output_boot_reserve(int force_refusal, uint64_t *bytes) {
     *bytes = 0;
     if (!output_boot_enabled || env_on("HOS_MEMINFO_OLD")) return 0;
-    const uint64_t addr = region_alloc(OUTPUT_BOOT_BYTES, 0x10000, 1, force_refusal);
+    const uint64_t addr = region_alloc(OUTPUT_BOOT_BYTES, 0x10000, 1, force_refusal, 0);
     if (addr) *bytes = OUTPUT_BOOT_BYTES;
     return addr;
 }

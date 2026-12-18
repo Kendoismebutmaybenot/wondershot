@@ -9874,6 +9874,28 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         Texture* depth;
         uint64_t frame, generation;
     };
+    // Log every actual depth-tested scene draw (colour B10G11R11 + depth D24S8) once per target size, independent of
+    // whether DLSS/DLAA (wonder_active) is on: the Off 100% path must show the same scene attachments as DLAA.
+    if (at.n && at.color[0] && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+        at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt) {
+        static std::mutex scene_log_mu;
+        static std::set<uint64_t> scene_logged;
+        static thread_local uint64_t scene_logged_last = 0;
+        const uint64_t scene_key = (uint64_t)at.width << 32 | at.height;
+        if (scene_key != scene_logged_last) {
+            int first = 0;
+            {
+                std::lock_guard<std::mutex> lk(scene_log_mu);
+                first = scene_logged.insert(scene_key).second;
+            }
+            scene_logged_last = scene_key;
+            if (first)
+                logf("vk: Wonder scene draw %ux%u: colour %ux%u B10G11R11 (%#llx), depth %ux%u D24S8 (%#llx), depth-test on, program "
+                     "%016llx, count %d",
+                     at.width, at.height, at.color[0]->width, at.color[0]->height, (unsigned long long)at.color[0]->gpu,
+                     at.depth->width, at.depth->height, (unsigned long long)at.depth->gpu, (unsigned long long)p.key, d.count);
+        }
+    }
     static thread_local ScenePair pair{};
     if (wonder_active() && at.n && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
         at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt &&

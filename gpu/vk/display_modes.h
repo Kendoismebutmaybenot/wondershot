@@ -46,7 +46,7 @@ inline const std::vector<Size>& common_sizes() {
         {1280, 1024},                                                                          // 5:4
         {1920, 1280}, {2160, 1440}, {3000, 2000},                                              // 3:2
         {2560, 1080}, {3440, 1440}, {3840, 1600}, {5120, 2160},                                // 21:9
-        {3840, 1080}, {5120, 1440}};                                                           // 32:9
+        {3840, 1080}, {5120, 1440}, {7680, 2160}};                                             // 32:9
     return v;
 }
 /// sizes (offered's) and the common sizes of the shapes they have: a screen's 16:9 gets 1440p and 4K though it lists
