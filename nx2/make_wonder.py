@@ -107,6 +107,7 @@ def run(cmd, env=None, on_line=None, cwd=ROOT):
         tail = (tail + [line])[-12:]
         if on_line:
             on_line(line)
+    p.stdout.close()
     if p.wait() != 0:
         if reason:
             fail(reason)
@@ -984,6 +985,8 @@ def build(game, out, work, tools, jobs, files="link", dlss=False):
         stage("layer", "Putting the Switch 2 Edition's files over your romfs")
         layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy")
     assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk)
+    if direct:
+        direct.nup.f.close()  # The remaining steps open the finished indexes themselves.
     make_wide_ui(out)
     make_hdr(out, tools)
     make_shaders(out)
@@ -1651,6 +1654,8 @@ def stamp_game_line(out, stored):
             lines = f.read().splitlines()
     except OSError:
         return
+    if "game=" + stored in lines:
+        return
     lines = ["game=" + stored if line.startswith("game=") else line for line in lines]
     part = path + ".part"
     with open(part, "w", encoding="utf-8", newline="\n") as f:
@@ -1687,7 +1692,7 @@ def relink(out, game=None, check_only=False):
             if not check_only:
                 stamp_game_line(out, stored)   # (the game itself names a .nup it found again, in the indexes: the stamp follows)
             say("@@relink ok %s is linked already: %s" % (out, here))
-            return
+            return here
         found, complete = nup.find_nups(out, size, toc)
         if not complete:
             fail("There are too many files in %s to look through for your .nup. Choose the .nup yourself." % out)
@@ -1701,15 +1706,30 @@ def relink(out, game=None, check_only=False):
     if check_only:
         say("@@relink ok %s is the .nup this game folder was built from" % game)
         return
-    for n in names:
-        nup.relink_index(os.path.join(out, n), game)
     now = nup.index_nup_path(game, out)
+    for name, head in zip(names, heads):
+        if head[0] != now:
+            nup.relink_index(os.path.join(out, name), game)
     stamp_game_line(out, now)
     say("@@relink ok the game now reads its files from %s" % game)
+    return game
+
+
+def launcher_archive(out, game, *, play=False):
+    """Resolve both indexes before skipping a build or starting the game."""
+    try:
+        return relink(out, game)
+    except SystemExit:
+        if play:
+            # Play displays exit_codes from recomplauncher.json. Only prepare
+            # understands the wrong-input protocol that reopens the picker.
+            sys.exit(42)
+        say("wrong-input game Locate the original .nup in Easy Setup to relink this installation.")
+        raise
 
 
 def prepare(game, out, work, tools, jobs, dlss=False):
-    """Keep a dump in the build cache so launcher updates can rebuild without the original."""
+    """Rebuild from the indexed archive, or the private copy of a folder or legacy dump."""
     from pathlib import Path
 
     marker = Path(out, "launcher-build-complete")
@@ -1717,8 +1737,18 @@ def prepare(game, out, work, tools, jobs, dlss=False):
     version = installed_version(tools)
     old = read_version(source_file)
     saved = Path(work, old) if re.fullmatch(r"(?:dump-[0-9a-f]{24}|dump|launcher-source)", old) else None
-    if not game and marker.is_file() and playable(out) and read_version(marker) == version:
-        # The launcher supplies the selected options even when rebuilding from its cached dump.
+    if game:
+        game = os.path.abspath(game)
+        src = os.path.normcase(os.path.realpath(game))
+        for folder in (out, work):
+            dest = os.path.normcase(os.path.realpath(folder))
+            if src == dest or src.startswith(dest + os.sep) or dest.startswith(src + os.sep):
+                fail("Keep the dump, output and build cache in separate folders.")
+    indexed = Path(out, "wondershot_romfs.idx").is_file() and not (game and os.path.isdir(game))
+    if indexed:
+        game = launcher_archive(out, game)
+    if (indexed or not game) and marker.is_file() and playable(out) and read_version(marker) == version:
+        # The launcher supplies the selected options even when reusing the same source.
         # A same-version build can still need a different renderer.
         try:
             stamp = Path(out, "wondershot_version.txt").read_text(encoding="utf-8").splitlines()
@@ -1728,12 +1758,8 @@ def prepare(game, out, work, tools, jobs, dlss=False):
             say("progress 1 Already built")
             return
     marker.unlink(missing_ok=True)
+    files = "copy"
     if game:
-        src = os.path.normcase(os.path.realpath(game))
-        for folder in (out, work):
-            dest = os.path.normcase(os.path.realpath(folder))
-            if src == dest or src.startswith(dest + os.sep) or dest.startswith(src + os.sep):
-                fail("Keep the dump, output and build cache in separate folders.")
         if os.path.isdir(game):
             exefs, romfs, dlc = dump_folders(game)
             if not exefs or not romfs:
@@ -1751,11 +1777,14 @@ def prepare(game, out, work, tools, jobs, dlss=False):
             check_space(saved, pairs)
             copy_game_files(saved, pairs, phase="keep")
         else:
-            saved = Path(nup_dump(game, work))
+            if not os.path.isfile(game):
+                fail("Choose the original .nup in Easy Setup.")
+            files = "direct"
+            saved = Path(game)
     elif saved is None or not saved.is_dir():
         fail("The cached game files are missing. Pick your original dump again.")
-    build(str(saved), out, work, tools, jobs, files="copy", dlss=dlss)
-    for path, value in ((source_file, saved.name), (marker, version)):
+    build(str(saved), out, work, tools, jobs, files=files, dlss=dlss)
+    for path, value in ((source_file, "direct" if files == "direct" else saved.name), (marker, version)):
         pending = path.with_suffix(".part")
         pending.write_text(value + "\n", encoding="utf-8")
         pending.replace(path)
@@ -1818,6 +1847,8 @@ def main():
         exe = os.path.join(out, "wonder" if LINUX else EXE)
         if not playable(out):
             fail("No complete Wondershot build in %s. Run setup first." % out)
+        if os.path.isfile(os.path.join(out, "wondershot_romfs.idx")):
+            launcher_archive(out, None, play=True)
         env = dict(os.environ, LONGSHOT_NO_UPDATE_CHECK="1", RECOMPLAUNCHER="1")
         for key in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "LONGSHOT_TOOLS", "WONDERSHOT_TOOLS"):
             env.pop(key, None)

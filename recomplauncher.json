@@ -7,7 +7,7 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your copy of Super Mario Bros. Wonder: Nintendo Switch 2 Edition, as a .nup or an extracted folder containing exefs and romfs (build ec47e6f8).",
+      "label": "Super Mario Bros. Wonder: Nintendo Switch 2 Edition (build ec47e6f8). Read from the .nup (keep it available for Play and updates) or choose an extracted folder containing exefs and romfs.",
       "formats": [
         {
           "type": "file",
@@ -78,7 +78,10 @@
         }
       }
     ],
-    "keeps_copy": true
+    "keeps_copy": false
+  },
+  "exit_codes": {
+    "42": "Wondershot could not open the linked .nup. Open Easy Setup and select the original .nup to relink it."
   },
   "config": [
     {
