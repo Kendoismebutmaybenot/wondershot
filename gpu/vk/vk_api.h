@@ -77,7 +77,7 @@ enum { HOS_OPT_FOV = 51 };
    answered by the existing option callback does not change MkwVkHost or MkwVkRenderer.) */
 enum { HOS_OPT_SKIP_OPENING = 52 };
 /* (HOS_OPT_FPS_CAP, 53: the Game frame rate cap row, host/nn_vi.c fps_refresh reads it at each present: 0 the console's 60, then
-   90, 120, 144, 165, 240, 6 Uncapped; a change applies in play) */
+   90, 120, 144, 165, 240, 6 Uncapped; a -1, the old 30, is 60; a change applies in play) */
 enum { HOS_OPT_FPS_CAP = 53 };
 /* Hold-to-toggle's enabled Switch buttons, 1 << HOS_SW_*. Off (zero) by default; the existing option callback. */
 enum { HOS_OPT_HOLD_TOGGLE = 54 };

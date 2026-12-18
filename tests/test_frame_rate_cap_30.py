@@ -1,4 +1,6 @@
-"""Run the production cap selection and native interval with fake options; no game or OS sleeps."""
+"""Run the production cap selection and native interval with fake options; no game or OS sleeps.
+
+HOS_FPS_MAX=30 is the developer's explicit 30 FPS cap; a saved frame_rate_cap=-1 (the removed 30 FPS choice) is 60."""
 import argparse
 import re
 from pathlib import Path
@@ -74,23 +76,23 @@ int main(int argc, char **argv) {
     if (expected == 30) assert(1000000000LL / fps_max() * present_interval == 33333333LL);
     if (!override) {
         chosen = 0; fps_refresh(); assert(fps_max() == 60);
-        chosen = -1; fps_refresh(); assert(fps_max() == 30);
+        chosen = -1; fps_refresh(); assert(fps_max() == 60);   /* (the old 30 choice is 60 now) */
     } else {
         chosen = 6; fps_refresh(); assert(fps_max() == expected);
     }
-    /* Movies must not defeat an explicit 30 cap. The upstream 60-only assist
-       still boosts to 240 and expires, with no extra environment/ini reads. */
+    /* Movies must not defeat an explicit 30 cap (HOS_FPS_MAX=30). The upstream 60-only assist
+       still boosts a 60 cap to 240 and expires, with no extra environment/ini reads. */
     movie_seen_at = (uint64_t)now;
-    if (!override) chosen = -1;
+    if (!override) chosen = -1;   /* (the old 30 choice: 60, so the 60-only movie boost applies) */
     fps_refresh();
-    const int row = override ? expected : 30;
+    const int row = override ? expected : 60;
     assert(fps_max() == (row == 60 && !movie_override ? FPS_MOVIE : row));
     if (!override) {
         chosen = 0; fps_refresh(); assert(fps_max() == (!movie_override ? FPS_MOVIE : 60));
-        chosen = -1; fps_refresh(); assert(fps_max() == 30);
-        assert(hos_vi_native_interval(NULL, 2) == 2 && present_interval == 1);
+        chosen = -1; fps_refresh(); assert(fps_max() == (!movie_override ? FPS_MOVIE : 60));
+        assert(hos_vi_native_interval(NULL, 2) == 2 && present_interval == 2);
         chosen = 0; now += MOVIE_STALE_NS + 1; fps_refresh(); assert(fps_max() == 60);
-        chosen = -1; fps_refresh(); assert(fps_max() == 30);
+        chosen = -1; fps_refresh(); assert(fps_max() == 60);
     }
     assert(env_reads == 1 && ini_reads == 1 && movie_reads == 1);
 }
@@ -101,15 +103,15 @@ int main(int argc, char **argv) {
         source.write_text(fixture, encoding="utf-8")
         subprocess.run([args.cc, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(source), "-o", str(exe)],
                        check=True)
-        for cap, env, expected in [(-1,"unset",30), (0,"30",30), (6,"30",30), (-1,"60",60),
-                                    (-1,"120",120), (-1,"1000",1000), (-1,"0",60), (-1,"invalid",60),
+        for cap, env, expected in [(-1,"unset",60), (0,"unset",60), (0,"30",30), (6,"30",30), (-1,"30",30),
+                                    (-1,"60",60), (-1,"120",120), (-1,"1000",1000), (-1,"0",60), (-1,"invalid",60),
                                     (7,"unset",60), (-2,"unset",60)]:
             for movie in ("unset", "0"):
                 subprocess.run([str(exe), str(cap), env, str(expected), movie], check=True)
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     assert "next30" not in replay, "the 30 cap must not add a renderer limiter"
     assert 'opts.fps_cap == -1 && !std::getenv("HOS_FPS_MAX")' not in replay
-    print("PASS: single host 30 FPS period, live changes, env precedence/read-once, Per frame interval, 60-only movie boost/expiry, explicit 30 during movies and no renderer limiter")
+    print("PASS: single host 30 FPS period, old saved -1 is 60, live changes, env precedence/read-once, Per frame interval, 60-only movie boost/expiry, explicit HOS_FPS_MAX=30 during movies and no renderer limiter")
 
 if __name__ == "__main__":
     main()

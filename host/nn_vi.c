@@ -173,8 +173,8 @@ static const int64_t MOVIE_STALE_NS = 250000000LL;   /* (a quarter second: three
 static volatile int fps_now;   /* (the cap this present runs at, 0 before the first: fps_refresh) */
 static int fps_of(int want) { return want == 30 ? 30 : want > 60 ? (want > FPS_UNCAPPED ? FPS_UNCAPPED : want) : 60; }
 static void fps_refresh(void) {
-    /* (the Insert menu's Frame rate cap, frame_rate_cap=: 0 the console's 60, then 90, 120, 144, 165, 240, 6 Uncapped, -1 the 30 FPS cap; a value
-       this build does not know is 60. The options file's until the renderer answers, HOS_FPS_MAX over both) */
+    /* (the Insert menu's Frame rate cap, frame_rate_cap=: 0 the console's 60, then 90, 120, 144, 165, 240, 6 Uncapped; a saved -1,
+       the old 30 FPS cap, and any value this build does not know is 60. The options file's until the renderer answers, HOS_FPS_MAX over both) */
     static const int caps[] = {60, 90, 120, 144, 165, 240, FPS_UNCAPPED};
     enum { CAPS = sizeof caps / sizeof caps[0] };
     static int env, start, read, movie_pace;
@@ -186,7 +186,7 @@ static void fps_refresh(void) {
         movie_pace = env_on_or("HOS_MOVIE_PACE", 1);   /* (0: the movie pacing off) */
     }
     const int i = env ? 0 : rx_option(HOS_OPT_FPS_CAP, start);
-    const int row = env ? env : fps_of(i == -1 ? 30 : caps[i >= 0 && i < CAPS ? i : 0]);
+    const int row = env ? env : fps_of(caps[i >= 0 && i < CAPS ? i : 0]);
     int v = row;
     /* (issue #73: while a movie's player is updating, pace at FPS_MOVIE even at the console's cap: its pictures come one
        per update and the updates follow the frame loop, so a 60 fps loop undersupplies a 59.95-picture-second movie.
@@ -470,7 +470,7 @@ int hos_vi_native_interval(Ctx *c, int requested) {
     if (game_interval < 0) game_interval = env_on("HOS_GAME_INTERVAL");
     int rx_option(int id, int otherwise);
     const int clamped = requested < 1 ? 1 : requested > 4 ? 4 : requested;
-    /* (longshot) 30 has its own display period; interval 2 would pace it to 15.
+    /* (longshot) HOS_FPS_MAX=30 has its own display period; interval 2 would pace it to 15.
        It also keeps real time even when the saved Game speed is Per frame. */
     fps_refresh();
     present_interval = fps_max() == 30 ? 1 : game_interval || !rx_option(0, 1) ? clamped : 1;
@@ -1345,7 +1345,7 @@ static void realtime_step(int64_t now) {
             clock_before = game_clock, at_before = now;
         }
         if (target && *limit > 0 && *limit < target) *limit = target;
-        /* (longshot) 30 lowers the limiter; higher caps raise it. On return to 60, restore the game's value
+        /* (longshot) HOS_FPS_MAX=30 lowers the limiter; higher caps raise it. On return to 60, restore the game's value
            from before the override, unless the game has written a new one since. */
         static int raised, game_limit;
         if (fps_max() != 60 && *limit > 0 && (fps_max() == 30 || *limit < fps_max())) {
@@ -1356,8 +1356,8 @@ static void realtime_step(int64_t now) {
             raised = fps_max() != 60 ? fps_max() : 0;
         }
     }
-    /* (longshot) Per frame advances a 60th of game time per frame. 30 always uses wall time to avoid half speed;
-       caps above 60 do too, to avoid running fast. Keep the saved preference for when the cap returns to 60. */
+    /* (longshot) Per frame advances a 60th of game time per frame. 30 (HOS_FPS_MAX=30) always uses wall time to avoid half
+       speed; caps above 60 do too, to avoid running fast. Keep the saved preference for when the cap returns to 60. */
     static int slot_set;   /* (the rate this function last wrote: one over the cap is ours from before it came down) */
     if (!rx_option(0, 1) && fps_max() == 60) {
         int *slot = (int *)GP(mod + 0x2c8);

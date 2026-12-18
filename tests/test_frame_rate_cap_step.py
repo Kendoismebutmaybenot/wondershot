@@ -6,7 +6,8 @@ rate raised, every frame above 60 fps still stepped 1/60 s. nx2/oot_patches.py p
 60 and the hook is in the build; Uncapped (frame_rate_cap=6) is a cap of 1000, whose frames step by their own time down to
 1 ms, so the game keeps real time past 240 fps. The row applies in play (HOS_OPT_FPS_CAP): a cap brought down gives the game
 back its own limiter, rate and step. At a cap of 60 the bits stay 0 and the lifted code runs as shipped; a game version whose
-code differs keeps its own code and the build goes on with a warning.
+code differs keeps its own code and the build goes on with a warning. A saved frame_rate_cap=-1 (the removed 30 FPS choice)
+is 60; HOS_FPS_MAX=30 stays a developer override.
 
 python -I -B tests/test_frame_rate_cap_step.py [--cc gcc]
 """
@@ -170,10 +171,18 @@ int main(int argc, char **argv) {
         CHECK(near(frames(10, 1.0 / 500), 1.0 / 500) && *limit == 1000);
         live_cap = 0;
         CHECK(frames(10, 1.0 / 60) == 0.0f && *limit == 60 && *rate == 60);
+        live_cap = -1;   /* (the old 30 FPS row value from a saved file: 60, not 30) */
+        CHECK(frames(10, 1.0 / 30) == 0.0f && *limit == 60);
     } else if (!strcmp(mode, "live step off")) {   /* (HOS_FPS_STEP=0: the rate went up to 120; at 60 it must come back) */
         CHECK(frames(10, 1.0 / 120) == 0.0f && *rate == 120 && *limit == 120);
         live_cap = 0;
         CHECK(frames(10, 1.0 / 60) == 0.0f && *rate == 60 && *limit == 60);
+    } else if (!strcmp(mode, "old 30 saved")) {   /* (frame_rate_cap=-1 from an old file: 60, the console's, not 30) */
+        CHECK(fps_max() == 60 && *limit == 60 && *rate == 60);
+        CHECK(frames(10, 1.0 / 120) == 0.0f && *limit == 60);
+        live_cap = -1;
+        CHECK(hos_vi_native_interval(NULL, 2) == 2 && present_interval == 1);
+        CHECK(frames(10, 1.0 / 120) == 0.0f && *limit == 60);
     } else if (!strcmp(mode, "unknown index")) {   /* (frame_rate_cap= a later build's value: 60, as on the console) */
         CHECK(frames(10, 1.0 / 120) == 0.0f && *limit == 60);
     } else if (!strcmp(mode, "cap 60")) {
@@ -194,19 +203,12 @@ int main(int argc, char **argv) {
         movie_seen_at = (uint64_t)now;   /* (another movie: up again, and the first movie's game_limit is not lost) */
         CHECK(near(frames(5, 1.0 / 120), 1.0 / 120) && *limit == 240);
     } else if (!strcmp(mode, "movie cap30") || !strcmp(mode, "movie cap30 per frame")) {
-        CHECK(frames(3, 1.0 / 60) == 0.0f && *limit == 60);
-        movie_seen_at = (uint64_t)now;
-        CHECK(near(frames(10, 1.0 / 240), 1.0 / 240) && *limit == 240);
-        live_cap = -1;
-        CHECK(hos_vi_native_interval(NULL, 2) == 2 && present_interval == 1);
+        CHECK(fps_max() == 30 && *limit == 30);
         CHECK(near(frames(10, 1.0 / 30), 1.0 / 30) && *limit == 30);
         CHECK(near(lifted_step(60.0f, (float)*rate), 2.0));
-        movie_seen_at = (uint64_t)now;
-        live_cap = 0;
-        CHECK(near(frames(10, 1.0 / 240), 1.0 / 240) && *limit == 240);
-        CHECK(frames(16, 1.0 / 60) == 0.0f && *limit == 60 && *rate == 60);
-        CHECK(hos_vi_native_interval(NULL, 2) == 2);
-        CHECK(present_interval == (getenv("T_PER_FRAME") ? 2 : 1));
+        movie_seen_at = (uint64_t)now;   /* (the movie's 60-only boost leaves HOS_FPS_MAX=30 at 30) */
+        CHECK(near(frames(10, 1.0 / 30), 1.0 / 30) && *limit == 30);
+        CHECK(hos_vi_native_interval(NULL, 2) == 2 && present_interval == 1);
         CHECK(rx_option(0, 1) == (getenv("T_PER_FRAME") ? 0 : 1));
     } else if (!strcmp(mode, "movie pace off")) {   /* (HOS_MOVIE_PACE=0: even a fresh movie stamp leaves the game's cap) */
         movie_seen_at = (uint64_t)now;
@@ -269,13 +271,20 @@ def main():
         check("none patched" in log.getvalue() and files[0].read_text(encoding="utf-8") == LIFTED[:two],
               "a second run left one divide's hook from the first")
 
-    # (the menu's row: Uncapped is its 6, after the six caps, so a saved 0 to 5 means what it did)
+    # (the menu's row: Uncapped is its 6, after the six caps, so a saved 0 to 5 means what it did; 30 is gone, and an old
+    # saved -1 clamps to 0, 60, as the host reads it too)
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
-    check('"60 (the console\'s)", "90", "120", "144", "165", "240", "Uncapped"}' in menu, "tx_fps_cap does not end with Uncapped")
+    tx = menu[menu.index("const char* tx_fps_cap(int v) {"):]
+    tx = tx[:tx.index("\n}")]
+    check('"30"' not in tx, "tx_fps_cap still offers a 30 FPS choice")
+    check('"60 (the console\'s)", "90", "120", "144", "165", "240", "Uncapped"}' in tx, "tx_fps_cap does not end with Uncapped")
     row = menu[menu.index('{TAB_GRAPHICS, "Game frame rate cap"'):]
     row = row[:row.index("},") + 2]
-    check("&opts.fps_cap, -1, 6, 1, tx_fps_cap," in row, "the Game frame rate cap row does not reach Uncapped")
+    check("&opts.fps_cap, 0, 6, 1, tx_fps_cap," in row, "the Game frame rate cap row does not start at 60 and reach Uncapped")
     check("V-Sync" in row and "real time" in row, "the row's help does not say Uncapped keeps real time and V-Sync limits it")
+    menu_cpp = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    check("*r.value = std::clamp(v, r.lo, r.hi);" in menu_cpp,
+          "menu_init no longer clamps a saved value to the row's range (a saved -1 would stay -1)")
 
     vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
     fps = vi[vi.index("enum { FPS_UNCAPPED"):]   # (the cap's values and fps_of, fps_refresh, fps_max)
@@ -291,11 +300,11 @@ def main():
         exe = Path(tmp) / "fixture.exe"
         c.write_text(fixture, encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
-        for mode, cap, step, index in (("cap 30 per frame", None, None, "-1"), ("cap 30", "30", None, None), ("cap 30", None, None, "-1"), ("cap 120", "120", None, None), ("cap 60", None, None, None), ("step off", "120", "0", None),
+        for mode, cap, step, index in (("cap 30 per frame", "30", None, None), ("cap 30", "30", None, None), ("old 30 saved", None, None, "-1"), ("cap 120", "120", None, None), ("cap 60", None, None, None), ("step off", "120", "0", None),
                                        ("no hook", "120", None, None), ("uncapped", None, None, "6"), ("uncapped", "1000", None, None),
                                        ("unknown index", None, None, "7"), ("cap 120", None, None, "2"), ("clock log", "60", None, None),
                                        ("live", None, None, "2"), ("live step off", None, "0", "2"),
-                                       ("movie pace", None, None, None), ("movie cap30", None, None, None), ("movie cap30 per frame", None, None, None), ("movie pace off", None, None, None)):
+                                       ("movie pace", None, None, None), ("movie cap30", "30", None, None), ("movie cap30 per frame", "30", None, None), ("movie pace off", None, None, None)):
             env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_") and k != "T_CAP_INDEX"}
             if "per frame" in mode:
                 env["T_PER_FRAME"] = "1"

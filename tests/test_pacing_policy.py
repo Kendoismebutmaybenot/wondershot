@@ -299,8 +299,10 @@ Selection select_swapchain(const std::vector<VkPresentModeKHR>& modes, Caps caps
 # name, cap row, Per frame, movie age in ns, host cap, overlay cap, VI interval,
 # short game step, nominal rate at that step, and optional read-once switches.
 HOST_ROWS = [
-    ("30 real time",         -1, 0,        -1,   30,  30, 1,  1/240, 60, {}),
-    ("30 Per frame, movie",  -1, 1,         0,   30,  30, 1,  1/240, 60, {}),
+    ("old 30 row is 60",     -1, 0,        -1,   60,  60, 1,      0, 60, {}),
+    ("old 30 row Per frame", -1, 1,        -1,   60,  60, 2,      0, 60, {}),
+    ("30 env real time",      0, 0,        -1,   30,  30, 1,  1/240, 60, {"HOS_FPS_MAX": "30"}),
+    ("30 env Per frame, movie", 0, 1,       0,   30,  30, 1,  1/240, 60, {"HOS_FPS_MAX": "30"}),
     ("60 real time",          0, 0,        -1,   60,  60, 1,      0, 60, {}),
     ("60 Per frame",          0, 1,        -1,   60,  60, 2,      0, 60, {}),
     ("60 Per frame, movie",   0, 1,         0,  240,  60, 2,  1/240, 60, {}),
