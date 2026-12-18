@@ -6080,16 +6080,9 @@ bool wonder_full_width_band(const NvnState& s, const Program& p, WonderBand& out
     return true;
 }
 
-// Window mode and a fixed wide shape whose layouts the renderer fits (a live 21:9 / 32:9 change from a 16:9 boot, or a
-// shape without the wide_ui files) stretch whole-layout-width bands across the whole picture: a dialogue backdrop, a
-// menu panel or bar, a fade or a screen transition. A fixed shape with the booted wide_ui layouts, 16:9, 16:10 and 4:3
-// keep their own layout, and centred panels, text, prompts and HUD keep the fitted layout in every case.
-static bool wonder_stretches_wide_bands(const Targets& at, bool window_live) {
-    if (window_live) return true;
-    if (!wonder_native_ui_target(at)) return false;
-    return (uint64_t)at.width * 9 > (uint64_t)at.height * 16;
-}
-
+// Window mode stretches whole-layout-width bands across the whole picture: a dialogue backdrop, a menu panel or bar, a
+// fade or a screen transition. Fixed shapes keep their own layout (the booted wide_ui layouts, or the fitted 16:9
+// layouts' centred bands), and centred panels, text, prompts and HUD keep the fitted layout in every case.
 static void wonder_stretch_band(const Targets& at, const WonderBand& band, float& ui_x, float& ui_y,
                                 float& ui_left, float& ui_top, float& ui_key) {
     ui_x = 1.0f, ui_left = 0.0f;
@@ -6435,8 +6428,8 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         ui_top = plan.map_hud_y;
         ui_key += 5000.0f;
     }
-    if (wonder_stretches_wide_bands(live_at, live) && ui_scale != 1.0f && !top_left_hud && !map_hud) {
-        if (live && !ps.wonder_course_intro) {
+    if (live && ui_scale != 1.0f && !top_left_hud && !map_hud) {
+        if (!ps.wonder_course_intro) {
             // (private live-size spike) During play the layout belongs to the game's own 16:9 view, which the camera's projection
             // puts where the course bounds let it, not always in the middle (a tall window shows it at the bottom: the floor stays
             // where it was). Speech bubbles and the iris follow the world they point at only if the layout goes there too. In a
@@ -6456,27 +6449,25 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         WonderBand band;
         const bool band_hit = wonder_full_width_band(s, p, band);
         if (band_hit) wonder_stretch_band(live_at, band, ui_x, ui_y, ui_left, ui_top, ui_key);
-        if (live) {
-            // (private live-size spike: A6, wonder_plan.h) The menu chrome docks to the window's edges, each group whole: a header
-            // bar (a band whose top is the canvas's top) and the draws after it in its band (the title, its cached shadow) move to
-            // the top edge; a footer bar and its prompts to the bottom edge, the prompts (its right half) also to the right edge.
-            // In a tall window the pause screen's panel and its details are two groups, each placed by the plan.
-            const wonder_plan::Plan plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
-            WonderBox b;
-            const bool known = wonder_layout_box(s, p, b);
-            if (band_hit && !band.full_height && known)
-                ps.wonder_dock = b.y1 >= 539.0f ? 1 : b.y0 <= -539.0f ? 2 : 0;
-            else if (ps.wonder_dock && known && !(ps.wonder_dock == 1 ? b.cy >= 400.0f : b.cy <= -440.0f))
-                ps.wonder_dock = 0;
-            if (ps.wonder_dock == 2 && known && !band_hit) ps.wonder_dock_right = b.cx > 0.0f;
-            if (ps.wonder_dock == 1 && plan.header_dy != 0.0f) {
-                ui_top += plan.header_dy;
-                ui_key += 2000.0f;
-            } else if (ps.wonder_dock == 2 && (plan.footer_dy != 0.0f || plan.prompts_dx != 0.0f)) {
-                ui_top += plan.footer_dy;
-                if (!band_hit && ps.wonder_dock_right) ui_left += plan.prompts_dx;
-                ui_key += 3000.0f;
-            }
+        // (private live-size spike: A6, wonder_plan.h) The menu chrome docks to the window's edges, each group whole: a header
+        // bar (a band whose top is the canvas's top) and the draws after it in its band (the title, its cached shadow) move to
+        // the top edge; a footer bar and its prompts to the bottom edge, the prompts (its right half) also to the right edge.
+        // In a tall window the pause screen's panel and its details are two groups, each placed by the plan.
+        const wonder_plan::Plan plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
+        WonderBox b;
+        const bool known = wonder_layout_box(s, p, b);
+        if (band_hit && !band.full_height && known)
+            ps.wonder_dock = b.y1 >= 539.0f ? 1 : b.y0 <= -539.0f ? 2 : 0;
+        else if (ps.wonder_dock && known && !(ps.wonder_dock == 1 ? b.cy >= 400.0f : b.cy <= -440.0f))
+            ps.wonder_dock = 0;
+        if (ps.wonder_dock == 2 && known && !band_hit) ps.wonder_dock_right = b.cx > 0.0f;
+        if (ps.wonder_dock == 1 && plan.header_dy != 0.0f) {
+            ui_top += plan.header_dy;
+            ui_key += 2000.0f;
+        } else if (ps.wonder_dock == 2 && (plan.footer_dy != 0.0f || plan.prompts_dx != 0.0f)) {
+            ui_top += plan.footer_dy;
+            if (!band_hit && ps.wonder_dock_right) ui_left += plan.prompts_dx;
+            ui_key += 3000.0f;
         }
     }
     // The World Map's bottom-right button prompts (and other fitted bottom-right prompt clusters without a footer bar)

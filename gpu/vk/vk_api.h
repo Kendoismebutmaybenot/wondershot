@@ -444,10 +444,10 @@ typedef struct MkwVkHost {
     /* Version 50: select and persist the NFC folder, or reset it to the default. */
     int (*nfc_choose_folder)(int reset);
     /* Version 52 (Wondershot): publish a live Aspect ratio choice to the host. mode 0 fixes the picture's shape to ratio
-       (its width/height); 1 selects Window mode (keeps its restart prompt); 2 is the Monitor's shape (the host works out
-       its ratio). Returns 1 when the live path can match a fresh launch at that choice, 0 when the change keeps its
-       restart prompt (Window mode, or shapes the wide_ui layouts make restart-only). On 1 the host applies it at the
-       game's next frame boundary. */
+       (its width/height); 1 selects Window mode (live unless the boot loaded the wide UI layouts); 2 is the Monitor's
+       shape (the host works out its ratio). Returns 1 when the live path can match a fresh launch at that choice, 0 when
+       the change keeps its restart prompt (Window mode from a booted wide UI layout, or a 21:9/32:9 wide UI shape the
+       boot did not load). On 1 the host applies it at the game's next frame boundary. */
     int (*wonder_aspect_set)(int mode, double ratio);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */

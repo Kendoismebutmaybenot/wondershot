@@ -836,7 +836,7 @@ static std::string aspect_text_value(int v) {
     return b;
 }
 /// Publish an Aspect ratio choice to the host. Returns 1 when the live path applies it (or it is the applied choice),
-/// 0 when the change keeps its restart prompt (Window mode, or wide_ui shapes a restart needs).
+/// 0 when the change keeps its restart prompt (the host needs a restart for a wide UI shape or leaving one).
 static int aspect_publish_live(int v) {
     const bool window = v >= 0 && v == aspect_window_value();
     const bool monitor = !window && (v == aspect_monitor_value() || aspect_is_monitors(v));

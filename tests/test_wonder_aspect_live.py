@@ -1,8 +1,9 @@
 """Wondershot live Aspect ratio: the host's one applied-aspect state (host/hos_main.c, host/hos_wide_size.h).
 
 No game or GPU: the real applied-aspect, boot and live-size code is compiled with CPU stubs. Checks:
-  - boot and live at the same ratio produce the same picture and every aspect global, including the 4K pool cap;
-  - 16:9 -> 21:9 -> 16:9 and 16:10 return every global and the view-width constants bit-exactly to boot;
+  - boot and live at the same fixed ratio produce the same picture and every aspect global, including the 4K pool cap;
+  - a live change into 21:9 or 32:9 without its booted wide UI layouts keeps the restart prompt;
+  - 16:9 -> 16:10 -> 4:3 -> 16:9 return every global and the view-width constants bit-exactly to boot;
   - repeated Window-mode resizes (wide, tall, back to the start) leave no drift;
   - a failed apply (arena cap, device max, invalid size, refused or mismatched window rebuild) keeps the last good
     aspect everywhere and logs why; a waiting rebuild applies once the present has rebuilt the picture;
@@ -185,7 +186,8 @@ static void resize_window(uint64_t px) {
 static uint64_t size_of(unsigned w, unsigned h) { return (uint64_t)h << 32 | w; }
 #define SNAP_EQ(ref, applied) do { const Snap cur_ = snap(); assert(snap_equal(&cur_, &(ref), applied)); } while (0)
 int main(void) {
-    // 1 & 4. Fresh boot math and live apply agree for every ratio, including the 4K pool cap.
+    // 1 & 4. Fresh boot math and live apply agree for every shape that applies live (16:9, 16:10, 4:3), including
+    // the 4K pool cap. A live change into 21:9 or 32:9 from a 16:9 boot asks for a restart instead.
     struct { const char *text; double ratio; unsigned base_w, base_h, w, h; } cases[] = {
         {"aspect=16:9\n", 16.0 / 9.0, 2560, 1440, 2560, 1440},
         {"aspect=16:10\n", 16.0 / 10.0, 2560, 1440, 2304, 1440},
@@ -197,11 +199,19 @@ int main(void) {
         {"aspect=16:9\n", 16.0 / 9.0, 5120, 2880, 3840, 2160},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        const int wide = cases[i].ratio > 16.0 / 9.0 * 1.01;
         boot(cases[i].text, cases[i].base_w, cases[i].base_h, 0);
         assert(hos_wonder_wide_size == size_of(cases[i].w, cases[i].h));
         assert((uint64_t)cases[i].w * cases[i].h <= 3840ULL * 2160);
         const Snap fresh = snap();
         boot("aspect=16:9\n", cases[i].base_w, cases[i].base_h, 0);
+        if (wide) {
+            test_log[0] = 0;
+            assert(hos_wonder_aspect_set(0, cases[i].ratio) == 0);
+            assert(strstr(test_log, "live: aspect change refused"));
+            assert(hos_wonder_wide_size == size_of(cases[i].base_w, cases[i].base_h));
+            continue;
+        }
         if (fabs(cases[i].ratio - 16.0 / 9.0) > 1e-9) apply_fixed(cases[i].ratio);
         else SNAP_EQ(fresh, 0);
         assert(hos_wonder_wide_size == size_of(cases[i].w, cases[i].h));
@@ -209,7 +219,7 @@ int main(void) {
         assert(snap_equal(&live, &fresh, 0));
     }
 
-    // 1. 16:9 -> 21:9 -> 16:9 and 16:10 return every global and every view width bit-exactly to boot.
+    // 1. 16:9 -> 16:10 -> 4:3 -> 16:9 return every global and every view width bit-exactly to boot.
     boot("aspect=16:9\n", 2560, 1440, 0);
     const Snap base169 = snap();
     // Review round 3: every applied live change logs the view-width rewiden result (hos_wonder_rewiden_view).
@@ -219,18 +229,23 @@ int main(void) {
     assert(test_ui_narrow() == 1);   // (fitted narrow layouts update the live camera projection's aspect)
     apply_fixed(16.0 / 9.0);
     SNAP_EQ(base169, 0);
+    apply_fixed(4.0 / 3.0);
+    assert(test_ui_narrow() == 1);
+    apply_fixed(16.0 / 9.0);
+    SNAP_EQ(base169, 0);
+    assert(hos_wonder_wide_size == size_of(2560, 1440));
+    // A run that booted the 21:9 wide UI layouts can change between 21:9 sizes (same layout files) and back.
+    boot("aspect=43:18\n", 2560, 1440, 0);
+    wonder_wide_ui_active = 1;
+    const Snap wide_boot = snap();
     test_log[0] = 0;
+    apply_fixed(12.0 / 5.0);
+    assert(strstr(test_log, "live: view widths 5 of 5 rewiden (ratio 2.3889 -> 2.4000, factor 1.3500)"));
+    assert(test_ui_narrow() == 0);   // (wide layouts keep the game's 16:9 projection for the wider picture)
+    assert(hos_wonder_wide_size == size_of(3456, 1440));
     apply_fixed(43.0 / 18.0);
-    assert(strstr(test_log, "live: view widths 5 of 5 rewiden (ratio 1.7778 -> 2.3889, factor 1.3438)"));
-    assert(test_ui_narrow() == 0);   // (wide fitted layouts keep the game's 16:9 projection for the fitted box)
-    apply_fixed(16.0 / 9.0);
-    SNAP_EQ(base169, 0);
-    apply_fixed(43.0 / 18.0);
-    assert(hos_wonder_wide_size == size_of(3440, 1440));
-    assert(hos_wide_ratio == (float)3440 / 1440 && hos_aspect_ratio == hos_wide_ratio);
-    assert(fabsf(hos_wonder_view_factor(43.0f / 18.0f) - 3440.0f / 1440.0f / (16.0f / 9.0f)) < 1e-4f);
-    apply_fixed(16.0 / 9.0);
-    SNAP_EQ(base169, 0);
+    SNAP_EQ(wide_boot, 0);
+    wonder_wide_ui_active = 0;
     apply_fixed(16.0 / 10.0);
     assert(hos_wonder_wide_size == size_of(2304, 1440));
     apply_fixed(16.0 / 9.0);
@@ -259,7 +274,7 @@ int main(void) {
     boot("aspect=16:9\n", 2560, 1440, 0);
     const Snap fixed0 = snap();
     for (int i = 0; i < 30; i++) {
-        apply_fixed(i % 2 ? 43.0 / 18.0 : 16.0 / 10.0);
+        apply_fixed(i % 2 ? 4.0 / 3.0 : 16.0 / 10.0);
         apply_fixed(16.0 / 9.0);
     }
     SNAP_EQ(fixed0, 0);
@@ -273,10 +288,10 @@ int main(void) {
     assert(hos_wonder_aspect_applied_window() == 0);
     // arena cap
     test_arena_pixels = 3000000;
-    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
-    const uint64_t want219 = hos_wonder_aspect_target_now();
-    assert(want219 == size_of(3440, 1440));
-    present_ready(want219);
+    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1);
+    const uint64_t want1610 = hos_wonder_aspect_target_now();
+    assert(want1610 == size_of(2304, 1440));
+    present_ready(want1610);
     uint8_t stack[64];
     do_live_size(stack, 1);
     SNAP_EQ(good, 1);
@@ -291,16 +306,16 @@ int main(void) {
     // clears when the cap lets it through
     test_arena_pixels = 0;
     test_log[0] = 0;
-    apply_fixed(43.0 / 18.0);
-    assert(hos_wonder_wide_size == want219);
+    apply_fixed(16.0 / 10.0);
+    assert(hos_wonder_wide_size == want1610);
     apply_fixed(16.0 / 9.0);
     SNAP_EQ(good, 0);
 
     // device max image
     boot("aspect=16:9\n", 2560, 1440, 0);
     const Snap good2 = snap();
-    test_most = 3000;
-    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
+    test_most = 2000;
+    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1);
     present_ready(hos_wonder_aspect_target_now());
     do_live_size(stack, 1);
     SNAP_EQ(good2, 1);
@@ -313,7 +328,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof bad_ratios / sizeof *bad_ratios; i++)
         assert(hos_wonder_aspect_set(0, bad_ratios[i]) == 0);
     test_output_w = 0;
-    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 0);
+    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 0);
     test_output_w = 2560;
     SNAP_EQ(good2, 1);
     assert(hos_wonder_aspect_target_now() == is169);
@@ -321,10 +336,10 @@ int main(void) {
     // rebuild refused
     boot("aspect=16:9\n", 2560, 1440, 0);
     const Snap good3 = snap();
-    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
-    const uint64_t want219b = hos_wonder_aspect_target_now();
+    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1);
+    const uint64_t want1610b = hos_wonder_aspect_target_now();
     test_log[0] = 0;
-    hos_wonder_aspect_window_rebuild(want219b, 0);
+    hos_wonder_aspect_window_rebuild(want1610b, 0);
     do_live_size(stack, 1);
     SNAP_EQ(good3, 1);
     assert(hos_wonder_aspect_target_now() == is169);
@@ -335,18 +350,18 @@ int main(void) {
     // waiting for the present's rebuild, then applying once it did
     boot("aspect=16:9\n", 2560, 1440, 0);
     const Snap good4 = snap();
-    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
-    const uint64_t want219c = hos_wonder_aspect_target_now();
+    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1);
+    const uint64_t want1610c = hos_wonder_aspect_target_now();
     // live_size before the present rebuilt: waits, keeps last good render size and the request
     do_live_size(stack, 1);
     SNAP_EQ(good4, 0);
-    assert(hos_wonder_aspect_target_now() == want219c);
+    assert(hos_wonder_aspect_target_now() == want1610c);
     sp_size(stack, &sw, &sh);
     assert(size_of(sw, sh) == is169);
     // present rebuilds, next frame applies
-    present_ready(want219c);
+    present_ready(want1610c);
     do_live_size(stack, 1);
-    assert(hos_wonder_wide_size == want219c);
+    assert(hos_wonder_wide_size == want1610c);
     assert(hos_wonder_window_aspect == 0);
     apply_fixed(16.0 / 9.0);
     SNAP_EQ(good4, 0);
@@ -373,33 +388,43 @@ int main(void) {
     sp_size(stack, &sw, &sh);
     assert(size_of(sw, sh) == window_want);
 
-    // wide_ui files (21:9, 32:9): live changes into and back out of 21:9 and 32:9 are accepted from a run that booted
-    // without the wide mono-canvas layouts (they use the renderer's fitted 16:9 UI re-layout and never switch the
-    // files). A run that booted with a wide_ui variant's layouts loaded keeps the restart prompt when leaving it,
-    // because those layout files' canvas and panes are baked for the boot shape in memory.
+    // wide_ui shapes (21:9, 32:9): a live change into either from a run that did not boot with that variant's wide UI
+    // layouts keeps the restart prompt: the fitted 16:9 UI cannot replace the booted layout files. 16:9, 16:10, 4:3
+    // and Window mode still apply live from a non-wide boot. A run that booted a wide variant keeps the restart prompt
+    // when leaving it or changing to another shape.
     boot("aspect=16:9\n", 2560, 1440, 0);
-    wonder_wide_ui_available = 1, wonder_wide_ui_active = 0;
+    wonder_wide_ui_active = 0;
     test_log[0] = 0;
-    apply_fixed(43.0 / 18.0);
-    assert(strstr(test_log, "fitted 16:9 UI layout") && !strstr(test_log, "live: aspect change refused"));
-    assert(wonder_wide_ui_active == 0 && hos_wonder_canvas_bits == 0);
-    assert(hos_wonder_wide_size == size_of(3440, 1440));
-    apply_fixed(16.0 / 9.0);
+    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 0);
+    assert(hos_wonder_aspect_set(0, 32.0 / 9.0) == 0);
+    assert(strstr(test_log, "live: aspect change refused") && strstr(test_log, "needs the wide UI layout and a restart"));
     assert(hos_wonder_wide_size == size_of(2560, 1440));
-    apply_fixed(32.0 / 9.0);
-    assert(hos_wonder_wide_size == size_of(5120, 1440));
-    apply_fixed(16.0 / 9.0);
     assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 1 && hos_wonder_aspect_set(0, 16.0 / 9.0) == 1);
-    // A boot with wide_ui layouts active can keep its own shape but changing it needs the restart.
+    assert(hos_wonder_aspect_set(0, 4.0 / 3.0) == 1 && hos_wonder_aspect_set(0, 16.0 / 9.0) == 1);
+    assert(hos_wonder_aspect_set(1, 0.0) == 1);   // (Window mode live from a non-wide boot)
+    // A boot with the 21:9 wide_ui layouts active can select its own shape live, but changing it needs the restart.
+    boot("aspect=16:9\n", 2560, 1440, 0);
     wonder_wide_ui_active = 1;
     test_log[0] = 0;
     assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 1);
     assert(hos_wonder_aspect_set(0, 32.0 / 9.0) == 0);
     assert(strstr(test_log, "live: aspect change refused") && strstr(test_log, "booted wide UI"));
+    test_log[0] = 0;
     assert(hos_wonder_aspect_set(0, 16.0 / 9.0) == 0);
+    assert(strstr(test_log, "booted wide UI 21:9"));
+    assert(hos_wonder_aspect_set(0, 16.0 / 10.0) == 0);
+    assert(hos_wonder_aspect_set(0, 4.0 / 3.0) == 0);
     assert(hos_wonder_aspect_set(1, 0.0) == 0);
     assert(strstr(test_log, "leaving the booted wide UI layout for Window mode"));
-    wonder_wide_ui_available = 0, wonder_wide_ui_active = 0;
+    // A boot with the 32:9 wide_ui layouts active behaves the same.
+    wonder_wide_ui_active = 2;
+    test_log[0] = 0;
+    assert(hos_wonder_aspect_set(0, 32.0 / 9.0) == 1);
+    assert(hos_wonder_aspect_set(0, 43.0 / 18.0) == 0);
+    assert(strstr(test_log, "booted wide UI 32:9"));
+    assert(hos_wonder_aspect_set(0, 16.0 / 9.0) == 0);
+    assert(hos_wonder_aspect_set(1, 0.0) == 0);
+    wonder_wide_ui_active = 0;
 
     // 7. Window mode live after a fixed (fullscreen) start: the display publishes the client size on every resize and
     // fullscreen toggle even when the boot was fixed, and Window mode follows it after fullscreen <-> windowed and drags.
@@ -423,11 +448,9 @@ int main(void) {
         resize_window(window_follow[i]);
         assert(hos_wonder_window_aspect == 1);
     }
-    // Leaving Window mode live for a fixed shape (21:9, using the fitted UI path) puts the camera back on the picture.
-    wonder_wide_ui_available = 1;
-    apply_fixed(43.0 / 18.0);
+    // Leaving Window mode live for a fixed non-wide shape (16:10) puts the camera back on the picture.
+    apply_fixed(16.0 / 10.0);
     assert(hos_wonder_window_aspect == 0 && wonder_tall_scale == 1.0f);
-    wonder_wide_ui_available = 0;
 
     // Window mode entered live before the window has published any size keeps the applied picture as a fallback, then
     // follows the first published client area instead of rolling the change back.
@@ -473,10 +496,10 @@ int main(void) {
     // 6. DLSS jitter and the narrow-menu rule read the applied ratio (hos_wide_ratio), not the boot one.
     boot("aspect=16:9\n", 2560, 1440, 0);
     const float boot_ratio = hos_wide_ratio;
-    apply_fixed(43.0 / 18.0);
+    apply_fixed(16.0 / 10.0);
     assert(hos_wide_ratio != boot_ratio);
-    assert(fabsf(hos_wide_ratio - (float)3440 / 1440) < 1e-6f);
-    assert(abs(hos_wonder_aspect_applied_ratio() - (int)(3440.0 / 1440.0 * 1e6 + 0.5)) <= 2);
+    assert(fabsf(hos_wide_ratio - (float)2304 / 1440) < 1e-6f);
+    assert(abs(hos_wonder_aspect_applied_ratio() - (int)(2304.0 / 1440.0 * 1e6 + 0.5)) <= 2);
     assert(hos_wonder_aspect_applied_window() == 0);
 
     // (Review round 1) Window mode -> fixed aspect: the Window-mode flag stops, the tall span is cleared, the camera
@@ -694,6 +717,27 @@ int main() {
     assert(opts.output_res == old_output);
     now[0] = *rows[0].value; now[1] = *rows[1].value;
     assert(restart_state.pending(now) == 1u);
+    // From a 16:9 boot, a change to a wide shape the host needs a restart for is saved for the next start but stays
+    // pending (the row's "After restart" state and close-menu prompt); 4:3 applies live and clears it.
+    opts = {};
+    opts.output_res = parse_output("2560x1440"); opts.ultrawide = aspect_index("16:9");
+    aspect_key_read = "16:9"; aspect_saved_ratio_valid = 0; aspect_saved_shape.clear();
+    outputs_sync();
+    restart_state = {};
+    restart_state.add(opts.ultrawide);
+    restart_state.add(opts.output_res);
+    callback_result = 0; callback_mode = -1; saves = 0;
+    set_row(rows[0], aspect_index("21:9"), 1);
+    assert(callback_mode == 0 && saves == 1 && aspect_shape(opts.ultrawide) == "21:9");
+    assert(opts.output_res == parse_output("2560x1440"));
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 1u);
+    callback_result = 1;
+    set_row(rows[0], aspect_index("4:3"), 1);
+    assert(callback_mode == 0 && aspect_shape(opts.ultrawide) == "4:3");
+    assert(opts.output_res == parse_output("2560x1440"));
+    now[0] = *rows[0].value; now[1] = *rows[1].value;
+    assert(restart_state.pending(now) == 0);
     // (Review round 1) A live apply that fails at the host is reported back: the row and its saved value go back to the
     // last picture the host applied (no pending restart, the failed value is not kept as the applied one).
     opts = {};
@@ -725,7 +769,7 @@ int main() {
     assert(aspect_text_value(aspect_index("21:9")) == kept_text);
     aspect_live_tick();
     assert(saves == 3 && aspect_shape(opts.ultrawide) == "21:9");
-    std::puts("PASS: aspect menu: old files load as before, aspect= wins and round trips, output_res stays, live needs no restart");
+    std::puts("PASS: aspect menu: old files load as before, aspect= wins and round trips, output_res stays, live changes are live and wide UI refusals keep the restart prompt");
     return 0;
 }
 '''
@@ -964,7 +1008,7 @@ static Place baseline(const Targets& at, bool window_live) {
 static Place place_band(const NvnState& s, const Program& p, const Targets& at, bool window_live) {
     Place out = baseline(at, window_live);
     WonderBand band;
-    if (wonder_stretches_wide_bands(at, window_live) && wonder_full_width_band(s, p, band))
+    if (window_live && wonder_full_width_band(s, p, band))
         wonder_stretch_band(at, band, out.x, out.y, out.left, out.top, out.key);
     return out;
 }
@@ -979,53 +1023,55 @@ int main() {
     NvnState s = state();
     sampled_mode = 0;
 
-    // Live fixed 21:9 and 32:9 use the renderer's fitted 16:9 layouts (wonder_wide_ui_active == 0), so full-width bands
-    // stretch across the whole picture there too. A shape booted with the wide_ui files or a non-wide fixed shape does not.
+    // A fixed 21:9/32:9 picture without the wide_ui files (a boot without them) uses the fitted 16:9 layout; its fixed
+    // shape does not take Window mode's band stretch (a live change into 21:9/32:9 keeps the restart prompt).
     const Targets f219 = target(4416, 1864), f329 = target(5400, 1520);
     use_host(4416, 1864, 0);
-    assert(wonder_native_ui_target(f219) && wonder_stretches_wide_bands(f219, false));
+    assert(wonder_native_ui_target(f219));
     use_host(5400, 1520, 0);
-    assert(wonder_native_ui_target(f329) && wonder_stretches_wide_bands(f329, false));
+    assert(wonder_native_ui_target(f329));
     use_host(4416, 1864, 1);
-    assert(!wonder_native_ui_target(f219) && !wonder_stretches_wide_bands(f219, false));   // fresh wide_ui 21x9
+    assert(!wonder_native_ui_target(f219));   // fresh wide_ui 21x9
     use_host(5400, 1520, 1);
-    assert(!wonder_native_ui_target(f329) && !wonder_stretches_wide_bands(f329, false));   // fresh wide_ui 32x9
+    assert(!wonder_native_ui_target(f329));   // fresh wide_ui 32x9
     use_host(3840, 2160, 0);
     const Targets f169 = target(3840, 2160);
-    assert(wonder_native_ui_target(f169) && !wonder_stretches_wide_bands(f169, false));
+    assert(wonder_native_ui_target(f169));
     use_host(3456, 2160, 0);
     const Targets f1610 = target(3456, 2160);
-    assert(wonder_native_ui_target(f1610) && !wonder_stretches_wide_bands(f1610, false));
+    assert(wonder_native_ui_target(f1610));
     use_host(2880, 2160, 0);
     const Targets f43 = target(2880, 2160);
-    assert(wonder_native_ui_target(f43) && !wonder_stretches_wide_bands(f43, false));
+    assert(wonder_native_ui_target(f43));
     // Wide Window mode stretches whole-width bands as it keeps doing, whatever its size.
     const Targets win_wide = target(1600, 700);
-    assert(wonder_stretches_wide_bands(win_wide, true) && wonder_stretches_wide_bands(f169, true));
 
-    // A dialogue backdrop / full-width panel: 1920 x 600 units, centred, stretched to the full width at live fixed wide
-    // shapes just as in wide Window mode, while its height stays on the fitted 16:9 layout (not full height).
+    // A dialogue backdrop / full-width panel: 1920 x 600 units, centred. Wide Window mode stretches it to the full
+    // width while its height stays on the fitted 16:9 layout; a fixed wide fitted picture keeps it in the fitted layout.
     model(1, 0, 0, 0);
     quad(1920, 600, -960, 0);
     WonderBand b{};
     assert(wonder_full_width_band(s, pattern, b) && !b.full_height);
-    struct { Targets at; bool live; } band_cases[] = {{f219, false}, {f329, false}, {win_wide, true}};
-    for (const auto& c : band_cases) {
-        use_host(c.at.width, c.at.height, 0);
-        const Place base = baseline(c.at, c.live);
-        const Place got = place_band(s, pattern, c.at, c.live);
+    {
+        const Place base = baseline(win_wide, true);
+        const Place got = place_band(s, pattern, win_wide, true);
         near(got.x, 1.0f);
         near(got.left, 0.0f);
-        near(got.y, base.y);   // wide shapes already fit the full height
+        near(got.y, base.y);
         near(got.top, base.top);
         assert(got.y == 1.0f && got.top == 0.0f);
     }
-    // A full-height panel / fade: 1920 x 1080 units fills the whole picture.
+    for (const Targets& at : {f219, f329}) {
+        use_host(at.width, at.height, 0);
+        const Place base = baseline(at, false), got = place_band(s, pattern, at, false);
+        near(got.x, base.x), near(got.y, base.y), near(got.left, base.left), near(got.top, base.top);
+        assert(got.x < 1.0f && got.left > 0.0f);
+    }
+    // A full-height panel / fade: 1920 x 1080 units fills the whole picture in wide Window mode.
     quad(1920, 1080, -960, 0);
     assert(wonder_full_width_band(s, fill, b) && b.full_height);
-    for (const auto& c : band_cases) {
-        use_host(c.at.width, c.at.height, 0);
-        const Place got = place_band(s, fill, c.at, c.live);
+    {
+        const Place got = place_band(s, fill, win_wide, true);
         near(got.x, 1.0f), near(got.y, 1.0f), near(got.left, 0.0f), near(got.top, 0.0f);
     }
     // Centred panels (narrower than the layout, or moved off the layout centre) and pictures stay on the fitted layout.
@@ -1038,9 +1084,9 @@ int main() {
         near(got.x, base.x), near(got.y, base.y), near(got.left, base.left), near(got.top, base.top);
         assert(got.x < 1.0f && got.left > 0.0f);
     }
-    // 16:9, 16:10 and 4:3 fixed shapes, and a fresh wide_ui launch, are untouched even for a full-width band.
+    // 16:9, 16:10, 4:3 and fitted fixed-wide shapes, and a fresh wide_ui launch, are untouched even for a full-width band.
     quad(1920, 1080, -960, 0);
-    const Targets fixed_shapes[] = {f169, f1610, f43};
+    const Targets fixed_shapes[] = {f169, f1610, f43, f219, f329};
     for (const Targets& at : fixed_shapes) {
         use_host(at.width, at.height, 0);
         assert(wonder_full_width_band(s, fill, b));
@@ -1048,13 +1094,17 @@ int main() {
         near(got.x, base.x), near(got.y, base.y), near(got.left, base.left), near(got.top, base.top);
     }
     for (const Targets& at : {f219, f329}) {
+        use_host(at.width, at.height, 0);
+        const Place got = place_band(s, fill, at, false);
+        assert(got.x < 1.0f && got.left > 0.0f);   // (a fixed wide fitted picture stays centred, not stretched)
+    }
+    for (const Targets& at : {f219, f329}) {
         use_host(at.width, at.height, 1);
-        assert(!wonder_stretches_wide_bands(at, false));
         const Place base = baseline(at, false), got = place_band(s, fill, at, false);
         near(got.x, 1.0f), near(got.y, 1.0f), near(got.left, 0.0f), near(got.top, 0.0f);
         near(got.x, base.x), near(got.y, base.y), near(got.left, base.left), near(got.top, base.top);
     }
-    std::puts("PASS: WONDER_BAND: full-width backdrops, panels and fades stretch across live fixed 21:9/32:9 like wide Window mode; centred panels, 16:9/16:10/4:3 and fresh wide_ui layouts stay fitted");
+    std::puts("PASS: WONDER_BAND: full-width backdrops, panels and fades stretch across wide Window mode only; fixed shapes and fresh wide_ui layouts stay on their own layout");
     return 0;
 }
 '''
@@ -1138,13 +1188,21 @@ def main():
         raise SystemExit("FAIL: SDL window creation does not publish the drawable size")
     if "static void wonder_live_publish(int w, int h) {\n    if (w > 0 && h > 0)" not in sdl:
         raise SystemExit("FAIL: SDL live pixels are gated on a Window-mode boot")
-    if "const float canvas = variant_id == 2 ? 3840.0f : 2580.0f;" not in (ROOT / "host/hos_main.c").read_text(encoding="utf-8"):
+    host_src = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
+    if "const float canvas = variant_id == 2 ? 3840.0f : 2580.0f;" not in host_src:
         raise SystemExit("FAIL: 32:9 wide UI canvas must match the generated 32x9 layout (3840)")
+    if "fitted 16:9 UI layout" in host_src or "needs the wide UI layout and a restart" not in host_src:
+        raise SystemExit("FAIL: a live change into a wide UI shape must keep the restart prompt")
+    out_src = (ROOT / "gpu/vk/menu/output.cpp").read_text(encoding="utf-8")
+    if "Applies at once, except 21:9 and 32:9, which need a restart." not in out_src or "this shape need a restart." not in out_src:
+        raise SystemExit("FAIL: Aspect ratio help/hint must say which changes are live and which need a restart")
     draw_src = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
-    if "if (wonder_stretches_wide_bands(live_at, live) && ui_scale != 1.0f && !top_left_hud && !map_hud)" not in draw_src:
-        raise SystemExit("FAIL: live fixed wide shapes do not share the full-width band layout path")
+    if "if (live && ui_scale != 1.0f && !top_left_hud && !map_hud)" not in draw_src:
+        raise SystemExit("FAIL: full-width Window-mode band layout is not gated on Window mode")
     if "if (band_hit) wonder_stretch_band(live_at, band, ui_x, ui_y, ui_left, ui_top, ui_key);" not in draw_src:
         raise SystemExit("FAIL: full-width bands are not stretched in the shared layout path")
+    if "wonder_stretches_wide_bands" in draw_src:
+        raise SystemExit("FAIL: the removed live fixed-wide band stretch is still present")
     if "0x88273b441f2a9230ULL" in (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8"):
         raise SystemExit("FAIL: the map card's badge detail must use the card viewport, not the pause-clip push")
     if "const bool map_card_badge = code_key(p) == 0x88273b441f2a9230ULL;" not in draw_src or \
