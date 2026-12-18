@@ -15,7 +15,7 @@ wonder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wonder)
 
 
-class LauncherSetupTests(unittest.TestCase):
+class LauncherFixture(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.game = root / "My Game"
@@ -52,6 +52,8 @@ class LauncherSetupTests(unittest.TestCase):
         for name in (*binaries, "image.bin"):
             (out / name).touch()
 
+
+class LauncherSetupTests(LauncherFixture):
     def test_license_is_only_on_the_optional_rtx_checkbox(self):
         setup = self.manifest["prepare"]
         option = next(opt for opt in setup["options"] if opt["id"] == "dlss")
