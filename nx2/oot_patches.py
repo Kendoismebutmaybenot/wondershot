@@ -521,10 +521,9 @@ def patch_movie_frames(s):
 
 # (Wonder) A scripted event's performer: f_800f65c0 is the update of the actor component that plays an event's commands (an
 # 8-state machine, its owner's +0x220), called each frame only while an event performs (site profile: never while walking about).
-# Some event commands wait on a check that passes only when the game's step is a whole frame: above 60 fps (step 0.5 at 120,
-# 0.667 at 90) the world map's palace event stopped after its camera pan and dropping the cap to 60 let it go on. The host holds
-# the step at 60 while this runs (hos_wonder_event_tick, host/nn_vi.c). The call's return address is checked: another game's
-# function at that address is left as it is.
+# The host records the activity for the world-map load-release timing (hos_wonder_event_tick, host/nn_vi.c), which waits for
+# the event to be quiet; it does not hold the frame cap (the TalkWindow wait countdown is carried at fractional steps).
+# The call's return address is checked: another game's function at that address is left as it is.
 EVENT_HEAD = "void f_800f65c0(Ctx *__restrict A64_NOESC c) {\n"
 EVENT_SIG = "c->x[30] = 0x800f65f0ULL; A64_ICALL(c, _t); }"
 EVENT_CALL = "    hos_wonder_event_tick();   /* (a scripted event performs: nx2/oot_patches.py) */\n"
@@ -863,6 +862,172 @@ def patch_wonder_snake_dir(s):
     if WONDER_SNAKE_DIR_DECL not in out:
         out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_SNAKE_DIR_DECL, 1)
     return out
+
+
+# (Wonder #42) QueryAssistantPendulum f_817f35f0 truncates the course clock's nonnegative double d0 (the result of the call at
+# 0x817f3648, f_80047c80) to whole frames at 0x817f3650, applies its integer start/stop offset and modulo, and converts the
+# integer back to the float s11 at 0x817f369c. Above 60 fps the course clock (+0x30) accumulates fractional steps (0.5 at 120),
+# so every pendulum placement repeats a pose and then jumps a whole frame (WarpToTargetRot moves collision). Restore the
+# truncated fraction of the original d0 to s11 for all placements; 60 fps or below keeps the game's own conversion. The
+# fraction is captured right after the truncation, before x8 is reused by the offset/modulo, and consumed at the conversion.
+# The remainder (x8 at the conversion, after the start/stop offset and modulo) is handed to the host too: when the graph
+# rewrites StartFrame from GetCourseTotalFrame every frame while StopFrame stays fixed, the whole clock advances but the
+# integer remainder does not; the host then keeps the stock phase instead of sawtoothing with d0's fraction.
+WONDER_PENDULUM_HEAD = "void f_817f35f0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_PENDULUM_CALL = "c->x[30] = 0x817f364cULL; f_80047c80(c);"
+WONDER_PENDULUM_TRUNC = (
+    "    c->x[8]=recomp_fp_to_int(c->vreg[0][0]&UINT64_MAX,64,32,1,3,c->fpcr,&c->fpsr);\n")
+WONDER_PENDULUM_CONVERT = (
+    "    { uint64_t _r=recomp_fixed_to_fp(c->x[8],32,32,0,1,c->fpcr,&c->fpsr); "
+    "a64_vset64(c->vreg[11],0); c->vreg[11][0]=_r; }\n")
+WONDER_PENDULUM_NOTE = (
+    "    hos_wonder_pendulum_note(c->vreg[0][0], (uint32_t)c->x[8]);"
+    "   /* (nx2/oot_patches.py: pendulum fractional phase) */\n")
+WONDER_PENDULUM_RESTORE = (
+    "    { uint64_t _r=recomp_fixed_to_fp(c->x[8],32,32,0,1,c->fpcr,&c->fpsr); "
+    "a64_vset64(c->vreg[11],0); c->vreg[11][0]=_r;\n"
+    "      hos_wonder_pendulum_restore(c, c->x[19], (uint32_t)c->x[8]);"
+    "   /* (nx2/oot_patches.py: pendulum fractional phase) */ }\n")
+WONDER_PENDULUM_MARK = "(nx2/oot_patches.py: pendulum fractional phase)"
+WONDER_PENDULUM_NOTE_DECL = "extern void hos_wonder_pendulum_note(uint64_t d0_bits, uint32_t whole_bits);\n"
+WONDER_PENDULUM_RESTORE_DECL = "extern void hos_wonder_pendulum_restore(Ctx *c, uint64_t key, uint32_t remainder);\n"
+WONDER_PENDULUM_DECL = WONDER_PENDULUM_NOTE_DECL + WONDER_PENDULUM_RESTORE_DECL
+
+
+def patch_wonder_pendulum(s):
+    """QueryAssistantPendulum's fractional s11 above 60 fps for every placement: (s) with the note after the truncation and
+    the restore at the conversion, idempotent. A file without f_817f35f0 is left as it is; a function whose verified
+    anchors differ raises RuntimeError instead of a partial patch."""
+    at = s.find(WONDER_PENDULUM_HEAD)
+    if at < 0:
+        return s
+    end = s.find("\nvoid f_", at + len(WONDER_PENDULUM_HEAD))
+    if end < 0:
+        end = len(s)
+    body = s[at:end]
+    if WONDER_PENDULUM_MARK in body:
+        return s
+    if (body.count(WONDER_PENDULUM_CALL) != 1 or body.count(WONDER_PENDULUM_TRUNC) != 1 or
+            body.count(WONDER_PENDULUM_CONVERT) != 1):
+        raise RuntimeError("Wonder pendulum: f_817f35f0 changed shape")
+    call_at = body.index(WONDER_PENDULUM_CALL)
+    trunc_at = body.index(WONDER_PENDULUM_TRUNC)
+    convert_at = body.index(WONDER_PENDULUM_CONVERT)
+    if not call_at < trunc_at < convert_at:
+        raise RuntimeError("Wonder pendulum: f_817f35f0 changed shape")
+    body = body.replace(WONDER_PENDULUM_TRUNC, WONDER_PENDULUM_TRUNC + WONDER_PENDULUM_NOTE, 1)
+    body = body.replace(WONDER_PENDULUM_CONVERT, WONDER_PENDULUM_RESTORE, 1)
+    out = s[:at] + body + s[end:]
+    decl = ""
+    if "extern void hos_wonder_pendulum_note(" not in out:
+        decl += WONDER_PENDULUM_NOTE_DECL
+    if "extern void hos_wonder_pendulum_restore(" not in out:
+        decl += WONDER_PENDULUM_RESTORE_DECL
+    if decl:
+        out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
+    return out
+
+
+# (Wonder #55) AssistantRotation.root (Tumble House) compares PresentAngle with OldAngle every update to drive
+# CallRotateTagRollEnvSound/CallRotateTagStopEnvSound. PresentAngle is a 60 Hz integer phase from GetCourseTotalFrame, so above
+# 60 fps held render frames repeat it: the Roll node (f_814e9a70 OnEnter, f_814e9ac0 OnLeave) enters on every whole frame and
+# leaves on the held frame, so stock Roll re-emits every whole frame while its OnLeave releases node +0x20's 16-byte handle
+# pair, and Stop (f_814e9c60) fires every held frame. Roll and Stop are distinct graph nodes sharing the global sound
+# environment/tag (0x83a33230 / 0xea9573bb), so nothing is keyed by a node pointer. At caps above 60 keep one live Roll turn:
+# a repeated Roll OnEnter is folded into the live turn (handler stack output prefilled from node +0x20/+0x28, stock copy and
+# node status flags preserved), any Roll cancels a pending Stop, Roll OnLeave suppresses the stock f_804c1ac0 release while
+# active with a readable clock; Stop is deferred in one latch stamped by the whole clock frame. The frame driver f_801fc770
+# arms on the first whole clock frame past the Stop's stamp (letting that frame's actors Roll) and flushes once on a later
+# frame without a Roll: it copies the cached pair to reserved live-stack scratch, calls f_804c1ac0(-1) once, then calls
+# f_8128f1e0 once on a fresh copy of the live frame Ctx. A rewound clock releases the cached pair once without Stop; invalid
+# clock, reset and <=60 fps let stock release/Stop run or clear instead of replaying stale state. The frame hook passes the
+# live frame Ctx to the host helper, which prepares a copy with a reserved guest stack frame and valid scratch x8 output
+# pointer; no saved handler Ctx/SP/node is replayed.
+WONDER_ROTATION_ROLL_HEAD = "void f_814e9a70(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_ROTATION_ROLL_CALL = "c->x[30] = 0x814e9a90ULL; f_8128f190(c);\n"
+WONDER_ROTATION_LEAVE_HEAD = "void f_814e9ac0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_ROTATION_LEAVE_CALL = "TAILCALL(f_804c1ac0);\n"
+WONDER_ROTATION_STOP_HEAD = "void f_814e9c60(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_ROTATION_STOP_CALL = "c->x[30] = 0x814e9c80ULL; f_8128f1e0(c);\n"
+WONDER_ROTATION_FRAME_HEAD = "void f_801fc770(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_ROTATION_MARK = "(nx2/oot_patches.py: AssistantRotation sound keeps one live Roll turn above 60 fps)"
+WONDER_ROTATION_ROLL_HOOK = (
+    "    if (hos_wonder_rotation_roll(c)) { "
+    "c->x[30] = 0x814e9a90ULL; f_8128f190(c); hos_wonder_rotation_roll_result(c->x[31]); }"
+    "   /* " + WONDER_ROTATION_MARK + " */\n")
+WONDER_ROTATION_LEAVE_HOOK = (
+    "    if (!hos_wonder_rotation_roll_leave()) return;   /* " + WONDER_ROTATION_MARK + " */\n")
+WONDER_ROTATION_STOP_HOOK = (
+    "    if (hos_wonder_rotation_stop()) { " + "c->x[30] = 0x814e9c80ULL; f_8128f1e0(c); }"
+    "   /* " + WONDER_ROTATION_MARK + " */\n")
+WONDER_ROTATION_FRAME_HOOK = (
+    "    {\n"
+    "        Ctx _rot_call;\n"
+    "        const int _rot_action = hos_wonder_rotation_tick(c, &_rot_call);\n"
+    "        if (_rot_action & 2) {\n"
+    "            Ctx _rot_release = _rot_call;\n"
+    "            _rot_release.x[0] = _rot_release.x[31] + 0x60ULL;\n"
+    "            _rot_release.x[1] = 0xffffffffULL;\n"
+    "            f_804c1ac0(&_rot_release);\n"
+    "        }\n"
+    "        if (_rot_action & 1) f_8128f1e0(&_rot_call);\n"
+    "    }   /* " + WONDER_ROTATION_MARK + " */\n")
+WONDER_ROTATION_DECL = ("extern int hos_wonder_rotation_roll(Ctx *c);\n"
+                        "extern void hos_wonder_rotation_roll_result(uint64_t at);\n"
+                        "extern int hos_wonder_rotation_roll_leave(void);\n"
+                        "extern int hos_wonder_rotation_stop(void);\n"
+                        "extern int hos_wonder_rotation_tick(Ctx *live, Ctx *call);\n")
+
+
+def patch_wonder_rotation_sound(s):
+    """AssistantRotation's repeated Roll/Stop above 60 fps held by turn/frame hooks; idempotent, anchors checked."""
+    original = s
+    host_decl = False
+    need_wrapper_decl = False
+    need_release_decl = False
+    for head, call, shape, insertion in (
+        (WONDER_ROTATION_ROLL_HEAD, WONDER_ROTATION_ROLL_CALL, None, WONDER_ROTATION_ROLL_HOOK),
+        (WONDER_ROTATION_LEAVE_HEAD, None, WONDER_ROTATION_LEAVE_CALL, WONDER_ROTATION_LEAVE_HOOK),
+        (WONDER_ROTATION_STOP_HEAD, WONDER_ROTATION_STOP_CALL, None, WONDER_ROTATION_STOP_HOOK),
+    ):
+        at = s.find(head)
+        if at < 0:
+            continue
+        end = s.find("\nvoid f_", at + len(head))
+        if end < 0:
+            end = len(s)
+        body = s[at:end]
+        if WONDER_ROTATION_MARK in body:
+            continue
+        if call is not None:
+            if body.count(call) != 1:
+                raise RuntimeError("Wonder AssistantRotation sound: handler changed shape")
+            s = s[:at] + body.replace(call, insertion, 1) + s[end:]
+        else:
+            if body.count(shape) != 1:
+                raise RuntimeError("Wonder AssistantRotation sound: leave handler changed shape")
+            s = s[:at] + head + insertion + body[len(head):] + s[end:]
+        host_decl = True
+        if head == WONDER_ROTATION_STOP_HEAD:
+            need_wrapper_decl = True
+    at = s.find(WONDER_ROTATION_FRAME_HEAD)
+    if at >= 0:
+        end = s.find("\nvoid f_", at + len(WONDER_ROTATION_FRAME_HEAD))
+        if end < 0:
+            end = len(s)
+        body = s[at:end]
+        if WONDER_ROTATION_MARK not in body:
+            s = s[:at] + body.replace(WONDER_ROTATION_FRAME_HEAD, WONDER_ROTATION_FRAME_HEAD + WONDER_ROTATION_FRAME_HOOK, 1) + s[end:]
+            host_decl = True
+            need_wrapper_decl = True
+            need_release_decl = True
+    if host_decl and "extern int hos_wonder_rotation_roll(" not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_ROTATION_DECL, 1)
+    if need_wrapper_decl and "f_8128f1e0(Ctx" not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\nvoid f_8128f1e0(Ctx *A64_NOESC);\n', 1)
+    if need_release_decl and "f_804c1ac0(Ctx" not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\nvoid f_804c1ac0(Ctx *A64_NOESC);\n', 1)
+    return s if s != original else original
 
 
 # SetRailPosByGlobalCount (f_8166f5e0) puts an object on its rail at a count: a double through +0x28 when
@@ -2445,7 +2610,7 @@ def patch_file(s, name, protect_hearts=False):
     event = patch_event_tick(out)
     if event is not None:
         if event != out:
-            lines.append("oot_patches: the event performer's step hold in " + name)
+            lines.append("oot_patches: event activity for world-map load release in " + name)
         out = event
     seed = patch_wonder_seed(out)
     if seed != out:
@@ -2471,6 +2636,14 @@ def patch_file(s, name, protect_hearts=False):
     if snake_dir != out:
         lines.append("oot_patches: Wonder snake poles keep their direction on still updates in " + name)
         out = snake_dir
+    pendulum = patch_wonder_pendulum(out)
+    if pendulum != out:
+        lines.append("oot_patches: Wonder pendulum phase restores the truncated frame fraction in " + name)
+        out = pendulum
+    rotation_sound = patch_wonder_rotation_sound(out)
+    if rotation_sound != out:
+        lines.append("oot_patches: Wonder AssistantRotation sound holds repeated high-FPS phases in " + name)
+        out = rotation_sound
     rail_count = patch_wonder_rail_count(out)
     if rail_count != out:
         lines.append("oot_patches: Wonder rail objects placed between 60 Hz counts in " + name)

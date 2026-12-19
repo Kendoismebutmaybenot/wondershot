@@ -49,7 +49,29 @@ static int still(uint64_t node, int fps, int frames, int smooth) {
     }
     return out;
 }
+/* Rails and sine lifts share this helper. Once stopped, a changing fractional
+   frame step must not keep restarting motion (and any movement-triggered effects). */
+static void stopped(uint64_t node, int fps) {
+    const float step = 60.0f / fps;
+    double clock = 0;
+    for (int u = 0; u < fps; ++u) {
+        clock += step;
+        hos_rail_count_smooth(node, (uint32_t)clock, step);
+    }
+    const uint32_t last = (uint32_t)clock;
+    double held = 0;
+    for (int u = 0; u < fps * 4; ++u) {
+        const float dt = step * (u % 2 ? 1.01f : 0.99f);
+        const double position = hos_rail_count_smooth(node, last, dt);
+        held += dt;
+        if (held > 2.01) assert(position == last);
+    }
+}
 int main(void) {
+    stopped(1001, 60);
+    stopped(1002, 120);
+    stopped(1003, 137);
+    stopped(1004, 240);
     assert(still(1, 120, 120, 0) > 50);        /* the game: still every other update at 120 */
     assert(still(2, 60, 120, 1) == 0);
     for (int fps = 75; fps <= 240; fps += 15) assert(still(100 + fps, fps, 120, 1) == 0);

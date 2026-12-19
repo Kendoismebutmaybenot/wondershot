@@ -54,6 +54,7 @@ alignas(8) unsigned char guest[0x4000];
 #define GP(address) (reinterpret_cast<char*>(guest + (address)))
 uint64_t recomp_load64(Ctx*, uint64_t) { return 0; } // No scripted event is active in these rows.
 int hos_mem_region(uint64_t, uint64_t) { return 0; } // The fixture has no gateway record.
+void hos_wonder_rotation_reset(void) {}
 uint32_t recomp_load32(Ctx*, uint64_t) { return 0; }
 int rx_control_frame_info(int64_t*, int64_t*, int*, int*) { return 0; } // No renderer present.
 static int wonder_online_hold;

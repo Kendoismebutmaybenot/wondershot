@@ -545,7 +545,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     char path[HOS_FS_PATH];
     int writable = 0;
     const char *g = gstr(ARG(1));
-    void hos_wonder_scene_open(const char *p);   /* (nn_vi.c: Wonder's houses hold the frame cap at 60) */
+    void hos_wonder_scene_open(const char *p);   /* (nn_vi.c: Wonder's load/scene timing hooks) */
     hos_wonder_scene_open(g);
     /* (mkw-recomp 16bc3bc: the host's file calls block, so the virtual core goes to another thread meanwhile, as
        Horizon would run another while this one waits for the file system. OoT's ARes loaders held it up to 250 ms.)

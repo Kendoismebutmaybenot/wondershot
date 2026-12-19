@@ -41,9 +41,10 @@ FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <assert.h>
 static int fails;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); fails++; } } while (0)
-typedef void Ctx;
+typedef struct { uint64_t x[32], vreg[32][2]; } Ctx;
 /* No guest named-event manager in this timing fixture. */
 static uint64_t recomp_load64(Ctx *ctx, uint64_t addr) { (void)ctx; (void)addr; return 0; }
 /* No gateway info or renderer present in these frame-timing fixtures. */
@@ -58,6 +59,10 @@ typedef int SRWLOCK;   /* (one thread here) */
 #define ReleaseSRWLockExclusive(l) ((void)(l))
 static uint8_t guest[0x4000];
 #define GP(a) ((void *)(guest + (a)))
+static void hos_guest_copy(uint64_t a, const void *src, uint64_t n) {
+    assert(a <= sizeof guest && n <= sizeof guest - a);
+    memcpy(GP(a), src, n);
+}
 #define MOD 0x1000u
 static int64_t now = 1000000000LL;
 static char whole_line[256];   /* (the last "vi: whole-frame counters" line: HOS_FPS_LOG) */

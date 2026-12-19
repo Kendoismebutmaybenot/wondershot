@@ -106,6 +106,7 @@ int rx_control_frame_info(int64_t *frame, int64_t *draws, int *width, int *heigh
     (void)frame; (void)draws; (void)width; (void)height; return 0;
 }
 @HOST@
+void hos_wonder_rotation_reset(void) {}
 static uint64_t a64_fpx_div32_div32(void *c, uint64_t a, uint64_t b) {
     float x, y; uint32_t w;
     (void)c; memcpy(&x, &a, 4); memcpy(&y, &b, 4); x /= y; memcpy(&w, &x, 4);

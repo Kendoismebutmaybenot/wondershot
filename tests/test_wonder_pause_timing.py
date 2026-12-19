@@ -67,6 +67,7 @@ int rx_control_frame_info(int64_t *frame, int64_t *draws, int *width, int *heigh
     (void)frame; (void)draws; (void)width; (void)height; return 0;
 }
 @HOST@
+void hos_wonder_rotation_reset(void) {}
 static uint32_t bits_of(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
 static uint32_t step_bits(void) { return __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED); }
 static float step_seconds(void) { float f = 0; const uint32_t b = step_bits(); memcpy(&f, &b, 4); return f; }

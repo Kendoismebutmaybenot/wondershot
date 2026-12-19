@@ -35,6 +35,7 @@ def main():
 #include <stdlib.h>
 #include <string.h>
 typedef void Ctx;
+void hos_wonder_rotation_reset(void) {}
 /* No guest named-event manager in this timing fixture. */
 static uint64_t recomp_load64(Ctx *ctx, uint64_t addr) { (void)ctx; (void)addr; return 0; }
 /* No gateway info or renderer present in these frame-timing fixtures. */

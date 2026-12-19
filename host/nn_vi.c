@@ -209,9 +209,6 @@ static void fps_refresh(void) {
     else if (v != 60) hos_log("vi: frame rate cap %d: pacing, the game's limiter and its time step follow it", v);
     else if (was) hos_log("vi: frame rate cap 60: the game's own limiter and step");
 }
-/* (Wonder) The Poplin houses' dialogue (Course5NN stages, e.g. Course510 in Petal Isles) softlocks above 60 fps: while one is
-   loaded the frame cap is held at 60, and the chosen cap comes back when the world map's music opens again. After SuperWonders
-   v0.7.1 (games/wonder/game.cpp). nn_fs.c OpenFile calls this with each path the game opens. */
 /* Wonder #56: uncapped save loads can spawn a player before the map's
    floor catches them. Use console timing only around the world-map stage
    and static-body load; never change the chosen cap or normal gameplay. */
@@ -321,10 +318,11 @@ static int wonder_course_warm_fps(void) {
 static int wonder_load_native_hold(void) {
     return fps_now > 240 && (wonder_map_spawn_hold() || wonder_course_load_hold());
 }
-static volatile int wonder_house_hold;
 static int door_gateway_in_course;
+void hos_wonder_rotation_reset(void);   /* (below: issue #55 AssistantRotation sound latch) */
 void hos_wonder_scene_open(const char *p) {
     if (!p) return;
+    if (strstr(p, "/Stage/StageLoadInfo/")) hos_wonder_rotation_reset();
     const char *scene = strstr(p, "/Stage/StageLoadInfo/");
     if (scene) {
         scene += sizeof("/Stage/StageLoadInfo/") - 1;
@@ -343,7 +341,6 @@ void hos_wonder_scene_open(const char *p) {
     wonder_course_load_open(p);
     if (strstr(p, "/Sound/Resource/Stream/BGM_World_")) {
         __atomic_store_n(&wonder_world_audio_at, hos_now_ns(), __ATOMIC_RELAXED);
-        if (wonder_house_hold) wonder_house_hold = 0, hos_log("vi: Wonder house left for the world map: the chosen frame cap again");
         return;
     }
     const char *s = strstr(p, "/Stage/StageLoadInfo/");
@@ -355,17 +352,10 @@ void hos_wonder_scene_open(const char *p) {
         const int now = !strncmp(s, "Title", 5);
         if (now != title) title = now, rx_option_set(HOS_OPT_WONDER_MENU, now);
     }
-    const int house = !strncmp(s, "Course5", 7) && s[7] >= '0' && s[7] <= '9' && s[8] >= '0' && s[8] <= '9' &&
-                      !strcmp(s + 9, "_Course.game__stage__StageLoadInfo.bgyml");
-    if (house != wonder_house_hold) {
-        wonder_house_hold = house;
-        hos_log("vi: Wonder house %s: %s", house ? "loading" : "left", house ? "frame cap held at 60 (its dialogue)" : "the chosen frame cap again");
-    }
 }
-/* (Wonder) While a scripted event performs (the lifted f_800f65c0 calls this each frame, nx2/oot_patches.py), the frame cap is
-   held at 60: some event commands wait on a check that passes only when the game's step is a whole frame (the world map's
-   palace event, the way to Bellabel Park, stopped above 60 fps after its camera pan). The chosen cap comes back a quarter
-   second after the event's last update. */
+/* (Wonder) While a scripted event performs (the lifted f_800f65c0 calls this each frame, nx2/oot_patches.py), the world map's
+   load-release timing waits for the event to be quiet: wonder_transition_render_ready() uses this timestamp as its map ready
+   signal and its quarter-second hold-off, but the selected frame cap is never changed by event activity. */
 static volatile int64_t wonder_event_at;
 /* NextGoTo request classification from entry/exit gateway arguments, not the script name alone. */
 static uint64_t wonder_door_request;
@@ -396,7 +386,7 @@ void hos_wonder_event_tick(void) {
         if (begin && now >= begin && now - begin < 4000000000ULL) {
             static uint64_t last;
             if (__atomic_exchange_n(&last, begin, __ATOMIC_RELAXED) != begin)
-                hos_log("vi: NextGoTo door pair: keeping selected FPS");
+                hos_log("vi: NextGoTo door pair: not counted as a scripted event");
             return;
         }
     }
@@ -414,16 +404,6 @@ void hos_wonder_online_room(int active) {
     hos_log("vi: Local Wireless %s", active ? "in use" : "stopped");
 }
 int hos_wonder_online_now(void) { return wonder_online_hold; }
-static int wonder_event_hold(void) {
-    const int64_t at = __atomic_load_n(&wonder_event_at, __ATOMIC_RELAXED);
-    const int on = at && hos_now_ns() - at < 250000000;
-    static int was;
-    if (on != was) {
-        was = on;
-        hos_log("vi: Wonder event %s", on ? "performing: frame cap held at 60 (its commands)" : "over: the chosen frame cap again");
-    }
-    return on;
-}
 /* (Wonder) A course's pause screen snapshots the world into its blur chain as the transition opens. Above 60 fps the
    host's fractional game step (realtime_step) lets the transition frame come before the world is drawn, so the copy reads
    an emptied target and the right side of the pause screen is flat blue. Hold the console's 60 Hz timing and a whole 1/60 s
@@ -449,7 +429,7 @@ static int wonder_pause_hold(void) {
 }
 static int fps_max(void) {
     if (!fps_now) fps_refresh();
-    if (fps_now > 60 && (wonder_house_hold || wonder_event_hold() || wonder_load_native_hold() || wonder_pause_hold())) return 60;
+    if (fps_now > 60 && (wonder_load_native_hold() || wonder_pause_hold())) return 60;
     const int64_t until = __atomic_load_n(&wonder_load_recover_until, __ATOMIC_RELAXED);
     if (fps_now > 240 && until && hos_now_ns() < until) {
         const int rate = __atomic_load_n(&wonder_load_recover_fps, __ATOMIC_RELAXED);
@@ -1006,6 +986,265 @@ uint32_t hos_frame_whole_times(uint64_t at, uint32_t amount_bits, uint32_t times
     whole_seen(amount_bits, times, whole, carry);
     ReleaseSRWLockExclusive(&frame_whole_lock);
     return whole;
+}
+/* (Wonder #42, nx2/oot_patches.py patch_wonder_pendulum) QueryAssistantPendulum (f_817f35f0) truncates the course clock's
+   nonnegative double d0 (f_80047c80's result) to whole frames, applies its integer start/stop offset and modulo, then
+   converts the integer back to the float s11. Above 60 fps the course clock (+0x30) accumulates fractional 60 Hz steps
+   (0.5 at 120), so every pendulum placement holds a pose and then jumps a whole frame. Restore the truncated fraction
+   of d0 to s11 for all placements; a cap of 60 fps or below keeps the game's own whole-frame conversion.
+   The IsekiPendulumShaft graph (and the other pendulum graphs) also rewrites StartFrame to GetCourseTotalFrame every
+   frame in some states, cancelling the advancing whole clock while StopFrame stays fixed. Adding d0's fraction there
+   would sawtooth the phase and toggle AngularVelocity, sound and bound Shoomps. Track the per-node integer remainder:
+   when the whole clock advances but the graph's remainder does not change, the phase is deliberately re-anchored/frozen,
+   so keep the stock phase for that call. Natural wraps and active phase changes keep the fraction. */
+static __thread struct { double frac; int32_t whole; int saved; } wonder_pendulum_state;
+typedef struct { uint64_t key; int32_t whole; uint32_t remainder; uint32_t used; int valid; int frozen; } WonderPendulumSlot;
+static WonderPendulumSlot wonder_pendulum_slots[64];
+static SRWLOCK wonder_pendulum_lock = SRWLOCK_INIT;
+static uint32_t wonder_pendulum_calls;
+void hos_wonder_pendulum_note(uint64_t d0_bits, uint32_t whole_bits) {
+    double d0;
+    memcpy(&d0, &d0_bits, sizeof d0);
+    const int valid = d0 >= 0.0 && d0 < 2147483648.0;
+    wonder_pendulum_state.saved = valid;
+    wonder_pendulum_state.whole = (int32_t)whole_bits;
+    wonder_pendulum_state.frac = valid ? d0 - (double)(int32_t)whole_bits : 0.0;
+}
+void hos_wonder_pendulum_restore(Ctx *c, uint64_t key, uint32_t remainder) {
+    const int saved = wonder_pendulum_state.saved;
+    const int32_t whole = wonder_pendulum_state.whole;
+    double frac = wonder_pendulum_state.frac;
+    wonder_pendulum_state.saved = 0;
+    wonder_pendulum_state.frac = 0.0;
+    if (!saved) return;
+    AcquireSRWLockExclusive(&wonder_pendulum_lock);
+    int i = 0;
+    while (i < 64 && !(wonder_pendulum_slots[i].valid && wonder_pendulum_slots[i].key == key)) i++;
+    if (i == 64) {
+        i = 0;
+        for (int k = 0; k < 64; k++) {
+            if (!wonder_pendulum_slots[k].valid) { i = k; break; }
+            if (wonder_pendulum_slots[k].used < wonder_pendulum_slots[i].used) i = k;
+        }
+        wonder_pendulum_slots[i].key = key;
+        wonder_pendulum_slots[i].whole = whole;
+        wonder_pendulum_slots[i].remainder = remainder;
+        wonder_pendulum_slots[i].frozen = 0;
+        wonder_pendulum_slots[i].valid = 1;
+    } else {
+        const int32_t dw = whole - wonder_pendulum_slots[i].whole;
+        if (dw > 0 && dw <= 1024)
+            wonder_pendulum_slots[i].frozen = (remainder == wonder_pendulum_slots[i].remainder);
+        else if (dw != 0 || remainder != wonder_pendulum_slots[i].remainder)
+            wonder_pendulum_slots[i].frozen = 0;
+        wonder_pendulum_slots[i].whole = whole;
+        wonder_pendulum_slots[i].remainder = remainder;
+    }
+    const int frozen = wonder_pendulum_slots[i].frozen;
+    wonder_pendulum_slots[i].used = ++wonder_pendulum_calls;
+    ReleaseSRWLockExclusive(&wonder_pendulum_lock);
+    if (fps_max() <= 60) return;
+    if (frozen) frac = 0.0;
+    uint32_t bits = (uint32_t)c->vreg[11][0];
+    float value;
+    memcpy(&value, &bits, sizeof value);
+    value = (float)((double)value + frac);
+    memcpy(&bits, &value, sizeof bits);
+    c->vreg[11][0] = bits;
+}
+/* (Wonder #55, nx2/oot_patches.py patch_wonder_rotation_sound) AssistantRotation.root compares PresentAngle with
+   OldAngle every update. PresentAngle is a 60 Hz integer phase from GetCourseTotalFrame, so above 60 fps held render
+   frames repeat it: the Roll node enters (f_814e9a70, CallRotateTagRollEnvSound) on every whole frame and leaves
+   (f_814e9ac0, releasing node +0x20's 16-byte handle pair through f_804c1ac0) on the held frame, and Stop
+   (f_814e9c60) fires every held frame. At 60 fps and below the Roll node enters once per turn and leaves once at its
+   end, so stock Roll/OnLeave/Stop calls run unchanged. Above 60 fps one turn's live handle pair is kept across held
+   frames: a repeated Roll OnEnter is folded into the live turn (the stock copy is prefilled from the node's own
+   +0x20/+0x28 and its status flags still update), Roll OnLeave suppresses the stock release while the clock is
+   readable, and a Stop request is held as one pending latch keyed by the 60 Hz whole frame; any Roll cancels it. The
+   frame driver f_801fc770 arms on the first whole frame past the Stop's stamp (so that frame's actors can still Roll
+   and cancel it) and flushes once on a later frame without a Roll: it copies the cached pair to a reserved live-stack
+   scratch, releases it once through f_804c1ac0(-1), then calls the Stop wrapper f_8128f1e0 once on a fresh copy of the
+   live frame Ctx. A rewound clock releases the cached pair once without a Stop in the new phase; an invalid clock, a
+   reset or <=60 fps clears the latch instead of replaying it. The helper reads the clock only while a Stop is pending
+   or a Roll OnLeave checks readability; no handler Ctx, SP or node pointer is saved or replayed. */
+typedef struct {
+    int pending;
+    int armed;
+    int32_t whole;
+    int active;
+    int handle_valid;
+    uint64_t handles[2];
+} WonderRotationLatch;
+static WonderRotationLatch wonder_rotation_latch;
+static SRWLOCK wonder_rotation_lock = SRWLOCK_INIT;
+static volatile int wonder_rotation_live;   /* fast path: any latch field may be non-idle */
+static uint64_t wr_load64(uint64_t a) { uint64_t v; memcpy(&v, GP(a), sizeof v); return v; }
+static int wr_readable(uint64_t a, uint64_t n) {
+    return a && a <= UINT64_MAX - n && hos_mem_region(a, n);
+}
+static int wonder_rotation_whole(int32_t *out) {
+    if (!wr_readable(0x83b30200ULL, 8)) return 0;
+    uint64_t p = wr_load64(0x83b30200ULL);
+    if (!p || p > UINT64_MAX - 0x48 || !wr_readable(p + 72, 8)) return 0;
+    uint64_t q = wr_load64(p + 72);
+    if (!q || q > UINT64_MAX - 0x3c || !wr_readable(q + 48, 12)) return 0;
+    double now;
+    memcpy(&now, GP(q + 48), sizeof now);
+    uint32_t base;
+    memcpy(&base, GP(q + 56), sizeof base);
+    double age = now - (double)base;
+    if (!(age > 0.0)) age = 0.0;
+    if (!(age < 2147483647.0)) age = 2147483647.0;
+    *out = (int32_t)age;
+    return 1;
+}
+static void wonder_rotation_clear_locked(void) {
+    wonder_rotation_latch.pending = 0;
+    wonder_rotation_latch.armed = 0;
+    wonder_rotation_latch.whole = 0;
+    wonder_rotation_latch.active = 0;
+    wonder_rotation_latch.handle_valid = 0;
+    wonder_rotation_latch.handles[0] = 0;
+    wonder_rotation_latch.handles[1] = 0;
+    __atomic_store_n(&wonder_rotation_live, 0, __ATOMIC_RELEASE);
+}
+static void wonder_rotation_live_locked(void) {
+    const int live = wonder_rotation_latch.pending || wonder_rotation_latch.armed ||
+                     wonder_rotation_latch.active || wonder_rotation_latch.handle_valid;
+    __atomic_store_n(&wonder_rotation_live, live, __ATOMIC_RELEASE);
+}
+void hos_wonder_rotation_reset(void) {
+    AcquireSRWLockExclusive(&wonder_rotation_lock);
+    wonder_rotation_clear_locked();
+    ReleaseSRWLockExclusive(&wonder_rotation_lock);
+}
+int hos_wonder_rotation_roll(Ctx *c) {
+    if (!c) return 1;
+    AcquireSRWLockExclusive(&wonder_rotation_lock);
+    const int duplicate = wonder_rotation_latch.active && wonder_rotation_latch.handle_valid;
+    wonder_rotation_latch.pending = 0;
+    wonder_rotation_latch.armed = 0;
+    wonder_rotation_live_locked();
+    ReleaseSRWLockExclusive(&wonder_rotation_lock);
+    if (!duplicate) return 1;
+    const uint64_t node = c->x[19], out = c->x[8];
+    if (node > UINT64_MAX - 0x30 || !wr_readable(node + 0x20, 16) || !wr_readable(out, 16)) return 1;
+    uint64_t h0, h1;
+    memcpy(&h0, GP(node + 0x20), 8);
+    memcpy(&h1, GP(node + 0x28), 8);
+    unsigned char bytes[16];
+    memcpy(bytes, &h0, 8);
+    memcpy(bytes + 8, &h1, 8);
+    hos_guest_copy(out, bytes, sizeof bytes);
+    return 0;
+}
+void hos_wonder_rotation_roll_result(uint64_t at) {
+    uint64_t h0 = 0, h1 = 0;
+    const int ok = wr_readable(at, 16);
+    if (ok) {
+        memcpy(&h0, GP(at), 8);
+        memcpy(&h1, GP(at + 8), 8);
+    }
+    AcquireSRWLockExclusive(&wonder_rotation_lock);
+    wonder_rotation_latch.pending = 0;
+    wonder_rotation_latch.armed = 0;
+    wonder_rotation_latch.active = 1;
+    wonder_rotation_latch.handle_valid = ok;
+    wonder_rotation_latch.handles[0] = h0;
+    wonder_rotation_latch.handles[1] = h1;
+    wonder_rotation_live_locked();
+    ReleaseSRWLockExclusive(&wonder_rotation_lock);
+}
+int hos_wonder_rotation_roll_leave(void) {
+    if (!__atomic_load_n(&wonder_rotation_live, __ATOMIC_ACQUIRE)) return 1;
+    const int fps = fps_max();
+    int32_t whole = 0;
+    const int clock_ok = fps > 60 && wonder_rotation_whole(&whole);
+    int allow = 1;
+    AcquireSRWLockExclusive(&wonder_rotation_lock);
+    if (wonder_rotation_latch.active && wonder_rotation_latch.handle_valid && fps > 60 && clock_ok) {
+        allow = 0;
+    } else {
+        wonder_rotation_clear_locked();
+    }
+    ReleaseSRWLockExclusive(&wonder_rotation_lock);
+    return allow;
+}
+int hos_wonder_rotation_stop(void) {
+    if (fps_max() <= 60) {
+        AcquireSRWLockExclusive(&wonder_rotation_lock);
+        wonder_rotation_clear_locked();
+        ReleaseSRWLockExclusive(&wonder_rotation_lock);
+        return 1;
+    }
+    int32_t whole = 0;
+    const int ok = wonder_rotation_whole(&whole);
+    AcquireSRWLockExclusive(&wonder_rotation_lock);
+    if (!ok) {
+        wonder_rotation_clear_locked();
+        ReleaseSRWLockExclusive(&wonder_rotation_lock);
+        return 1;   /* (no live clock chain: keep the stock immediate stop rather than lose it) */
+    }
+    if (!wonder_rotation_latch.pending) {
+        wonder_rotation_latch.whole = whole;
+        wonder_rotation_latch.pending = 1;
+        wonder_rotation_latch.armed = 0;
+    }
+    wonder_rotation_live_locked();
+    ReleaseSRWLockExclusive(&wonder_rotation_lock);
+    return 0;
+}
+int hos_wonder_rotation_tick(Ctx *live, Ctx *call) {
+    if (!__atomic_load_n(&wonder_rotation_live, __ATOMIC_ACQUIRE)) return 0;
+    int do_stop = 0, do_release = 0;
+    uint64_t h0 = 0, h1 = 0;
+    AcquireSRWLockExclusive(&wonder_rotation_lock);
+    if (!wonder_rotation_latch.pending) {
+        if (!wonder_rotation_latch.active && !wonder_rotation_latch.handle_valid)
+            __atomic_store_n(&wonder_rotation_live, 0, __ATOMIC_RELEASE);
+        ReleaseSRWLockExclusive(&wonder_rotation_lock);
+        return 0;
+    }
+    int32_t whole = 0;
+    const int ok = wonder_rotation_whole(&whole);
+    if (!ok) {
+        wonder_rotation_clear_locked();
+    } else if (whole < wonder_rotation_latch.whole) {
+        if (wonder_rotation_latch.handle_valid) {
+            do_release = 1;
+            h0 = wonder_rotation_latch.handles[0];
+            h1 = wonder_rotation_latch.handles[1];
+        }
+        wonder_rotation_clear_locked();
+    } else if (whole > wonder_rotation_latch.whole) {
+        if (wonder_rotation_latch.armed) {
+            do_stop = 1;
+            do_release = wonder_rotation_latch.handle_valid;
+            h0 = wonder_rotation_latch.handles[0];
+            h1 = wonder_rotation_latch.handles[1];
+            wonder_rotation_clear_locked();
+        } else {
+            wonder_rotation_latch.armed = 1;
+            wonder_rotation_live_locked();
+        }
+    }
+    ReleaseSRWLockExclusive(&wonder_rotation_lock);
+    if (!do_stop && !do_release) return 0;
+    if (!live || !call) return 0;
+    const uint64_t live_sp = live->x[31];
+    if (live_sp < 0x500) return 0;
+    const uint64_t sp = (live_sp - 0x100) & ~15ULL;
+    if (sp < 0x400 || !hos_mem_region(sp - 0x400, 0x500)) return 0;
+    *call = *live;
+    call->x[31] = sp;
+    call->x[8] = sp + 0x80;
+    if (do_release) {
+        unsigned char bytes[16];
+        memcpy(bytes, &h0, 8);
+        memcpy(bytes + 8, &h1, 8);
+        hos_guest_copy(sp + 0x60, bytes, sizeof bytes);
+    }
+    return (do_stop ? 1 : 0) | (do_release ? 2 : 0);
 }
 /* (Wonder, nx2/oot_patches.py patch_exb_step_cast) the logic graphs' expressions count frames with CastToInt(StepRate()): above
    60 fps the step (0.25 at 240) is cut to 0 and the counter never moves (Roy's Showdown, #37). StepRate tells which float it

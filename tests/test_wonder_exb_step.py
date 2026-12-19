@@ -75,10 +75,29 @@ static int fade_updates(int fps, int fixed) {
     }
     return -1;
 }
+/* ObjectBlockLiftUpdateBlockNum's EXB expression casts StepRate() directly to an integer, then subtracts that
+   integer from a blackboard frame counter outside the expression. Fine at 60, stock truncation gives zero every
+   frame above 60; the carried whole frames must still decrement at the 60 Hz rate through an integer subtract. */
+static int block_updates(int fps, int fixed, int start_count) {
+    carry_on = fps != 60;
+    float step = 60.0f / fps;
+    uint32_t bits; memcpy(&bits, &step, 4);
+    const uint64_t scratch = 0x1000 + (uint64_t)fps * 16, ctx = 0x4000 + (uint64_t)fps * 16;
+    int count = start_count;
+    for (int u = 1; u <= fps * 5; u++) {
+        hos_exb_step_begin(scratch, ctx, 0);              /* StepRate( Float ) */
+        hos_exb_step_end(bits);
+        int64_t w = fixed ? hos_exb_step_int(scratch, bits, 0) : -1;   /* CastFloatToInt( Int, Float ) */
+        count -= w >= 0 ? (int)w : (int)step;
+        if (count <= 0) return u;
+    }
+    return -1;
+}
 /* Build just the EXB instructions around the cast. Four counters share one scratch address. */
 static int tick(int pc, int n, int fps, int down, int scaled, int timestamp) {
     unsigned char *call = GP(pc), *op = call + (scaled ? 16 : 8);
     memcpy(call - 16, timestamp ? "\x02\x03\x02\x06" : "\x1b\x03\0\0", 4);
+    if (timestamp) memcpy(call - 8, "\x1b\x05", 2);  /* CastIntToFloat before StepRate */
     if (scaled) {
         memcpy(call - 16, "\x02\x03\x02\0\x0c\0\x01\0", 8);
         memcpy(call + 8, "\x07\x05\x02\x02\x0c\0\x10\0", 8);
@@ -95,12 +114,14 @@ static int tick(int pc, int n, int fps, int down, int scaled, int timestamp) {
     hos_exb_step_end(bits);
     memcpy(&bits, &result, 4);
     int64_t fixed = hos_exb_step_int(100, bits, pc + (scaled ? 24 : 16));
+    /* The int-store + CastIntToFloat predecessor (EnemyRaceHanachanBody's absolute timestamp shape) stays stock:
+       its owner is SetS32ToBlackboard WinAnimeStartFrame from GetCourseTotalFrameNotMerge, not a feedback countdown. */
     if (timestamp || fps == 60 || !carry_on) assert(fixed == -1);
     return fixed < 0 ? (int)result : (int)fixed;
 }
 static void test_counters(void) {
-    int rates[] = {60, 137, 240};
-    for (int i = 0; i < 3; i++) {
+    int rates[] = {60, 120, 137, 240};
+    for (int i = 0; i < 4; i++) {
         int fps = rates[i], a = 0, b = 0, boost = 10, lock = 30;
         carry_on = fps != 60;
         for (int j = 1; j <= fps; j++) {
@@ -125,22 +146,35 @@ int main(void) {
     test_counters();
     assert(fade_updates(60, 0) == 26);
     assert(fade_updates(240, 0) == -1);                  /* the bug: the fade never ends */
-    int rates[] = {60, 75, 90, 120, 144, 165, 240};
-    for (int i = 0; i < 7; i++) {
+    /* Direct CastFloatToInt(StepRate()) followed by an integer subtract (block lift): the stock cast stalls above 60. */
+    assert(block_updates(60, 0, 30) == 30);
+    assert(block_updates(120, 0, 30) == -1);
+    assert(block_updates(240, 0, 30) == -1);
+    int rates[] = {60, 75, 90, 120, 137, 144, 165, 240};
+    for (int i = 0; i < 8; i++) {
         int u = fade_updates(rates[i], 1);
         double ms = 1000.0 * u / rates[i];
         printf("%d FPS: fade ends after %d updates (%.0f ms)\n", rates[i], u, ms);
         assert(u > 0 && ms > 420 && ms < 450);           /* 26 frames of 60 Hz: 433 ms */
+        int b = block_updates(rates[i], 1, 100);
+        double bms = 1000.0 * b / rates[i];
+        printf("%d FPS: block lift subtracts 100 frames in %d updates (%.0f ms)\n", rates[i], b, bms);
+        assert(b > 0 && bms > 1650 && bms < 1685);       /* 100 frames of 60 Hz: 1667 ms */
     }
     /* any other cast is the game's own */
     hos_exb_step_begin(0x1000, 0x2000, 0); float half = 0.5f; uint32_t hb; memcpy(&hb, &half, 4); hos_exb_step_end(hb);
     assert(hos_exb_step_int(0x1004, hb, 0) == -1);
-    puts("PASS: fade stuck at 240 without the fix; 26 frames of 60 Hz at 60-240 FPS with it");
+    hos_exb_step_begin(0x1000, 0x2000, 0); float quarter = 0.25f; memcpy(&hb, &quarter, 4); hos_exb_step_end(hb);
+    assert(hos_exb_step_int(0x1000, hb ^ 0x80000000u, 0) == -1);   /* a cast of different float bits is not StepRate */
+    puts("PASS: fade/block lift stuck above 60 without the fix; 60 Hz time kept at 60-240 FPS with it");
 }
 '''
 
 
 def compiler():
+    env = os.environ.get('WONDER_TEST_CC')
+    if env:
+        return env
     for name in ('clang', 'gcc', 'cc'):
         if shutil.which(name):
             return shutil.which(name)
