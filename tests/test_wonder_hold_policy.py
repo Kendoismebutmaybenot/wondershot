@@ -355,8 +355,10 @@ def main():
                          "exit_timeout", "exit_map", "exit_off"):
                 env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
                 env["HOS_FPS_MAX"] = cap
-                if mode == "exit_off": env["HOS_WONDER_EXIT_HANDOFF"] = "0"
-                if mode.startswith("witness"): env["HOS_WONDER_READY_HANDOFF"] = "1"
+                if mode == "exit_off":
+                    env["HOS_WONDER_EXIT_HANDOFF"] = "0"
+                if mode.startswith("witness"):
+                    env["HOS_WONDER_READY_HANDOFF"] = "1"
                 subprocess.run([str(exe), cap, mode], env=env, check=True,
                                stdout=subprocess.DEVNULL)
 
