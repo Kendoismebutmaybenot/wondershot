@@ -274,6 +274,7 @@ def source_cuts():
         "}",
         block(host, "static float text_scale("),
         block(host, "static float camera_scale("),
+        block(host, "static int wonder_transition_play_ready("),
         block(host, "static int wonder_transition_render_ready("),
         block(host, "static int realtime_rate("),
         block(host, "static void realtime_step("),

@@ -142,7 +142,7 @@ def main():
     end = fps.index(block(vi, "static int fps_max(void) {")) + len(block(vi, "static int fps_max(void) {"))
     fps = fps[:end]
     host = "\n".join([block(vi, "static float text_scale("), block(vi, "static float camera_scale("), fps] +
-                     [block(vi, m) for m in ("static int wonder_transition_render_ready(", "static int realtime_rate(", "static void realtime_step(")])
+                     [block(vi, m) for m in ("static int wonder_transition_play_ready(", "static int wonder_transition_render_ready(", "static int realtime_rate(", "static void realtime_step(")])
     opts = "\n".join(re.findall(r"enum \{ HOS_OPT_[^}]*\};", (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")))
     fixture = FIXTURE.replace("@OPTS@", opts).replace("@HOST@", host)
     with tempfile.TemporaryDirectory(prefix="pause-timing-") as tmp:

@@ -735,6 +735,74 @@ WONDER_STEP_INFO_MARK = "    hos_step_info_addr = c->x[8] + 4;\n"
 WONDER_STEP_INFO_DECL = "extern volatile uint64_t hos_step_info_addr;\n"
 
 
+
+# The successful return of the course collision job (not its dispatch) and the named
+# IsNotAcceptPlayerOperationEvent predicate. Observe results; never call a
+# game predicate, skip a job, change a guest register or retain a guest pointer.
+WONDER_LOAD_OBSERVERS = (
+    ("829d0570", "c->x[0]=recomp_load64(c,c->x[0] + 16);",
+     "{ uint64_t _t = c->x[8]; c->x[30] = 0x829d05b4ULL; A64_ICALL(c, _t); }",
+     "{ uint64_t _t = c->x[8]; uint64_t _epoch = _t == 0x8269de40ULL ? "
+     "hos_wonder_load_watch() : 0; c->x[30] = 0x829d05b4ULL; A64_ICALL(c, _t); "
+     "if (_epoch) hos_wonder_load_observe(_epoch, 1, 1); }"),
+    ("80090450", "c->x[8]=recomp_load8(c,c->x[0] + 233);", "\nreturn;\n",
+     "\nif (_epoch) hos_wonder_load_observe(_epoch, 4, !(c->x[0] & 1));\nreturn;\n"),
+)
+WONDER_LOAD_DECL = ("extern uint64_t hos_wonder_load_watch(void);\n"
+                    "extern void hos_wonder_load_observe(uint64_t, unsigned, int);\n")
+
+
+def patch_wonder_load_signal(s):
+    changed = False
+    for addr, signature, before, after in WONDER_LOAD_OBSERVERS:
+        head = "void f_" + addr + "(Ctx *__restrict A64_NOESC c) {\n"
+        start = s.find(head)
+        if start < 0:
+            continue
+        end = s.find("\n}", start + len(head))
+        if end < 0:
+            continue
+        body = s[start:end + 1]
+        if "hos_wonder_load_observe(" in body or body.count(signature) != 1 or body.count(before) != 1:
+            continue  # unknown lift: that witness is absent, so stock timing wins
+        body = body.replace(before, after, 1)
+        if addr != "829d0570":
+            body = body.replace(head, head + "    const uint64_t _epoch = hos_wonder_load_watch();\n", 1)
+        s = s[:start] + body + s[end + 1:]
+        changed = True
+    if changed and WONDER_LOAD_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_LOAD_DECL, 1)
+    return s
+
+
+# Native SetBoolToLocalBlackboard: only after the board index was resolved,
+# and before its real, positive IsSelectExit write. The host confirms the
+# full key (the preexisting game key hash is merely a fast prefilter).
+WONDER_EXIT_HEAD = "void f_8016cb40(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_EXIT_SHAPES = ("if (((c->x[8] >> 31) & 1)) { goto L_8016cb88; }",
+                      "c->x[20]=recomp_load8(c,c->x[8] + 0);",
+                      "c->x[3]=recomp_load64(c,c->x[8] + 136);")
+WONDER_EXIT_WRITE = "c->x[30] = 0x8016cb68ULL; f_8016cb90(c);"
+WONDER_EXIT_CALL = ("if (c->x[20] && recomp_load32(c,c->x[19] + 40) == 0x2c38e0c2u) "
+                    "hos_wonder_pause_exit(c,c->x[19]);\n")
+WONDER_EXIT_DECL = "extern void hos_wonder_pause_exit(Ctx *, uint64_t);\n"
+
+
+def patch_wonder_pause_exit(s):
+    start = s.find(WONDER_EXIT_HEAD)
+    if start < 0:
+        return s
+    end = s.find("\n}", start + len(WONDER_EXIT_HEAD))
+    if end < 0:
+        return s
+    body = s[start:end]
+    if ("hos_wonder_pause_exit(" in body or
+            any(body.count(marker) != 1 for marker in (*WONDER_EXIT_SHAPES, WONDER_EXIT_WRITE))):
+        return s
+    out = s[:start] + body.replace(WONDER_EXIT_WRITE, WONDER_EXIT_CALL + WONDER_EXIT_WRITE) + s[end:]
+    return out.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_EXIT_DECL, 1)
+
+
 def patch_wonder_step_info(s):
     start = s.find(WONDER_STEP_INFO_HEAD)
     if start < 0:
@@ -2624,6 +2692,8 @@ def patch_file(s, name, protect_hearts=False):
     if camera != out:
         lines.append("oot_patches: Wonder vertical camera follow in " + name)
         out = camera
+    out = patch_wonder_load_signal(out)
+    out = patch_wonder_pause_exit(out)
     player_counter = patch_wonder_player_counter(out)
     if player_counter != out:
         lines.append("oot_patches: Wonder player counters carry fractional ticks in " + name)

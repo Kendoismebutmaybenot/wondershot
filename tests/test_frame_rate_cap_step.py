@@ -291,7 +291,7 @@ def main():
     fps = vi[vi.index("enum { FPS_UNCAPPED"):]   # (the cap's values and fps_of, fps_refresh, fps_max)
     fps = fps[:fps.index(block(vi, "static int fps_max(void) {")) + len(block(vi, "static int fps_max(void) {"))]
     host = "\n".join([block(vi, "static float text_scale("), block(vi, "static float camera_scale("), fps] +
-                     [block(vi, m) for m in ("int hos_vi_native_interval(", "static int wonder_transition_render_ready(", "static int realtime_rate(", "static void realtime_step(")])
+                     [block(vi, m) for m in ("int hos_vi_native_interval(", "static int wonder_transition_play_ready(", "static int wonder_transition_render_ready(", "static int realtime_rate(", "static void realtime_step(")])
     # (the option ids realtime_step names: vk_api.h's HOS_OPT_* enums)
     opts = "\n".join(re.findall(r"enum \{ HOS_OPT_[^}]*\};", (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")))
     fixture = FIXTURE.replace("@OPTS@", opts).replace("@HOST@", host).replace(

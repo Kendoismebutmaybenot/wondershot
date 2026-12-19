@@ -202,7 +202,7 @@ def main():
     movie = block(vi, "uint32_t hos_movie_frames(")
     carries = vi[vi.index(movie) + len(movie):vi.index("volatile uint64_t hos_res_module")]   # (frame_whole, loop_step and theirs)
     host = "\n".join([block(vi, "static float text_scale("), block(vi, "static float camera_scale("), fps, carries] +
-                     [block(vi, m) for m in ("static int wonder_transition_render_ready(", "static int realtime_rate(", "static void realtime_step(")])
+                     [block(vi, m) for m in ("static int wonder_transition_play_ready(", "static int wonder_transition_render_ready(", "static int realtime_rate(", "static void realtime_step(")])
     opts = "\n".join(re.findall(r"enum \{ HOS_OPT_[^}]*\};", (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")))
     fixture = FIXTURE.replace("@OPTS@", opts).replace("@HOST@", host)
     with tempfile.TemporaryDirectory(prefix="frame-carry-") as tmp:

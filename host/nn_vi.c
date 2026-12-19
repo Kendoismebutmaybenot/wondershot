@@ -213,6 +213,11 @@ static void fps_refresh(void) {
    floor catches them. Use console timing only around the world-map stage
    and static-body load; never change the chosen cap or normal gameplay. */
 static volatile int64_t wonder_map_spawn_at, wonder_world_audio_at;
+static int64_t wonder_exit_guard_until;
+static int wonder_exit_native_hold(void) {
+    const int64_t until = __atomic_load_n(&wonder_exit_guard_until, __ATOMIC_ACQUIRE);
+    return fps_now > 240 && until && hos_now_ns() < until;
+}
 static int wonder_map_spawn_hold(void) {
     const int64_t at = __atomic_load_n(&wonder_map_spawn_at, __ATOMIC_RELAXED);
     return at && hos_now_ns() - at < 1500000000LL;
@@ -238,7 +243,12 @@ static void wonder_map_spawn_open(const char *p) {
         if (strcmp(b, "WorldEnding.Nin_Ounce_NVN2.bphsc.zs") &&
             !wonder_numbered_world(b, ".Nin_Ounce_NVN2.bphsc.zs")) return;
     } else return;
-    __atomic_store_n(&wonder_map_spawn_at, hos_now_ns(), __ATOMIC_RELAXED);
+    int64_t exit_deadline = __atomic_load_n(&wonder_exit_guard_until, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&wonder_map_spawn_at, hos_now_ns(), __ATOMIC_RELEASE);
+    /* Hand off to the existing map-spawn guard before retiring the exit
+       guard. Never add the watchdog's 4.5 seconds to a playable map. */
+    if (exit_deadline) __atomic_compare_exchange_n(&wonder_exit_guard_until, &exit_deadline, 0,
+                                                   0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
     if (fps_now > 240) hos_log("vi: Wonder world-map spawn: console timing while the map loads (%s)", p);
 }
 
@@ -252,6 +262,45 @@ enum { WONDER_COURSE_LOAD_IDLE_MS = 12000, WONDER_COURSE_LOAD_MAX_MS = 30000,
        WONDER_COURSE_LOAD_READY_MS = 3500 };
 static volatile int wonder_course_load_ready;
 static volatile int64_t wonder_course_load_begin, wonder_course_load_until;
+
+/* Course startup evidence is generation-tagged across the filesystem,
+   collision worker, event-input gate and presentation threads. Jobs which started in
+   another scene cannot satisfy this one. No guest pointers cross threads. */
+enum { LOAD_WORKER = 1, LOAD_PREWARM = 2, LOAD_INPUT = 4, LOAD_WATCH = 8, LOAD_FLAGS = 15 };
+static uint64_t wonder_load_observation;
+static int64_t wonder_known_course;
+static void wonder_load_new_epoch(void) {
+    uint64_t old = __atomic_load_n(&wonder_load_observation, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(&wonder_load_observation, &old,
+            (old & ~(uint64_t)LOAD_FLAGS) + LOAD_FLAGS + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {}
+    __atomic_store_n(&wonder_known_course, 0, __ATOMIC_RELEASE);
+}
+uint64_t hos_wonder_load_watch(void) {
+    const uint64_t s = __atomic_load_n(&wonder_load_observation, __ATOMIC_ACQUIRE);
+    return (s & LOAD_WATCH) ? s & ~(uint64_t)LOAD_FLAGS : 0;
+}
+void hos_wonder_load_observe(uint64_t epoch, unsigned bit, int yes) {
+    uint64_t s = __atomic_load_n(&wonder_load_observation, __ATOMIC_RELAXED);
+    while ((s & LOAD_WATCH) && (s & ~(uint64_t)LOAD_FLAGS) == epoch) {
+        /* Input observed before the first completed collision job
+           is not evidence about the initialized scene. */
+        if (bit != LOAD_WORKER && !(s & LOAD_WORKER)) return;
+        const uint64_t next = yes ? s | bit : s & ~(uint64_t)bit;
+        if (next == s || __atomic_compare_exchange_n(&wonder_load_observation, &s, next, 0,
+                                                      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    }
+}
+static void wonder_load_arm(int64_t scene) {
+    /* Disable the faster handoff for stock A/B captures. The trace can
+       witness the same eligibility even when pacing is not changed. */
+    if (!scene || (!env_on_or("HOS_WONDER_READY_HANDOFF", 1) && !env_on("HOS_WONDER_LOAD_TRACE"))) return;
+    uint64_t s = __atomic_load_n(&wonder_load_observation, __ATOMIC_ACQUIRE);
+    if (s & (LOAD_WATCH | LOAD_PREWARM)) return;   /* repeated music opens cannot re-arm this course */
+    __atomic_store_n(&wonder_known_course, scene, __ATOMIC_RELEASE);
+    __atomic_compare_exchange_n(&wonder_load_observation, &s, s | LOAD_WATCH, 0,
+                                __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
 static int wonder_course_has_suffix(const char *s, const char *suffix) {
     const size_t n = strlen(s), m = strlen(suffix);
     return n > m && !strcmp(s + n - m, suffix);
@@ -267,6 +316,7 @@ static void wonder_course_load_open(const char *p) {
     int start = 0;
     if (name) {
         name += sizeof(stage) - 1;
+        wonder_load_new_epoch();
         if (!strncmp(name, "Title.", 6) || !strcmp(name, "DefaultWorldMap.game__stage__StageLoadInfo.bgyml") ||
             !strncmp(name, "World", 5)) {
             __atomic_store_n(&wonder_course_load_until, 0, __ATOMIC_RELAXED);
@@ -283,6 +333,7 @@ static void wonder_course_load_open(const char *p) {
     const int64_t now = hos_now_ns();
     int64_t until = __atomic_load_n(&wonder_course_load_until, __ATOMIC_RELAXED);
     if (start && now >= until) {
+        wonder_load_new_epoch();
         __atomic_store_n(&wonder_course_load_ready, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&wonder_course_load_begin, now, __ATOMIC_RELAXED);
         __atomic_store_n(&wonder_course_load_until, now + idle, __ATOMIC_RELAXED);
@@ -290,6 +341,7 @@ static void wonder_course_load_open(const char *p) {
     } else if (now < until && strstr(p, "/Sound/Resource/Stream/BGM_Course_")) {
         const int64_t next = now + (int64_t)WONDER_COURSE_LOAD_READY_MS * 1000000;
         __atomic_store_n(&wonder_course_load_ready, 1, __ATOMIC_RELAXED);
+        wonder_load_arm(__atomic_load_n(&wonder_course_load_begin, __ATOMIC_RELAXED));
         if (next < until)
             __atomic_compare_exchange_n(&wonder_course_load_until, &until, next, 0,
                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED);
@@ -314,6 +366,12 @@ static int wonder_course_warm_fps(void) {
     char *end;
     const long fps = value ? strtol(value, &end, 10) : 0;
     return fps >= 180 && fps <= 600 && !*end ? (int)fps : 360;
+}
+/* This changes the visible 60-Hz phase, never the stock release deadline.
+   A new generation clears PREWARM before it can affect any later course. */
+static int wonder_course_prewarm(void) {
+    return (__atomic_load_n(&wonder_load_observation, __ATOMIC_ACQUIRE) & LOAD_FLAGS) == LOAD_PREWARM &&
+           wonder_course_load_hold() && !wonder_map_spawn_hold();
 }
 static int wonder_load_native_hold(void) {
     return fps_now > 240 && (wonder_map_spawn_hold() || wonder_course_load_hold());
@@ -427,9 +485,43 @@ static int wonder_pause_hold(void) {
     const int64_t at = __atomic_load_n(&wonder_pause_at, __ATOMIC_RELAXED);
     return at && hos_now_ns() - at < 400000000LL;
 }
+/* A positive, named native pause-result write is before the teardown
+   collision worker. The generic BeginLeaveStage signal is already too late.
+   Do not guard when the menu opens, Cancel, Continue, Retry, or a door. */
+void hos_wonder_pause_exit(Ctx *c, uint64_t node) {
+    if (fps_now <= 240 || !env_on_or("HOS_WONDER_EXIT_HANDOFF", 1) ||
+        !__atomic_load_n(&door_gateway_in_course, __ATOMIC_ACQUIRE) ||
+        !hos_mem_region(node, 0x50)) return;
+    const int64_t pause = __atomic_load_n(&wonder_pause_at, __ATOMIC_ACQUIRE);
+    const int64_t course = __atomic_load_n(&wonder_course_load_begin, __ATOMIC_ACQUIRE);
+    if (!pause || !course || pause < course) return;
+    /* The regular Pause sequence's setter is native element 4. The
+       analogous Attraction sequence uses element 11; leave it alone. */
+    if ((uint16_t)recomp_load32(c, node + 0x1c) != 4) return;
+    const uint64_t key_ref = recomp_load64(c, node + 0x48);
+    if (!hos_mem_region(key_ref, sizeof(uint64_t))) return;
+    const uint64_t key = recomp_load64(c, key_ref);
+    static const char exit_key[] = "IsSelectExit";
+    if (!hos_mem_region(key, sizeof exit_key) || memcmp(GP(key), exit_key, sizeof exit_key)) return;
+    const int64_t now = hos_now_ns();
+    const float sec = 1.0f / 60.0f;
+    uint32_t bits;
+    memcpy(&bits, &sec, sizeof bits);
+    __atomic_store_n(&wonder_exit_guard_until, now + 4500000000LL, __ATOMIC_RELEASE);
+    __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
+    if (env_on("HOS_WONDER_LOAD_TRACE"))
+        hos_log("vi: Wonder confirmed Exit Course: native timing until map handoff, now_ns=%lld", (long long)now);
+}
 static int fps_max(void) {
     if (!fps_now) fps_refresh();
-    if (fps_now > 60 && (wonder_load_native_hold() || wonder_pause_hold())) return 60;
+    if (wonder_exit_native_hold()) return 60;
+    if (fps_now > 60 && wonder_pause_hold()) return 60;
+    if (wonder_load_native_hold()) {
+        if (!wonder_course_prewarm()) return 60;
+        const int configured = wonder_course_warm_fps();
+        const int safe_rate = configured < 360 ? configured : 360;
+        return safe_rate < fps_now ? safe_rate : fps_now;
+    }
     const int64_t until = __atomic_load_n(&wonder_load_recover_until, __ATOMIC_RELAXED);
     if (fps_now > 240 && until && hos_now_ns() < until) {
         const int rate = __atomic_load_n(&wonder_load_recover_fps, __ATOMIC_RELAXED);
@@ -1370,12 +1462,60 @@ static int realtime_rate(double ratio, int maximum, double *carry) {
    initializing). Let the load cap go after the entry event and a short
    run of actual scene renders, instead of waiting out the full safety
    timeout. Keep the conservative fallback for unknown/quiet scenes. */
+
+/* Inspect at presentation only. A cool-down expiry or a picture (including
+   a title card) is not a physics/control signal. Unrecognized paths,
+   world-map spawns and overlapping native holds keep the stock policy. */
+static int wonder_transition_play_ready(int64_t now) {
+    static uint64_t seen_epoch;
+    static int64_t prev_frame, prev_draws;
+    static uint64_t trace_epoch;
+    const uint64_t state = __atomic_load_n(&wonder_load_observation, __ATOMIC_ACQUIRE);
+    if (!(state & LOAD_WATCH)) return 0;
+    const int64_t scene = __atomic_load_n(&wonder_known_course, __ATOMIC_ACQUIRE);
+    if (fps_now <= 240 || !scene || scene != __atomic_load_n(&wonder_course_load_begin, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&wonder_map_spawn_at, __ATOMIC_ACQUIRE) >= scene || wonder_map_spawn_hold() ||
+        !wonder_course_load_hold() || wonder_exit_native_hold()) {
+        uint64_t expected = state;
+        __atomic_compare_exchange_n(&wonder_load_observation, &expected, state & ~(uint64_t)LOAD_FLAGS,
+                                    0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        return 0;
+    }
+    const uint64_t epoch = state & ~(uint64_t)LOAD_FLAGS;
+    int64_t frame = 0, draws = 0;
+    int w = 0, h = 0;
+    int rx_control_frame_info(int64_t *, int64_t *, int *, int *);
+    if (!rx_control_frame_info(&frame, &draws, &w, &h)) return 0;
+    const int picture = seen_epoch == epoch && frame == prev_frame + 1 &&
+                        draws >= prev_draws && draws - prev_draws >= 150;
+    seen_epoch = epoch;
+    prev_frame = frame;
+    prev_draws = draws;
+    const int64_t event = __atomic_load_n(&wonder_event_at, __ATOMIC_ACQUIRE);
+    if (!picture || (state & LOAD_FLAGS) != (LOAD_WATCH | LOAD_WORKER | LOAD_INPUT) ||
+        (event && (event > now || now - event <= 33333334)) || wonder_pause_hold()) return 0;
+
+    const int enabled = env_on_or("HOS_WONDER_READY_HANDOFF", 1);
+    if (trace_epoch != epoch && env_on("HOS_WONDER_LOAD_TRACE")) {
+        trace_epoch = epoch;
+        hos_log("vi: Wonder course playable picture: frame=%lld now_ns=%lld action=%s",
+                (long long)frame, (long long)now, enabled ? "prewarm" : "observe only");
+    }
+    if (!enabled) return 0;
+    /* Atomic epoch check AND input state at handoff. Leave all legacy timers
+       alone: no uncapped physics step is permitted here. */
+    uint64_t expected = state;
+    return __atomic_compare_exchange_n(&wonder_load_observation, &expected, epoch | LOAD_PREWARM,
+                                        0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+}
+
 static int wonder_transition_render_ready(int64_t now) {
     static int64_t generation, last_frame, last_draws;
     static int scene_frames;
+    static int64_t first_picture;
     const int64_t recover = __atomic_load_n(&wonder_load_recover_until, __ATOMIC_RELAXED);
     if (fps_now <= 240 || (!wonder_load_native_hold() && now >= recover)) {
-        generation = last_frame = last_draws = 0;
+        generation = last_frame = last_draws = first_picture = 0;
         scene_frames = 0;
         return 0;
     }
@@ -1388,7 +1528,7 @@ static int wonder_transition_render_ready(int64_t now) {
     const int ready_signal = map ? (__atomic_load_n(&wonder_world_audio_at, __ATOMIC_RELAXED) >= map_at || event_at >= map_at)
                                  : __atomic_load_n(&wonder_course_load_ready, __ATOMIC_RELAXED);
     if (!scene || !ready_signal || (event_at && now - event_at < 250000000)) {
-        generation = last_frame = last_draws = 0;
+        generation = last_frame = last_draws = first_picture = 0;
         scene_frames = 0;
         return 0;
     }
@@ -1398,6 +1538,7 @@ static int wonder_transition_render_ready(int64_t now) {
     if (!rx_control_frame_info(&frame, &draws, &width, &height)) return 0;
     if (scene != generation || frame < last_frame || draws < last_draws) {
         generation = scene;
+        first_picture = now;
         last_frame = frame;
         last_draws = draws;
         scene_frames = 0;
@@ -1410,7 +1551,11 @@ static int wonder_transition_render_ready(int64_t now) {
     scene_frames = count <= 4 && draws - last_draws >= count * 150 ? scene_frames + (int)count : 0;
     last_frame = frame;
     last_draws = draws;
+    if (!scene_frames) first_picture = now;
     if (scene_frames < (map ? 12 : 3)) return 0;
+    /* Three qualifying frames at 360 must not count as three old 60-Hz
+       steps and shorten the full 1.5-second safety margin. */
+    if (!map && wonder_course_prewarm() && now - first_picture < 50000000LL) return 0;
     if (map) {
         if (!__atomic_compare_exchange_n(&wonder_map_spawn_at, &map_at, 0, 0,
                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return 0;
@@ -1502,11 +1647,15 @@ static void realtime_step(int64_t now) {
         int *most = (int *)GP(hos_wonder_step_probe + 0x258 + 4);
         static int saved_most;
         static int was_load_hold;
+        const int prewarm = wonder_transition_play_ready(now);
         const int pictured = wonder_transition_render_ready(now);
-        const int load_hold = wonder_load_native_hold();
-        const int release = pictured || (was_load_hold && !load_hold);
-        was_load_hold = load_hold;
-        if (release && !pictured) {
+        const int exit_hold = wonder_exit_native_hold();
+        const int raw_hold = exit_hold || wonder_load_native_hold();
+        const int load_hold = exit_hold || (raw_hold && !wonder_course_prewarm());
+        const int expired = was_load_hold && !raw_hold;
+        const int release = prewarm || pictured || expired;
+        was_load_hold = raw_hold;   /* timeout still takes the unmodified 180 fallback */
+        if (expired && !pictured) {
             __atomic_store_n(&wonder_load_recover_fps, 180, __ATOMIC_RELAXED);
             __atomic_store_n(&wonder_load_recover_until, now + 3000000000LL, __ATOMIC_RELAXED);
         }
