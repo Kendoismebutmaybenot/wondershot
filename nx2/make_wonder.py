@@ -1310,9 +1310,17 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
 def write_stamp(out, tools, files, layered, direct, builder_sdk):
     """What the builder app reads to say this folder is Wondershot, which release built it, and which game to build again from.
     Written last, once the whole build went through: a build that stops keeps the release it had (and is offered again)."""
+    # One local release identity for the native title and the installed-build marker.
+    # Both standalone Builder and RecompLauncher Easy Setup finish here.
+    release = installed_version(tools)
+    sys.path.insert(0, HERE)
+    import wonder_title_version
+    count = wonder_title_version.generate(out, release)
+    if count:
+        say("Title version: %s (%d native message archives)" % (release, count))
     path = os.path.join(out, "wondershot_version.txt")
     with open(path + ".part", "w", encoding="utf-8") as f:
-        f.write("version=%s\nbuilt=%s\ngame=%s\nfiles=%s\n" % (installed_version(tools), time.strftime("%Y-%m-%d %H:%M"),
+        f.write("version=%s\nbuilt=%s\ngame=%s\nfiles=%s\n" % (release, time.strftime("%Y-%m-%d %H:%M"),
                                                                  direct.stored_path(out) if direct else GAME_PATH[0], files))
         if builder_sdk:
             f.write("dlss=1\n")
