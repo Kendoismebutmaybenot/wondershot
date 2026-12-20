@@ -42,6 +42,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import between, block   # noqa: E402
+from test_recorder_sync import expand_routed_implementation   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
@@ -151,6 +152,7 @@ def check_sources():
         if path.name in ("vk_work.h", "vk_loader.h", "vk_recorder.h"):
             continue
         text = code(path.read_text(encoding="utf-8", errors="replace"))
+        text = expand_routed_implementation(path, text, bad)
         includes_work = '#include "vk_work.h"' in text
         calls = C_COMMENT_OR_STRING.sub(lambda m: "" if m.group(0)[0] in "\"'" else m.group(0), text)   # (and no strings)
         used = sorted(set(re.findall(r"\b(vkCmd\w+)\s*\(", calls)))
@@ -178,7 +180,8 @@ def check_sources():
     for name in sorted(set(UNWRAPPED_OK) - set(unwrapped)):
         bad.append("%s no longer calls vkCmd* without vk_work.h: its entry in UNWRAPPED_OK can go" % name)
     for path in sorted(VK.glob("*.cpp")):
-        bad += library_problems(path.read_text(encoding="utf-8"), path.name, LIBRARY_FILES.get(path.name))
+        text = expand_routed_implementation(path, code(path.read_text(encoding="utf-8")), bad)
+        bad += library_problems(text, path.name, LIBRARY_FILES.get(path.name))
     # (controls: each way of losing a library's count is caught)
     dlss = (VK / "vk_dlss.cpp").read_text(encoding="utf-8")
     first = dlss.index("note_other_work();")
