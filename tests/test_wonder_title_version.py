@@ -34,9 +34,9 @@ def fixture_message(control=title.VERSION_TAG):
         lookup += struct.pack("<II", len(g), pos)
         pos += sum(map(len, g))
     lookup += b"".join(b"".join(g) for g in groups)
-    before = z("Été")
+    before = z("Ã‰tÃ©")
     fmt = "Ver. ".encode("utf-16-le") + control + bytes(2)
-    after = z("日本語")
+    after = z("æ—¥æœ¬èªž")
     text = struct.pack("<4I", 3, 16, 16+len(before), 16+len(before)+len(fmt)) + before + fmt + after
     data = bytearray(b"MsgStdBn\xff\xfe\0\0\x01\x03\x03\0" + bytes(16))
     for tag, payload in ((b"LBL1", lookup), (b"ATR1", struct.pack("<II",3,0)), (b"TXT2", text)):
@@ -94,7 +94,8 @@ class Tests(unittest.TestCase):
             out.mkdir()
             other = out/"jpja.product.120.sarc.zs"
             other.write_bytes(b"user file")
-            save = root/"user"/"save"; save.mkdir(parents=True)
+            save = root/"user"/"save"
+            save.mkdir(parents=True)
             (save/"keep").write_bytes(b"original save")
             for tag in ("v0.1.4-alpha.1", "v1.2.3-rc.10"):
                 self.assertEqual(title.generate(root, tag), 1)
@@ -112,7 +113,8 @@ class Tests(unittest.TestCase):
             root = Path(temp)
             name = "EUen.Product.110.sarc.zs"
             for mount in ("romfs", "dlc"):
-                d = root/mount/"Mals"; d.mkdir(parents=True)
+                d = root/mount/"Mals"
+                d.mkdir(parents=True)
                 payload = archive() if mount == "romfs" else sarc([(title.MEMBER, fixture_message())])
                 (d/name).write_bytes(title.compress(payload))
             self.assertEqual(title.generate(root, "v1.2.3"), 0)
@@ -151,7 +153,8 @@ class Tests(unittest.TestCase):
             content = {**fix.GAME, "Mals/"+name: (packed, False)}
             its_nup = root/"game.nup"
             fix.write_nup(its_nup, [(0x040015100B514001,0,{"main":fix.module(fix.BUILD_ID)},content)])
-            out = root/"out"; out.mkdir()
+            out = root/"out"
+            out.mkdir()
             source = builder.DirectSource(str(its_nup), str(out))
             try:
                 source.write(str(out))
