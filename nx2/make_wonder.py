@@ -444,7 +444,10 @@ def _stage_builder(app, tag, asset, base=None):
     # Once our download directory exists, its non-recursive cleanup cannot remove it.
     for attempt in range(3):
         os.makedirs(root, exist_ok=True)
-        if os.path.normcase(os.path.realpath(root)) != os.path.normcase(os.path.abspath(root)):
+        # (the staging folder itself must not be a link or junction; comparing against its resolved parent lets
+        # 8.3 short names and other spellings of the path above it through)
+        parent = os.path.realpath(os.path.dirname(os.path.abspath(root)))
+        if os.path.normcase(os.path.realpath(root)) != os.path.normcase(os.path.join(parent, os.path.basename(root))):
             raise ValueError("The Builder staging folder is redirected.")
         try:
             download = TemporaryDirectory(prefix="download-", dir=root)
