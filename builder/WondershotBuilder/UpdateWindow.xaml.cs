@@ -5,7 +5,11 @@ namespace WondershotBuilder;
 
 public partial class UpdateWindow : Window
 {
-    public UpdateWindow() => InitializeComponent();
+    public UpdateWindow()
+    {
+        InitializeComponent();
+        Loaded += (_, _) => Motion.Enter((FrameworkElement)Content);
+    }
 
     // One line of the updater's pipe: a whole percentage, 0 to 100. Anything else changes nothing.
     public void Report(string line)

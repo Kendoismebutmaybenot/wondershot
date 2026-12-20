@@ -13,6 +13,7 @@ public partial class App : Application
             Shutdown(RunCli(args));
             return;
         }
+        Motion.Register();
         if (e.Args is ["--update-progress"])
         {
             base.OnStartup(e);

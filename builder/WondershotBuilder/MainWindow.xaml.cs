@@ -65,6 +65,10 @@ public partial class MainWindow : Window
     Button? homeFocus;
     bool initialSizing = true;
     bool compactSetup;
+    static readonly string AlertPath = Path.Combine(AppContext.BaseDirectory, "last-update-alert.txt");
+    string? alerted;
+    bool checkSucceeded;
+    readonly Stack<(string Page, Control? Opener)> history = new();
 
     public MainWindow()
     {
@@ -84,11 +88,14 @@ public partial class MainWindow : Window
                 if (pickedFiles == "copy") FilesCopy.IsChecked = true;
                 PortableWorkspace.IsChecked = s.PortableWorkspace;
                 Dlss.IsChecked = s.Dlss310916;
+
                 if (!string.IsNullOrWhiteSpace(s.Game) && (Directory.Exists(s.Game) || File.Exists(s.Game))) game = s.Game;
             }
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
         OutText.Text = outDir;
+        try { alerted = File.ReadAllText(AlertPath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         uiReady = true;
         RefreshWorkspacePath();
         DragOver += (_, e) =>
@@ -105,7 +112,7 @@ public partial class MainWindow : Window
         else if (game != null) UseGame(game);
         RefreshInstalled();
         homeFocus = ReadStamp(outDir) == null ? GameTile : InstallTile;
-        Page("home");
+        Loaded += (_, _) => Page("home");
         CheckForUpdate();
     }
 
@@ -169,7 +176,7 @@ public partial class MainWindow : Window
     void Window_Closing(object? sender, CancelEventArgs e)
     {
         e.Cancel = updatingBuilder || building &&
-            MessageBox.Show(this, "The build is still running. Stop it and close?", "Wondershot Builder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes;
+            Prompt.Show(this, "The build is still running. Stop it and close?", "Wondershot Builder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes;
         if (e.Cancel) return;
         runner?.Cancel();
         checker?.Cancel();
@@ -206,18 +213,36 @@ public partial class MainWindow : Window
     void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Escape || building || updatingBuilder || view == "home") return;
-        Page("home");
+        if (WorkspaceChoice.IsDropDownOpen) return;
+        if (!e.IsRepeat) Back();
         e.Handled = true;
     }
 
     void Tile_Click(object sender, RoutedEventArgs e)
     {
         if (building || updatingBuilder || sender is not Button { Tag: string target } tile) return;
-        if (view == "home") homeFocus = tile;
-        Page(target);
+        if (view == "home") homeFocus = tile == UpdateAlert ? DockUpdate : tile;
+        if (tile == SourceBackButton) Back();
+        else Page(target, tile == UpdateAlert ? DockUpdate : tile);
     }
 
-    void Home_Click(object sender, RoutedEventArgs e) => Page("home");
+    void Home_Click(object sender, RoutedEventArgs e) => Back();
+
+    void Back()
+    {
+        if (building || updatingBuilder || view == "home") return;
+        var (page, control) = history.TryPop(out var entry) ? entry : ("home", homeFocus);
+        Page(page, control, true);
+    }
+
+    void WorkspaceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!uiReady) return;
+        if (PortableWorkspace.IsChecked == (WorkspaceChoice.SelectedIndex == 0)) return;
+        PortableWorkspace.IsChecked = WorkspaceChoice.SelectedIndex == 0;
+        RefreshWorkspacePath();
+        SaveSettings();
+    }
 
     // ---- the game ----
     void OnDrop(object sender, DragEventArgs e)
@@ -330,7 +355,7 @@ public partial class MainWindow : Window
                 RefreshInstalled();
                 SetStatus(1, "Linked. Wondershot reads its files from your .nup again; nothing was built.");
             }
-            else MessageBox.Show(this, why, "Wondershot Builder", MessageBoxButton.OK, MessageBoxImage.Warning);
+            else Prompt.Show(this, why, "Wondershot Builder", MessageBoxButton.OK, MessageBoxImage.Warning);
             RefreshBuildButton();
         });
         linker.Start();
@@ -421,6 +446,7 @@ public partial class MainWindow : Window
     void RefreshWorkspacePath()
     {
         var path = BuildWorkspace();
+        WorkspaceChoice.SelectedIndex = PortableWorkspace.IsChecked == true ? 0 : 1;
         WorkspaceText.Text = path;
         WorkspaceText.ToolTip = path;
     }
@@ -438,10 +464,10 @@ public partial class MainWindow : Window
         var cache = Path.Combine(workspace, "sa");
         if (!Directory.Exists(cache))
         {
-            MessageBox.Show(this, "There is no build cache in the selected workspace.", "Wondershot Builder");
+            Prompt.Show(this, "There is no build cache in the selected workspace.", "Wondershot Builder");
             return;
         }
-        if (MessageBox.Show(this, $"Delete the compiled build cache here?\n\n{cache}\n\nThe next build will take longer. Extracted game files and saves are kept.",
+        if (Prompt.Show(this, $"Delete the compiled build cache here?\n\n{cache}\n\nThe next build will take longer. Extracted game files and saves are kept.",
                             "Delete build cache", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
 
@@ -455,11 +481,11 @@ public partial class MainWindow : Window
                     throw new IOException("The workspace or cache is a link. Choose a workspace stored in a regular folder.");
                 Directory.Delete(cache, recursive: true);
             });
-            MessageBox.Show(this, "Build cache deleted.", "Wondershot Builder");
+            Prompt.Show(this, "Build cache deleted.", "Wondershot Builder");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, "Could not delete the build cache. " + ex.Message, "Wondershot Builder");
+            Prompt.Show(this, "Could not delete the build cache. " + ex.Message, "Wondershot Builder");
         }
         finally { DeleteCacheButton.IsEnabled = true; }
     }
@@ -475,33 +501,45 @@ public partial class MainWindow : Window
     }
 
     // ---- the build ----
-    void Page(string which)
+    void Page(string which, Control? opener = null, bool returning = false)
     {
+        if (!returning && view != which && view is not ("build" or "error"))
+            history.Push((view, opener ?? Keyboard.FocusedElement as Control));
+        if (which == "home") history.Clear();
+        else UpdateAlert.Visibility = Visibility.Collapsed;
+        SettingsButton.Visibility = Visible(which == "home");
         view = which;
         HomeButton.Visibility = which == "home" || building || updatingBuilder ? Visibility.Collapsed : Visibility.Visible;
         HomePage.Visibility = Visible(which == "home");
-        SetupPage.Visibility = Visible(which is "game" or "files" or "tools" or "prepare" or "install" or "update");
+        SetupPage.Visibility = Visible(which is "game" or "files" or "tools" or "prepare" or "install" or "update" or "settings");
         BuildPage.Visibility = Visible(which == "build");
         ErrorPage.Visibility = Visible(which == "error");
         GameFields.Visibility = Visible(which is "game" or "files");
         LayoutGameFields();
-        ToolFields.Visibility = Visible(which == "tools");
+        ToolFields.Visibility = Visible(which is "tools" or "settings");
+        WorkspacePanel.Visibility = Visible(which == "settings");
+        WorkspaceCard.Visibility = Visible(which == "tools");
         BuildFields.Visibility = Visible(which == "prepare");
         InstallFields.Visibility = Visible(which == "install");
         UpdateFields.Visibility = Visible(which == "update");
         SetupTitle.Text = which switch
         {
             "game" => "Your Game", "files" => "Your Game · Files", "tools" => "Build Tools", "prepare" => "Build",
-            "install" => "Play", "update" => "Update", _ => "",
+            "settings" => "Settings", "install" => "Play", "update" => "Update", _ => "",
         };
         Control focus = which switch
         {
             "home" => homeFocus ?? GameTile, "game" => ChooseGameFolder, "files" => FilesLink,
+            "settings" => WorkspaceChoice, "tools" => Dlss,
             "prepare" when BuildButton.IsEnabled => BuildButton,
             "build" when building => CancelButton, "build" => ReadyPlay,
             _ => HomeButton,
         };
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, () => { if (view == which) focus.Focus(); });
+        if (which == "home") RefreshBuildButton();
+        Motion.Enter(Body);
+        if (returning && opener is { IsEnabled: true, Visibility: Visibility.Visible }) focus = opener;
+        Body.UpdateLayout();
+        if (!focus.Focus()) HomeButton.Focus();
     }
 
     static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
@@ -517,7 +555,7 @@ public partial class MainWindow : Window
     {
         const string url = "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt";
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-        catch (Win32Exception) { MessageBox.Show(this, url); }
+        catch (Win32Exception) { Prompt.Show(this, url); }
     }
 
     void Dlss_Click(object sender, RoutedEventArgs e)
@@ -811,7 +849,22 @@ public partial class MainWindow : Window
         if ((remoteUpdate || outdated) && tools != null && !gameOk)
             GameUpdateStatus.Text += " Choose your game to continue.";
         BuilderUpdateStatus.Text = builderUpdateTag != null ? $"{builderUpdateTag} is available." : "No Builder update is available.";
-        DockUpdate.ToolTip = remoteUpdate || outdated || builderUpdateTag != null ? "Update available" : "Update";
+        var pending = builderUpdateTag ?? (remoteUpdate ? updateTag :
+            stamp != null && VersionKey(version) != null && Newer(have, version) ? have : null);
+        if (Environment.GetEnvironmentVariable("RECOMPLAUNCHER") == "1") pending = null;
+        UpdateRing.BorderBrush = pending == null ? null : (Brush)FindResource("GreenBrush");
+        UpdateLabel.Text = pending == null ? "Update" : "Update available";
+        DockUpdate.ToolTip = UpdateLabel.Text;
+        if (pending == null) UpdateAlert.Visibility = Visibility.Collapsed;
+        else if (checkSucceeded && view == "home" && alerted != pending)
+        {
+            alerted = pending;
+            UpdateAlert.Content = $"Update available ? {pending}";
+            UpdateAlert.Visibility = Visibility.Visible;
+            Motion.Enter(UpdateAlert, true);
+            try { File.WriteAllText(AlertPath, pending); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     void Rebuild_Click(object sender, RoutedEventArgs e) => Rebuild();
@@ -858,9 +911,11 @@ public partial class MainWindow : Window
             if (line.StartsWith("@@update ")) answer = line[9..];
             else if (line.StartsWith("@@builder-update ")) builderTag = line[17..];
         };
-        asker.Finished += _ => Dispatcher.BeginInvoke(() =>
+        asker.Finished += why => Dispatcher.BeginInvoke(() =>
         {
-            if (builderTag != null)
+            if (why != null || answer == null || answer.StartsWith("unknown")) return;
+            checkSucceeded = true;
+            if (builderTag != null && Newer(builderTag, AppVersion()))
             {
                 builderUpdateTag = builderTag;
                 BuilderUpdateButton.ToolTip = $"Update Wondershot Builder to {builderTag} and reopen it.";
@@ -924,7 +979,7 @@ public partial class MainWindow : Window
             HomeButton.IsEnabled = true;
             BuilderUpdateButton.IsEnabled = true;
             BuilderUpdateButton.Content = "Update Builder app";
-            MessageBox.Show(this, why ?? "The update did not return a Builder to open.", "Wondershot Builder",
+            Prompt.Show(this, why ?? "The update did not return a Builder to open.", "Wondershot Builder",
                             MessageBoxButton.OK, MessageBoxImage.Error);
         });
         updater.Start();
@@ -940,7 +995,7 @@ public partial class MainWindow : Window
     {
         var folder = builtFolder ?? outDir;
         var exe = Path.Combine(folder, "wonder.exe");
-        if (!File.Exists(exe)) { MessageBox.Show(this, "wonder.exe is not in " + folder, "Wondershot Builder"); return; }
+        if (!File.Exists(exe)) { Prompt.Show(this, "wonder.exe is not in " + folder, "Wondershot Builder"); return; }
         var psi = new ProcessStartInfo(exe) { WorkingDirectory = folder, UseShellExecute = false };
         if (openMenu) psi.Environment["WONDER_MENU_AT_START"] = "1";
         Process.Start(psi);

@@ -14,9 +14,9 @@ from PySide6.QtGui import QColor, QFontDatabase, QIcon, QDesktopServices, QPalet
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QFrame, QVBoxLayout, QHBoxLayout,
                                QPushButton, QCheckBox, QFileDialog, QStackedWidget,
                                QProgressBar, QPlainTextEdit, QMessageBox, QSizePolicy, QButtonGroup,
-                               QDialog)
+                               QDialog, QComboBox)
 
-from wonder_home import BuildTrack, DockAction, Tile
+from wonder_home import BuildTrack, Cues, DockAction, Tile, MenuMotion
 
 STYLE = """
 QWidget { color:#f6f8fb; font-size:14px; font-family:"Segoe UI Variable Text","Segoe UI","Selawik","Noto Sans",sans-serif; }
@@ -32,7 +32,7 @@ QLabel#wordmark {font-size:17px;font-weight:600}
 QLabel#mark {background:#2c3e62;border-radius:9px}
 QFrame#dock {background:#323234;border-radius:43px}
 QFrame#setupPanel {background:#2d2d30;border:1px solid #46464b;border-radius:12px}
-QWidget#builder QPushButton:focus {border:2px solid #69e5ff;padding:7px 14px}
+QWidget#builder QPushButton[cues="true"]:focus {border:2px solid #69e5ff;padding:7px 14px}
 QLabel#dim { color:#bcc5d2;font-size:12px }
 QLabel#soft {color:#e2e7ee;font-size:13px}
 QLabel#section {color:#bcc5d2;font-size:12px;font-weight:600}
@@ -42,7 +42,7 @@ QLabel#step {font-size:16px;font-weight:600}
 QFrame#panel, QPushButton {background:rgba(255,255,255,46);border:1px solid rgba(255,255,255,56);border-radius:6px}
 QPushButton {font-weight:600;padding:8px 15px;min-height:20px}
 QPushButton:hover {background:rgba(255,255,255,66)}
-QPushButton:focus {border:1px solid #85b1ff}
+QPushButton[cues="true"]:focus {border:1px solid #85b1ff}
 QPushButton:checked {background:rgba(31,88,210,65);border:1px solid #4e86ec}
 QPushButton#primary {font-size:17px;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #3d78e6,stop:1 #1f58d2);border:1px solid #769beb}
 QPushButton#primary:hover {background:#477ee3}
@@ -234,6 +234,7 @@ class Builder(QWidget):
         self.setWindowIcon(QIcon(str(icon)))
         self.setObjectName("builder")
         self.setStyleSheet(STYLE)
+        Cues.install()
         screen = QApplication.primaryScreen().availableGeometry()
         self.setMinimumSize(min(620, screen.width() - 16), min(440, screen.height() - 44))
         self.resize(min(1440, screen.width() - 16), min(900, screen.height() - 44))
@@ -245,9 +246,13 @@ class Builder(QWidget):
         mark = label(banner, "", "mark", center=True)
         mark.setFixedSize(34, 34)
         mark.setPixmap(self.windowIcon().pixmap(QSize(25, 25), self.devicePixelRatioF()))
-        label(banner, "Wondershot Builder", "wordmark")
+        mark.setAccessibleName("Wondershot Builder")
         banner.addStretch()
-        self.home_button = button(banner, "‹  Home", self.show_home)
+        self.alert = button(banner, "", lambda: self.show_setup("update"))
+        self.alert.hide()
+        self.preferences = button(banner, "Settings", lambda: self.show_setup("settings"))
+        self.home_button = button(banner, "‹  Back", self.go_back)
+        self.history = []
         self.pages = QStackedWidget()
         outer.addWidget(self.pages, 1)
         self.layout_timer = QTimer(self, singleShot=True)
@@ -257,6 +262,9 @@ class Builder(QWidget):
         footer.parentWidget().setStyleSheet("border-top:1px solid #424245")
         label(footer, version, "dim").setStyleSheet("border:0")
         footer.addStretch()
+        self.pad_hint = label(footer, "", "dim")
+        self.pad_hint.setStyleSheet("border:0")
+        footer.addStretch()
         ownership = label(footer, "Built locally from your own game", "dim")
         ownership.setStyleSheet("border:0")
         ownership.setToolTip("Not affiliated with or endorsed by Nintendo. Your own copy is used locally on your PC.")
@@ -264,6 +272,7 @@ class Builder(QWidget):
         self.build_home()
         self.build_setup(saved)
         self.build_pages()
+        self.motion = MenuMotion(self, self.bar.reduced)
         self.verdict("Waiting for your game")
         self.refresh()
         self.show_home()
@@ -401,9 +410,16 @@ class Builder(QWidget):
         workspace = group(columns, margin=(14, 12, 14, 12), gap=5)
         workspace.parentWidget().setObjectName("setupPanel")
         label(workspace, "BUILD WORKSPACE", "section")
+        self.workspace_choice = QComboBox()
+        self.workspace_choice.addItems(["In the game install", "In the Builder data folder"])
+        self.workspace_choice.setStyleSheet("QComboBox {background:#454649;padding:8px;border-radius:6px}")
+        workspace.addWidget(self.workspace_choice)
         self.portable = QCheckBox("Keep the workspace in the install folder")
         self.portable.setToolTip("Store the build workspace in the install folder")
         self.portable.setChecked(bool(saved.get("portable", True)))
+        self.workspace_choice.setCurrentIndex(0 if self.portable.isChecked() else 1)
+        self.portable.toggled.connect(lambda enabled: self.workspace_choice.setCurrentIndex(0 if enabled else 1))
+        self.workspace_choice.currentIndexChanged.connect(lambda index: self.portable.setChecked(index == 0))
         self.portable.toggled.connect(self.save)
         workspace.addWidget(self.portable)
         self.workspace = label(workspace, "", "dim")
@@ -480,27 +496,50 @@ class Builder(QWidget):
 
     def show_page(self, page, focus=None):
         self.pages.setCurrentWidget(page)
+        self.preferences.setVisible(page is self.home)
+        self.motion.enter(page)
+        if page is not self.home:
+            self.alert.hide()
         self.home_button.setVisible(page is not self.home and not self.busy)
         self.layout_timer.start()
         if focus:
             focus.setFocus(Qt.OtherFocusReason)
 
+    def go_back(self):
+        if self.busy or not self.pages.isEnabled():
+            return
+        if self.history:
+            page, opener = self.history.pop()
+            self.show_page(page, opener if opener and opener.isEnabled() else self.home_button)
+        else:
+            self.show_home()
+
     def show_home(self):
         if not self.busy and self.pages.isEnabled():
+            self.history.clear()
             self.show_page(self.home, getattr(self, "last_tile", self.tiles[0]))
 
     def show_setup(self, key):
         if self.busy or not self.pages.isEnabled():
             return
-        page, _ = self.setup[key]
+        settings = key == "settings"
+        page, content = self.setup["tools" if settings else key]
+        if key in ("tools", "settings"):
+            content.itemAt(0).widget().setText("Settings" if settings else "Build Tools")
+            self.portable.setVisible(not settings)
+            self.workspace_choice.setVisible(settings)
         tile = {"game": 0, "tools": 1, "build": 2, "play": 3}.get(key)
         if self.pages.currentWidget() is self.home:
-            self.last_tile = self.tiles[tile] if tile is not None else self.update_action
-        self.show_page(page, self.folder_button if key == "game" else self.home_button)
+            self.last_tile = self.preferences if settings else self.tiles[tile] if tile is not None else self.update_action
+        current = self.pages.currentWidget()
+        if current is not page and current not in (self.error_page, self.progress_page):
+            self.history.append((current, self.last_tile if current is self.home else self.focusWidget()))
+        focus = {"game": self.folder_button, "settings": self.workspace_choice, "tools": self.dlss}.get(key)
+        self.show_page(page, focus or self.home_button)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape and not self.busy:
-            self.show_home()
+            self.go_back()
             return
         if self.pages.currentWidget() is self.home:
             focus = self.focusWidget()
@@ -606,7 +645,22 @@ class Builder(QWidget):
                 pass
 
     def offer_update(self, found):
+        if os.getenv("RECOMPLAUNCHER") == "1":
+            return
         self.found = found
+        tag = found[1][0]
+        self.update_action.name = "Update available"
+        self.update_action.update()
+        seen = self.config / "last-update-alert.txt"
+        try:
+            if self.pages.currentWidget() is self.home and (not seen.exists() or seen.read_text() != tag):
+                self.alert.setText(f"Update available · {tag}")
+                self.alert.show()
+                self.motion.enter(self.alert, True)
+                self.config.mkdir(exist_ok=True, parents=True)
+                seen.write_text(tag)
+        except OSError:
+            pass
         self.update_action.setToolTip("Builder update available")
         self.update_text.setText(f"Builder {found[1][0]} is available.")
         self.update_button.setToolTip(f"Update Wondershot Builder to {found[1][0]} and reopen it.")
@@ -766,7 +820,10 @@ class Builder(QWidget):
             "This game install is up to date for this Builder.")
         if installed and outdated and not self.valid:
             self.game_update_status.setText(self.game_update_status.text() + " Choose your game to continue.")
-        self.update_action.setToolTip("Update available" if installed and outdated or self.found else "Update")
+        pending = (self.found or installed and outdated and tagged(version) and tagged(self.version))
+        self.update_action.name = "Update available" if pending and os.getenv("RECOMPLAUNCHER") != "1" else "Update"
+        self.update_action.setToolTip(self.update_action.name)
+        self.update_action.update()
 
     def verdict(self, text, state=0):
         self.valid = state == 1

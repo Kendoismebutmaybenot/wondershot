@@ -8,6 +8,7 @@ namespace WondershotBuilder;
 
 public sealed class BuildTrack : FrameworkElement
 {
+    static readonly Brush Lime = Solid(0x9D, 0xF2, 0x49);
     static readonly Brush Brick = Solid(0x3B, 0x5A, 0x83);
     static readonly Brush BrickEdge = Solid(0x4E, 0x6C, 0x95);
     static readonly Brush Filled = Solid(0x43, 0xA6, 0xE6);
@@ -25,8 +26,19 @@ public sealed class BuildTrack : FrameworkElement
     const double StrideSeconds = .30;
     double reported, shown, start, startedAt, wonAt;
     bool active, won;
+    double jumpAt = double.NegativeInfinity;
+    const double JumpSeconds = .46;
+
+    internal bool Jumping => active && clock.Elapsed.TotalSeconds - jumpAt < JumpSeconds;
+
+    internal void Jump()
+    {
+        if (!active || Jumping || ReducedMotion) return;
+        jumpAt = clock.Elapsed.TotalSeconds;
+        InvalidateVisual();
+    }
     const double MaxLead = .12, EaseSeconds = 40, BeforeFinish = .999;
-    bool ReducedMotion => !SystemParameters.ClientAreaAnimation;
+    bool ReducedMotion => !Motion.Enabled;
 
     public BuildTrack()
     {
@@ -67,6 +79,7 @@ public sealed class BuildTrack : FrameworkElement
 
     public void Begin()
     {
+        jumpAt = double.NegativeInfinity;
         start = shown = reported = 0;
         startedAt = clock.Elapsed.TotalSeconds;
         active = true;
@@ -185,11 +198,21 @@ public sealed class BuildTrack : FrameworkElement
         {
             var center = Math.Floor(end) - row * Spacing + travel;
             if (center < left) break;
-            var pose = hopping ? 5 : motion && (active || entering) ? 1 + ((int)(now * 13) + row) % 4 : 0;
+            var jump = (now - jumpAt) / JumpSeconds;
+            var leadJump = row == 0 && active && motion && jump is >= 0 and < 1;
+            var rise = leadJump ? 4 * 23 * jump * (1 - jump) : 0;
+            var pose = hopping || leadJump ? 5 : motion && (active || entering) ? 1 + ((int)(now * 13) + row) % 4 : 0;
             // Descend to the sill without rescaling the pixel grid.
             var approach = Math.Clamp((center - finish) / DoorCenter, 0, 1);
-            var feet = top - Math.Round(offset) + Math.Round(8 * approach);
+            var feet = top - Math.Round(offset + rise) + Math.Round(8 * approach);
             drawing.DrawImage(Poses[row, pose], new Rect(center - Cell, feet - 2 * Cell, 2 * Cell, 2 * Cell));
+            // The extended hand in the two long strides was only touching the
+            // wrist at one corner. Keep a continuous bent arm on the pixel grid.
+            if (row == 3 && pose is 1 or 3)
+            {
+                drawing.DrawRectangle(Lime, null, new Rect(center + 4, feet - 14, 6, 4));
+                drawing.DrawRectangle(Lime, null, new Rect(center + 6, feet - 16, 4, 2));
+            }
         }
         if (entering)
         {
