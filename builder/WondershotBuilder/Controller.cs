@@ -72,7 +72,12 @@ sealed class Controller : IDisposable
     {
         this.prompts = prompts;
         this.dispatch = dispatch;
-        if (tools == null || !NativeLibrary.TryLoad(Path.Combine(tools, "third_party", "sdl2", Lib), out _)) return;
+        // SDL2.dll is sdl2-compat, which loads "SDL3.dll" by bare name: the exe's folder, System32 and PATH are searched,
+        // never the folder it sits in. Load the bundled SDL3 first by its full path so that lookup finds it, and so a
+        // different SDL3 on PATH is not used instead.
+        string sdl = tools == null ? "" : Path.Combine(tools, "third_party", "sdl2");
+        if (tools == null || !NativeLibrary.TryLoad(Path.Combine(sdl, "SDL3.dll"), out _)
+            || !NativeLibrary.TryLoad(Path.Combine(sdl, Lib), out _)) return;
         SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1"); // WPF owns the window, not SDL.
         if (SDL_InitSubSystem(GameController) != 0) return;
         running = true;
