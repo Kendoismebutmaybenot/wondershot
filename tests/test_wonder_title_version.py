@@ -34,9 +34,9 @@ def fixture_message(control=title.VERSION_TAG):
         lookup += struct.pack("<II", len(g), pos)
         pos += sum(map(len, g))
     lookup += b"".join(b"".join(g) for g in groups)
-    before = z("Ã‰tÃ©")
+    before = z("\u00c9t\u00e9")
     fmt = "Ver. ".encode("utf-16-le") + control + bytes(2)
-    after = z("æ—¥æœ¬èªž")
+    after = z("\u65e5\u672c\u8a9e")
     text = struct.pack("<4I", 3, 16, 16+len(before), 16+len(before)+len(fmt)) + before + fmt + after
     data = bytearray(b"MsgStdBn\xff\xfe\0\0\x01\x03\x03\0" + bytes(16))
     for tag, payload in ((b"LBL1", lookup), (b"ATR1", struct.pack("<II",3,0)), (b"TXT2", text)):
@@ -63,6 +63,11 @@ def strings(message):
 
 
 class Tests(unittest.TestCase):
+    def test_fixture_preserves_intended_unicode_code_units(self):
+        fields = strings(fixture_message())
+        self.assertEqual(fields["Before"], bytes.fromhex("c9 00 74 00 e9 00 00 00"))
+        self.assertEqual(fields["After"], bytes.fromhex("e5 65 2c 67 9e 8a 00 00"))
+
     def test_realistic_and_longer_future_tags_only_change_native_title_value(self):
         src = archive()
         old = members(src)
