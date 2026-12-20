@@ -46,6 +46,31 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(app.latest([release(), release("v0.1.1-alpha.100"), release("v0.1.1-alpha.99")], OLD)[0],
                          "v0.1.1-alpha.100")
 
+    def test_image_patch_and_full_fallback(self):
+        spec = importlib.util.spec_from_file_location("pack", ROOT / "scripts/linux/wonder_appimage.py")
+        pack = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pack)
+        common = HEADER + b"x" * 16000 + bytes.fromhex("379a")
+        self.image.write_bytes(common + b"old")
+        target = self.folder / "release.AppImage"
+        data = common + b"new"
+        target.write_bytes(data)
+        pack.image_manifest(self.image, OLD, "tools")
+        self.assertIsNone(pack.image_manifest(target, NEW, "changed", self.image))
+        delta = pack.image_manifest(target, NEW, "tools", self.image)
+        assets = release(data=data)
+        assets["assets"].extend(release(name=delta.name, data=delta.read_bytes())["assets"])
+        selected = app.latest([assets], OLD)
+        self.assertEqual(len(selected), 5)
+        for base, payload, calls in ((common + b"old", delta.read_bytes(), 1),
+                                     (common + b"bad", delta.read_bytes(), 2),
+                                     (common + b"old", b"corrupt", 2)):
+            self.image.write_bytes(base)
+            with patch.object(app.urllib.request, "urlopen", side_effect=[io.BytesIO(payload), io.BytesIO(data)]) as get:
+                app.install(self.image, selected)
+                self.assertEqual(get.call_count, calls)
+                self.assertEqual(self.image.read_bytes(), data)
+
     def test_draft_foreign_or_no_digest(self):
         foreign, missing = release(), release()
         foreign["assets"][0]["browser_download_url"] = "https://example.org/" + app.ASSET

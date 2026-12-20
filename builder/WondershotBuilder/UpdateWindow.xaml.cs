@@ -15,7 +15,7 @@ public partial class UpdateWindow : Window
     public void Report(string line)
     {
         if (!int.TryParse(line, out int percent) || percent is < 0 or > 100) return;
-        Status.Text = "Checking and installing Builder files…";
+        Status.Text = percent < 70 ? "Checking installed files…" : "Installing Builder files…";
         Bar.Value = percent / 100.0;   // the shared ProgressBar style runs from 0 to 1
         Percent.Text = $"{percent}%";
         Percent.Visibility = Visibility.Visible;

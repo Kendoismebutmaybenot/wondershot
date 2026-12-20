@@ -1004,7 +1004,8 @@ public partial class MainWindow : Window
         string? exe = null;
         updater.Line += line =>
         {
-            if (line.StartsWith("@@builder-ready ")) exe = line[16..];
+            if (line.StartsWith("@@builder-timing ")) BuilderUpdate.LogTiming(line[17..]);
+            else if (line.StartsWith("@@builder-ready ")) exe = line[16..];
             else if (line.StartsWith("@@builder-progress "))
                 Dispatcher.BeginInvoke(() => UpdatePhase.Text = line["@@builder-progress ".Length..]);
         };

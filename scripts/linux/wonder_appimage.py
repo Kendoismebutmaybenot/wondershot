@@ -2,6 +2,9 @@
 import argparse
 import hashlib
 import io
+import json
+import mmap
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -52,7 +55,10 @@ def pack_renhdrum(put, deps):
 
 
 def pack(tar, deps, version):
+    toolchain = hashlib.sha256(RUNTIME.encode())
     def put(name, data, mode=0o644, link=None):
+        if name.startswith(("usr/lib/", "usr/python/", T + "third_party/", T + "shader-tools/", T + "tools.lock")):
+            toolchain.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
         item = tarfile.TarInfo(name)
         item.mode = mode
         if link:
@@ -131,12 +137,58 @@ def pack(tar, deps, version):
                     mode = m.external_attr >> 16
                     data = z.read(m)
                     put(dest + m.filename[len(prefix):], data, mode & 0o777, data.decode() if stat.S_ISLNK(mode) else None)
+    return toolchain.hexdigest()
+
+
+def blocks(file):
+    """Content boundaries resynchronize after compressed blocks move in SquashFS."""
+    with file.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        pos = 0
+        for hit in re.finditer(b"\x37\x9a", data):
+            if hit.end() - pos >= 8192:
+                while pos < hit.end():
+                    end = min(pos + (1 << 20), hit.end())
+                    yield pos, data[pos:end]
+                    pos = end
+        while pos < len(data):
+            yield pos, data[pos:pos + (1 << 20)]
+            pos += 1 << 20
+
+
+def image_manifest(image, tag, toolchain, previous=None):
+    with image.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    manifest = dict(target=tag, size=image.stat().st_size, sha256=digest, toolchain=toolchain)
+    image.with_suffix(".manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    if not previous:
+        return None
+    old = json.loads(previous.with_suffix(".manifest.json").read_bytes())
+    if old["toolchain"] != toolchain:
+        return None
+    verify(previous, old["sha256"])
+    known = {hashlib.sha256(data).digest(): offset for offset, data in blocks(previous)}
+    ranges = []
+    with io.BytesIO() as literal:
+        for _, data in blocks(image):
+            offset = known.get(hashlib.sha256(data).digest(), -1)
+            ranges.append((offset, len(data)))
+            if offset < 0:
+                literal.write(data)
+        header = json.dumps(dict(manifest, base=old["sha256"], ranges=ranges)).encode() + b"\n"
+        if len(header) + literal.tell() >= manifest["size"] or len(header) >= 4 << 20:
+            return None
+        patch = image.parent / f"BuilderPatch-Linux-{old['target']}-to-{tag}.wsdelta"
+        with patch.open("wb") as stream:
+            stream.write(header)
+            stream.write(literal.getbuffer())
+        return patch
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("deps", type=Path)
     ap.add_argument("output", type=Path)
+    ap.add_argument("--delta-from", type=Path, help="Previous standalone image with sibling .manifest.json")
     ap.add_argument("--version", default="dev")
     ap.add_argument("--zip", type=Path, help="Also package the AppImage as a Linux release ZIP")
     a = ap.parse_args()
@@ -144,7 +196,7 @@ def main():
     verify(a.deps / "python.tar.gz", PYTHON)
     with (a.deps / "payload.tar").open("w+b") as stream:
         with tarfile.open(fileobj=stream, mode="w", format=tarfile.GNU_FORMAT) as tar:
-            pack(tar, a.deps, a.version)
+            toolchain = pack(tar, a.deps, a.version)
         stream.seek(0)
         subprocess.run(["mksquashfs", "-", "payload.squashfs", "-tar", "-noappend", "-all-root",
                         "-comp", "zstd", "-Xcompression-level", "6", "-processors", "4", "-no-progress"],
@@ -153,6 +205,7 @@ def main():
         for name in ("runtime", "payload.squashfs"):
             f.write((a.deps / name).read_bytes())
     a.output.chmod(0o755)
+    image_manifest(a.output, a.version, toolchain, a.delta_from)
     if a.zip:
         with zipfile.ZipFile(a.zip, "w") as release:
             release.write(a.output, a.output.name)

@@ -16,6 +16,7 @@ import traceback
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import make_wonder as wonder
+import builder_manifest as manifest
 
 
 def wait_for_exit(pid):
@@ -38,52 +39,116 @@ def wait_for_exit(pid):
         kernel.CloseHandle(handle)
 
 
-def replace_files(source, target, progress=lambda percent: None):
+def _plan(source, target, tag, old, progress):
+    delta = (source / manifest.BASE).exists()
+    needed = {'WondershotBuilder.exe', 'WondershotBuilder.dll', 'WondershotBuilder.runtimeconfig.json',
+              'tools/nx2/make_wonder.py', 'tools/nx2/builder_update.py', *manifest.STAMPS}
+    if not delta:
+        needed.add('tools/python/python.exe')
+    present, _ = _staged_files(source)
+    present -= {'builder-update.log', 'builder_update_target.txt'}
+    if (not wonder.BUILDER_TAG.fullmatch(tag) or
+            wonder.installed_version(str(source / 'tools')) != tag or not needed <= present):
+        raise ValueError('The downloaded Builder is incomplete.')
+    if not (target / 'WondershotBuilder.exe').is_file() or wonder.newer(old, tag):
+        raise ValueError('The installed Builder is missing or newer than this update.')
+    checked = set()
+    installed = manifest.safe(target, manifest.MANIFEST, checked)
+    before, after = {}, {}
+    if delta:
+        before, after = manifest.patch_files(source, target, old, tag)
+        files = manifest.changed(before, after)
+        removes = before.keys() - after.keys()
+        if not files <= present or present - after.keys() - {manifest.BASE, manifest.MANIFEST}:
+            raise ValueError('Invalid patch payload.')
+    else:
+        if manifest.MANIFEST in present:
+            after = manifest.load(source / manifest.MANIFEST, tag)
+            # Older launchers start the bundled Python without -B. Its startup
+            # imports can create bytecode before this script gains control.
+            present -= {p for p in present - after.keys() if p.startswith('tools/python/')
+                        and '/__pycache__/' in p and p.endswith('.pyc')}
+            if after.keys() != present - {manifest.MANIFEST}:
+                raise ValueError('Builder files do not match the manifest.')
+        if installed.exists():
+            before = manifest.load(installed, old)
+        files = present - {manifest.MANIFEST}
+        removes = before.keys() - files if after else set()
+
+    changes = []
+    last = -1
+    paths = sorted(files | removes)
+    for index, name in enumerate(paths):
+        percent = 70 * index // len(paths)
+        if percent != last:
+            progress(percent)
+            last = percent
+        if not manifest.owned(name):
+            raise ValueError('Not a Builder file: ' + name)
+        dest = manifest.safe(target, name, checked)
+        if dest.is_dir():
+            raise ValueError('Invalid Builder destination: ' + name)
+        exists = dest.exists()
+        if name in removes:
+            if not exists:
+                continue
+            if manifest.fingerprint(dest) != before[name]:
+                if delta:
+                    raise ValueError('Removed package file was modified: ' + name)
+                continue  # Keep local edits to obsolete files.
+        else:
+            if after and manifest.fingerprint(source / name) != after[name]:
+                raise ValueError('Wrong file in Builder update: ' + name)
+            if exists:
+                if after:
+                    actual = manifest.fingerprint(dest)
+                    if actual == after[name]:
+                        continue
+                    if before and actual != before.get(name):
+                        raise ValueError('Keeping a modified or unowned file: ' + name)
+                elif filecmp.cmp(source / name, dest, shallow=False):
+                    continue
+        changes.append((name, exists, name in removes))
+    if after:
+        changes.append((manifest.MANIFEST, installed.exists(), False))
+    return sorted(changes, key=lambda item: item[0] in manifest.STAMPS)
+
+
+def replace_files(source, target, progress=lambda percent: None, timings=None):
+    start = time.perf_counter()
+    if timings is None:
+        timings = {}
     source, target = Path(source).resolve(), Path(target).resolve()
     if source == target or source in target.parents or target in source.parents:
         raise ValueError('The update and installed Builder folders must be separate.')
     tag, old = wonder.builder_release(str(source)), wonder.builder_release(str(target))
-    needed = ('WondershotBuilder.dll', 'WondershotBuilder.runtimeconfig.json',
-              'tools/python/python.exe', 'tools/nx2/make_wonder.py', 'tools/nx2/builder_update.py')
-    if (not wonder.BUILDER_TAG.fullmatch(tag) or
-            wonder.installed_version(str(source / 'tools')) != tag or
-            not all((source / name).is_file() for name in needed)):
-        raise ValueError('The downloaded Builder is incomplete.')
-    if not (target / 'WondershotBuilder.exe').is_file() or wonder.newer(old, tag):
-        raise ValueError('The installed Builder is missing or newer than this update.')
-    files = []
-    for item in source.rglob('*'):
-        if item.is_symlink():
-            raise ValueError('The update contains a symbolic link.')
-        if item.is_file() and item.name not in ('builder-update.log', 'builder_update_target.txt'):
-            rel = item.relative_to(source)
-            dest = (target / rel).resolve()
-            if target not in dest.parents or dest.is_dir():
-                raise ValueError('An installed Builder file has an invalid destination.')
-            files.append(rel)
-    # Write the version stamps last. A partially installed update is never current.
-    files.sort(key=lambda p: (p.as_posix() in ('builder_version.txt', 'tools/version.txt'), p.as_posix()))
+    changes = _plan(source, target, tag, old, progress)
+    timings['comparison'] = time.perf_counter() - start
+    start = time.perf_counter()
     transaction = Path(tempfile.mkdtemp(prefix='.builder-update-', dir=target))
     changed = []
     try:
         last = -1
-        for index, rel in enumerate(files):
-            percent = 100 * index // len(files)
+        for index, (rel, existed, remove) in enumerate(changes):
+            percent = 70 + 30 * index // len(changes)
             if percent != last:
                 progress(percent)
                 last = percent
-            dest, backup = target / rel, transaction / 'old' / rel
-            if dest.is_file() and filecmp.cmp(source / rel, dest, shallow=False):
-                continue
-            fresh = transaction / 'new' / rel
-            fresh.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source / rel, fresh)
-            existed = dest.exists()
+            dest = manifest.safe(target, rel, set())
+            backup = transaction / 'old' / rel
             if existed:
                 backup.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(dest, backup)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            replace_with_retry(fresh, dest)
+            elif dest.exists():
+                raise ValueError('New file at update destination: ' + rel)
+            if remove:
+                dest.unlink()
+            else:
+                fresh = transaction / 'new' / rel
+                fresh.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source / rel, fresh)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                replace_with_retry(fresh, dest)
             changed.append((rel, existed))
     except BaseException as original:
         failures = []
@@ -99,7 +164,10 @@ def replace_files(source, target, progress=lambda percent: None):
             raise OSError(f'{original}\nRestore failed: {failures[0]}\nBackup: {transaction}') from original
         shutil.rmtree(transaction)
         raise
+    timings['replacement'] = time.perf_counter() - start
+    start = time.perf_counter()
     shutil.rmtree(transaction)
+    timings['cleanup'] = time.perf_counter() - start
     progress(100)
     return target / 'WondershotBuilder.exe'
 
@@ -217,21 +285,18 @@ def main():
                     pass
             try:
                 wait_for_exit(args.wait_pid)
-                exe = replace_files(source, target, report)
+                timings = {}
+                exe = replace_files(source, target, report, timings)
             finally:
                 try:
                     viewer.stdin.close()
                 except OSError:
                     pass
                 viewer.stdin = None
-        try:
-            active = _builder_processes(source.parent)
-            prune_old_downloads(source, target, lambda folder: any(folder in path.parents for path in active))
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass  # A cleanup problem must not prevent the updated Builder from reopening.
         # The reopened Builder removes this temporary download after we exit.
         (source / 'builder_update_target.txt').write_text(str(target), encoding='utf-8')
         env = os.environ.copy()
+        env['WONDER_UPDATE_TIMES'] = ' '.join(f'{key}={value:.3f}s' for key, value in timings.items())
         if plan and env.get('RECOMPLAUNCHER') != '1':
             # Only this child receives the random ticket. Normal starts never resume.
             import uuid

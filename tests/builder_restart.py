@@ -11,6 +11,8 @@ import sys
 import tempfile
 import time
 import zipfile
+import contextlib
+import io
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD, NEW = "v1.0.0", "v1.0.1"
@@ -125,6 +127,17 @@ def exercise(tmp, package, case):
     (app / "builder_version.txt").write_text(NEW if case in ("game", "none") else OLD)
     if case not in ("game", "none", "offline", "managed"):
         (app / "tools/version.txt").write_text(OLD)
+    sys.path.insert(0, str(ROOT / "nx2"))
+    import builder_manifest as manifest
+    import make_wonder
+    manifest.generate(app, (app / "builder_version.txt").read_text())
+    manifest.generate(stage, NEW)
+    if case in ("both", "retry"):
+        patch = manifest.make_delta(app, stage, base)
+        shutil.rmtree(stage)
+        with contextlib.redirect_stdout(io.StringIO()):
+            make_wonder.extract_builder(patch, stage)
+        manifest.prepare_patch(stage, app, OLD, NEW)
     (install / "build-workspace").mkdir(parents=True)
     (install / "build-workspace/keep").write_text("keep")
     (install / "wonder.exe").touch()
@@ -160,9 +173,11 @@ def run(tmp, archive):
     code = window.read_text("utf-8").replace("else CheckForUpdate();", "else CheckForUpdate(); Fixture();")
     window.write_text(code.rstrip()[:-1] + DRIVER + "}\n", encoding="utf-8")
     subprocess.run([os.environ.get("DOTNET", "dotnet"), "build", project, "-o", package, "-p:NuGetAudit=false"], check=True)
+    (package / "WondershotBuilder.pdb").unlink(missing_ok=True)
     nx = package / "tools/nx2"
     nx.mkdir(parents=True)
     shutil.copy(ROOT / "nx2/builder_update.py", nx)
+    shutil.copy(ROOT / "nx2/builder_manifest.py", nx)
     source = (ROOT / "nx2/make_wonder.py").read_text("utf-8")
     (nx / "make_wonder.py").write_text(source[:source.rindex("if __name__")] + FAKE, encoding="utf-8")
     with zipfile.ZipFile(archive) as z:

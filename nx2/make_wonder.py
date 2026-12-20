@@ -314,11 +314,11 @@ def builder_release(app):
     return read_version(os.path.join(app, "builder_version.txt"))
 
 
-def builder_asset(release):
+def builder_asset(release, name=None):
     tag = release.get("tag_name", "")
     if release.get("draft") or not isinstance(tag, str) or not BUILDER_TAG.fullmatch(tag):
         return None
-    name = "WondershotBuilder-%s.zip" % tag
+    name = name or "WondershotBuilder-%s.zip" % tag
     url = "https://github.com/%s/releases/download/%s/%s" % (REPO, tag, name)
     for asset in release.get("assets", []):
         digest, size = asset.get("digest") or "", asset.get("size")
@@ -411,9 +411,6 @@ def extract_builder(archive, dest):
 
 
 def install_builder(tools, tag):
-    from tempfile import TemporaryDirectory
-    from urllib.parse import urlparse
-
     app = os.path.dirname(tools)
     have = builder_release(app)
     if have == "dev" or not BUILDER_TAG.fullmatch(tag) or not newer(tag, have):
@@ -422,6 +419,23 @@ def install_builder(tools, tag):
     asset = builder_asset(release) if release.get("tag_name") == tag else None
     if asset is None:
         raise ValueError("GitHub has no verified Builder ZIP for %s." % tag)
+    if os.path.isfile(os.path.join(app, "builder-manifest.json")):
+        sys.path.insert(0, HERE)
+        import builder_manifest as manifest
+        delta = builder_asset(release, manifest.asset_name(have, tag))
+        if delta:
+            try:
+                return _stage_builder(app, tag, delta, have)
+            except (ValueError, OSError, zipfile.BadZipFile, EOFError, RuntimeError) as error:
+                say("@@builder-progress", "Using full Builder ZIP:", str(error).splitlines()[0])
+    return _stage_builder(app, tag, asset)
+
+
+def _stage_builder(app, tag, asset, base=None):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from urllib.parse import urlparse
+
     url, expected_hash, size = asset
     root = os.path.dirname(app)
     if os.path.basename(root) != "WondershotBuilder-updates":
@@ -430,6 +444,8 @@ def install_builder(tools, tag):
     # Once our download directory exists, its non-recursive cleanup cannot remove it.
     for attempt in range(3):
         os.makedirs(root, exist_ok=True)
+        if os.path.normcase(os.path.realpath(root)) != os.path.normcase(os.path.abspath(root)):
+            raise ValueError("The Builder staging folder is redirected.")
         try:
             download = TemporaryDirectory(prefix="download-", dir=root)
             break
@@ -459,8 +475,20 @@ def install_builder(tools, tag):
         if got != size or digest.hexdigest() != expected_hash:
             raise ValueError("The Builder ZIP did not match GitHub's SHA-256 and size.")
         staged = os.path.join(temp, "unpacked")
+        start = time.perf_counter()
         extract_builder(archive, staged)
-        needed = ("WondershotBuilder.dll", "WondershotBuilder.runtimeconfig.json", "tools/python/python.exe", "tools/nx2/make_wonder.py")
+        say("@@builder-timing unpack %.3fs" % (time.perf_counter() - start))
+        needed = ["WondershotBuilder.dll", "WondershotBuilder.runtimeconfig.json", "tools/nx2/make_wonder.py"]
+        if base:
+            import builder_manifest
+            start = time.perf_counter()
+            say("@@builder-progress", "Verifying installed files…")
+            builder_manifest.prepare_patch(Path(staged), Path(app), base, tag)
+            say("@@builder-timing base %.3fs" % (time.perf_counter() - start))
+        else:
+            needed.append("tools/python/python.exe")
+            if os.path.exists(os.path.join(staged, "builder-base.json")):
+                raise ValueError("Expected the full Builder package.")
         if (builder_release(staged) != tag or installed_version(os.path.join(staged, "tools")) != tag
                 or not all(os.path.isfile(os.path.join(staged, p)) for p in needed)):
             raise ValueError("The ZIP does not contain a complete Builder for %s." % tag)

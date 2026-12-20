@@ -97,6 +97,12 @@ def package(a):
     for stamp in (os.path.join(dest, "version.txt"), os.path.join(out, "builder_version.txt")):
         with open(stamp, "w", encoding="utf-8", newline="\n") as f:
             f.write((a.version or "dev") + "\n")
+    sys.path.insert(0, os.path.join(ROOT, "nx2"))
+    import builder_manifest
+    builder_manifest.generate(out, a.version or "dev")
+    if getattr(a, "delta_from", None):
+        path = builder_manifest.make_delta(a.delta_from, out, os.path.dirname(os.path.abspath(a.zip or out)))
+        print("Update package:", path or "toolchain changed, use the offline ZIP")
     print("package folder: %s (%d source files)" % (out, total))
     if a.zip:
         make_zip(out, a.zip)
@@ -163,6 +169,7 @@ def main():
     p.add_argument("--publish", required=True)
     p.add_argument("--zip")
     p.add_argument("--version")
+    p.add_argument("--delta-from", help="Previous release folder with its builder-manifest.json")
     p.add_argument("--renhdrum", help="renhdrum.dll (scripts/renhdrum.py build): RenHDrum's DualSense haptics, in the package")
     return package(p.parse_args())
 

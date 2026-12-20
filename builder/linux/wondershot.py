@@ -40,6 +40,10 @@ def latest(releases, have):
                     and asset.get("browser_download_url") == url and type(size) is int
                     and 0 < size <= builder.BUILDER_MAX and re.fullmatch(r"sha256:[a-f0-9]{64}", digest)):
                 best = tag, url, size, digest[7:]
+                delta = builder.builder_asset(release, f"BuilderPatch-Linux-{have}-to-{tag}.wsdelta")
+                if delta:
+                    link, sha256, length = delta
+                    best += ((link, length, sha256),)
     return best
 
 
@@ -74,28 +78,72 @@ def prune_old_downloads(parent, now=None):
             pass
 
 
-def install(image, update, progress=lambda percent: None):
-    """Replace the AppImage with a verified download. progress gets each new whole percentage of it; raising there cancels."""
-    tag, url, size, digest = update
-    print(f"Downloading Wondershot {tag} for Linux…", flush=True)
-    original = image.stat()
-    with tempfile.TemporaryDirectory(dir=image.parent, prefix=".wondershot-") as tmp:
-        candidate = Path(tmp) / ASSET
-        sha, shown = hashlib.sha256(), -1
-        with urllib.request.urlopen(url, timeout=30) as response, candidate.open("xb") as out:
-            while chunk := response.read(1 << 20):
-                if out.tell() + len(chunk) > size:
-                    raise ValueError("Download exceeds the release size")
-                sha.update(chunk)
-                out.write(chunk)
-                percent = 100 * out.tell() // size
-                if percent != shown:
-                    progress(percent)
-                    shown = percent
-            if out.tell() != size or sha.hexdigest() != digest:
-                raise ValueError("Linux download failed verification")
+def download(path, asset, progress):
+    url, size, digest = asset
+    sha, shown = hashlib.sha256(), -1
+    with urllib.request.urlopen(url, timeout=30) as response, path.open("xb") as out:
+        while chunk := response.read(1 << 20):
+            if out.tell() + len(chunk) > size:
+                raise ValueError("Download exceeds the release size")
+            sha.update(chunk)
+            out.write(chunk)
+            percent = 100 * out.tell() // size
+            if percent != shown:
+                progress(percent)
+                shown = percent
+        if out.tell() != size or sha.hexdigest() != digest:
+            raise ValueError("Linux download failed verification")
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def reconstruct(image, patch, candidate, tag, size, expected):
+    """One immutable file. Copy matching ranges and literal chunks, never extract paths."""
+    with patch.open("rb") as stream, image.open("rb") as base:
+        meta = json.loads(stream.readline(4 << 20))
+        if (meta["target"] != tag or meta["size"] != size or meta["sha256"] != expected or
+                meta["base"] != hashlib.file_digest(base, "sha256").hexdigest()):
+            raise ValueError("Wrong AppImage base or target")
+        sha = hashlib.sha256()
+        with candidate.open("xb") as out:
+            for offset, length in meta["ranges"]:
+                if (type(length) is not int or type(offset) is not int or offset < -1 or
+                        not 0 < length <= 1 << 20 or out.tell() + length > size):
+                    raise ValueError("Bad AppImage patch range")
+                if offset != -1:
+                    base.seek(offset)
+                block = (stream if offset == -1 else base).read(length)
+                if len(block) != length:
+                    raise ValueError("Truncated AppImage patch")
+                sha.update(block)
+                out.write(block)
+            if out.tell() != size or sha.hexdigest() != expected or stream.read(1):
+                raise ValueError("Reconstructed AppImage failed verification")
             out.flush()
             os.fsync(out.fileno())
+
+
+def install(image, update, progress=lambda percent: None):
+    """Replace just this AppImage after verification, with atomic full-image fallback."""
+    tag, url, size, digest, *delta = update
+    print(f"Downloading Wondershot {tag} for Linux…", flush=True)
+    original = image.lstat()
+    if not stat.S_ISREG(original.st_mode):
+        raise ValueError("Expected a regular AppImage")
+    with tempfile.TemporaryDirectory(dir=image.parent, prefix=".wondershot-") as tmp:
+        candidate = Path(tmp) / ASSET
+        if delta:
+            try:
+                patch = Path(tmp) / "update"
+                download(patch, delta[0], progress)
+                start = time.perf_counter()
+                reconstruct(image, patch, candidate, tag, size, digest)
+                print(f"AppImage verification and assembly {time.perf_counter() - start:.3f}s", flush=True)
+            except (ValueError, TypeError, OSError, KeyError, OverflowError, http.client.HTTPException):
+                candidate.unlink(missing_ok=True)
+        if not candidate.exists():
+            download(candidate, (url, size, digest), progress)
+        start = time.perf_counter()
         with candidate.open("rb") as f:
             if f.read(11) != b"\x7fELF\x02\x01\x01\x00AI\x02":
                 raise ValueError("Expected a 64-bit type 2 AppImage")
@@ -103,6 +151,8 @@ def install(image, update, progress=lambda percent: None):
         if not os.path.samestat(original, image.stat()):
             raise ValueError("Another process updated the AppImage")
         os.replace(candidate, image)
+        print(f"AppImage replacement {time.perf_counter() - start:.3f}s", flush=True)
+        start = time.perf_counter()
 
     with contextlib.suppress(OSError):
         prune_old_downloads(image.parent)
@@ -110,6 +160,7 @@ def install(image, update, progress=lambda percent: None):
     # with the Windows Builder. Remove its old staging root only if empty.
     with contextlib.suppress(OSError):
         (image.parent / "WondershotBuilder-updates").rmdir()
+    print(f"AppImage cleanup {time.perf_counter() - start:.3f}s", flush=True)
 
 
 def find_update(have):

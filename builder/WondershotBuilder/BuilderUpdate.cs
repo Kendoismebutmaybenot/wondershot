@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace WondershotBuilder;
 
@@ -8,7 +10,8 @@ static class BuilderUpdate
     public static void Start(string downloadedExe, string installFolder, string? resume = null)
     {
         var source = Path.GetDirectoryName(Path.GetFullPath(downloadedExe))!;
-        var python = Path.Combine(source, "tools", "python", "python.exe");
+        var patch = File.Exists(Path.Combine(source, "builder-base.json"));
+        var python = Path.Combine(patch ? installFolder : source, "tools", "python", "python.exe");
         var script = Path.Combine(source, "tools", "nx2", "builder_update.py");
         if (!File.Exists(python) || !File.Exists(script))
             throw new IOException("The downloaded Builder does not contain its updater.");
@@ -16,7 +19,7 @@ static class BuilderUpdate
         {
             WorkingDirectory = source, UseShellExecute = false, CreateNoWindow = true,
         };
-        foreach (var arg in new[] { "-I", "-u", "-X", "utf8", script, "--target", installFolder,
+        foreach (var arg in new[] { "-I", "-B", "-u", "-X", "utf8", script, "--target", installFolder,
                                    "--wait-pid", Environment.ProcessId.ToString() })
             info.ArgumentList.Add(arg);
         if (resume != null) info.Environment["WONDER_UPDATE_PLAN"] = resume;
@@ -35,18 +38,34 @@ static class BuilderUpdate
             var root = Path.GetDirectoryName(install)!;
             if (Path.GetFileName(root) != "WondershotBuilder-updates") root = Path.Combine(root, "WondershotBuilder-updates");
             if (!IsStagedDownload(source, root, install)) return;
+            var phases = Environment.GetEnvironmentVariable("WONDER_UPDATE_TIMES");
+            Environment.SetEnvironmentVariable("WONDER_UPDATE_TIMES", null);
             _ = Task.Run(() =>
             {
                 try
                 {
                     try { using var updater = Process.GetProcessById(pid); if (!updater.WaitForExit(120_000)) return; }
                     catch (ArgumentException) { } // It has already exited.
+                    var clock = Stopwatch.StartNew();
                     RemoveStagedDownload(source, root, install);
+                    LogTiming($"{phases} staging={clock.Elapsed.TotalSeconds:F3}s");
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
             });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+    }
+
+    internal static void LogTiming(string message)
+    {
+        try
+        {
+            var folder = Path.Combine(AppContext.BaseDirectory, "logs");
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder, "builder-update-times.log"),
+                $"{DateTime.Now:s} {message}{Environment.NewLine}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     // Delete only a sibling update download that records this exact installation.
@@ -62,7 +81,43 @@ static class BuilderUpdate
     {
         // Recheck the temporary paths after the old updater has let go of its files.
         if (!IsStagedDownload(source, root, install)) return;
-        Directory.Delete(source, recursive: true);
+        // Do not recurse through a junction or delete extra files placed here
+        // during restart. Legacy downloads without an inventory are left intact.
+        var marker = Path.Combine(source, "builder_update_target.txt");
+        var manifest = Path.Combine(source, "builder-manifest.json");
+        if (File.Exists(manifest))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllBytes(manifest));
+                var files = doc.RootElement.GetProperty("files");
+                var entries = Directory.EnumerateFileSystemEntries(source, "*", new EnumerationOptions
+                {
+                    RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false
+                }).ToList();
+                var remove = new List<string>();
+                foreach (var path in entries)
+                {
+                    if (Directory.Exists(path) || path == manifest || path == marker ||
+                        path == Path.Combine(source, "builder-base.json")) continue;
+                    var relative = Path.GetRelativePath(source, path).Replace('\\', '/');
+                    if (!files.TryGetProperty(relative, out var entry)) return;
+                    using var input = File.OpenRead(path);
+                    if (!string.Equals(Convert.ToHexString(SHA256.HashData(input)), entry[1].GetString(),
+                        StringComparison.OrdinalIgnoreCase)) return;
+                    remove.Add(path);
+                }
+                foreach (var file in remove) File.Delete(file);
+                foreach (var dir in entries.Where(Directory.Exists).OrderByDescending(d => d.Length)) Directory.Delete(dir);
+                File.Delete(Path.Combine(source, "builder-base.json"));
+                File.Delete(manifest);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException
+                or IndexOutOfRangeException) { return; }
+        }
+        if (Directory.EnumerateFileSystemEntries(source).Any(item => item != marker)) return;
+        File.Delete(marker);
+        Directory.Delete(source);
 
         // Only remove an empty staging root. It may contain another Builder's download,
         // an older portable installation, or files that the user put there.
