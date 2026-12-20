@@ -3,7 +3,9 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -92,6 +94,37 @@ class BuilderUpdateTests(unittest.TestCase):
             wonder.install_builder(str(self.tools), NEW)
         self.assertEqual(calls, [self.base / "WondershotBuilder-updates"] * 2)
         self.assertTrue(Path(out.getvalue().splitlines()[-1].removeprefix("@@builder-ready ")).is_file())
+
+    def test_short_path_to_the_builder_is_not_a_redirected_staging_folder(self):
+        if os.name != "nt":
+            self.skipTest("8.3 short names are Windows paths")
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(1024)
+        short = Path(buffer.value) if ctypes.windll.kernel32.GetShortPathNameW(str(self.tools), buffer, 1024) else None
+        if not short or str(short) == str(self.tools):
+            self.skipTest("this volume has no 8.3 short names")
+        payload = package()
+        with (patch.object(wonder, "github_json", return_value=release(payload)),
+              patch.object(wonder.urllib.request, "urlopen", return_value=Download(payload)),
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            wonder.install_builder(str(short), NEW)
+        self.assertTrue(Path(out.getvalue().splitlines()[-1].removeprefix("@@builder-ready ")).is_file())
+
+    def test_linked_staging_folder_is_refused(self):
+        elsewhere = self.base / "Elsewhere"
+        elsewhere.mkdir()
+        root = self.base / "WondershotBuilder-updates"
+        if os.name == "nt":
+            if subprocess.run(["cmd", "/c", "mklink", "/J", str(root), str(elsewhere)], capture_output=True).returncode:
+                self.skipTest("could not make a junction")
+        else:
+            root.symlink_to(elsewhere, target_is_directory=True)
+        payload = package()
+        with (patch.object(wonder, "github_json", return_value=release(payload)),
+              patch.object(wonder.urllib.request, "urlopen", return_value=Download(payload)),
+              self.assertRaisesRegex(ValueError, "redirected")):
+            wonder.install_builder(str(self.tools), NEW)
+        self.assertEqual(list(elsewhere.iterdir()), [])
 
     def test_checksum_failure_keeps_previous_builder(self):
         payload = package()
