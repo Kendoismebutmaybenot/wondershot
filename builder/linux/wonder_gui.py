@@ -8,6 +8,8 @@ import shutil
 import signal
 import sys
 import threading
+import tempfile
+import contextlib
 
 from PySide6.QtCore import Qt, QProcess, QSize, QThread, QTimer, Signal, QUrl
 from PySide6.QtGui import QColor, QFontDatabase, QIcon, QDesktopServices, QPalette
@@ -221,7 +223,9 @@ class Builder(QWidget):
                 saved = {}
         except (OSError, ValueError):
             saved = {}
-        self.folder = Path(saved.get("out") or args.out) if args.out == launcher.DEFAULT else args.out
+        self.resume = launcher.take_ticket(self.config)
+        # A desktop selection can supersede the original command-line folder.
+        self.folder = Path(saved.get("out") or args.out) if self.resume or args.out == launcher.DEFAULT else args.out
         self.folder = self.folder.expanduser().resolve()
         self.game = saved.get("game") or ""
         self.busy = self.valid = self.cancelled = self.current = False
@@ -269,7 +273,9 @@ class Builder(QWidget):
         ownership = label(footer, "Built locally from your own game", "dim")
         ownership.setStyleSheet("border:0")
         ownership.setToolTip("Not affiliated with or endorsed by Nintendo. Your own copy is used locally on your PC.")
-        self.found = None
+        self.found = self.retry_plan = self.game_image = None
+        self.updating = False
+        self.managed = os.getenv("RECOMPLAUNCHER") == "1"
         self.build_home()
         self.build_setup(saved)
         self.build_pages()
@@ -281,7 +287,15 @@ class Builder(QWidget):
         self.update_found.connect(self.offer_update)
         if self.game:
             self.check(self.game)
-        if updates:
+        if self.resume:
+            self.show_setup("update")
+            self.update_summary.setText(f"Builder {self.version} reopened. Checking your game…")
+            self.pages.setEnabled(False)
+            self.home_button.setEnabled(False)
+            self.setAcceptDrops(False)
+            if not self.game:
+                QTimer.singleShot(0, self.continue_update)
+        elif updates and not self.managed:
             # Only asks. A daemon thread, so a slow network never holds the window open.
             threading.Thread(target=self.look_for_update, daemon=True).start()
 
@@ -333,7 +347,7 @@ class Builder(QWidget):
     def build_setup(self, saved):
         self.setup = {}
         for key, title in (("game", "Your Game"), ("tools", "Build Tools"), ("build", "Build"),
-                           ("play", "Play"), ("update", "Update")):
+                           ("play", "Play"), ("update", "Update"), ("advanced", "Advanced updates")):
             page, content = self.page(centered=True)
             self.setup[key] = (page, content)
             label(content, title, "title")
@@ -368,7 +382,10 @@ class Builder(QWidget):
         self.dot.setFixedSize(20, 20)
         self.status = label(status, "Waiting for your game", "soft", True)
         status.setStretch(1, 1)
-        label(game, "GAME FILES", "section")
+        self.source_group = columns.parentWidget()
+        self.status_group = status.parentWidget()
+        self.mode_title = label(game, "GAME FILES", "section")
+        self.files_page = False
         choices = group(game, True, gap=8)
         self.modes = QButtonGroup(self)
         for i, (title, subtitle) in enumerate([("Link to your files", "Keep the dump in place."),
@@ -390,8 +407,13 @@ class Builder(QWidget):
         self.picked = saved.get("files") or ("copy" if saved.get("copy") else None)
         self.modes.button(0).setChecked(True)
         self.choose_files()
-        next_button = button(game, "Build Tools  ›", lambda: self.show_setup("tools"))
-        game.setAlignment(next_button, Qt.AlignRight)
+        self.mode_group = choices.parentWidget()
+        links = group(game, True)
+        links.addStretch()
+        self.source_back = button(links, "‹  Game source", self.go_back)
+        self.files_next = button(links, "Game files  ›", self.show_files)
+        self.tools_next = button(links, "Build Tools  ›", lambda: self.show_setup("tools"))
+        self.layout_game()
 
         tools = self.setup["tools"][1]
         columns = group(tools, True)
@@ -462,7 +484,17 @@ class Builder(QWidget):
         build_link = button(missing, "Go to Build", lambda: self.show_setup("build"))
         missing.setAlignment(build_link, Qt.AlignLeft)
 
-        updates = group(self.setup["update"][1], True)
+        page = self.setup["update"][1]
+        summary = group(page, margin=(16, 14, 16, 14), gap=6)
+        summary.parentWidget().setObjectName("setupPanel")
+        self.update_summary = label(summary, "", "wordmark", True)
+        self.update_location = label(summary, "", "dim", True)
+        actions = group(page, True)
+        actions.addStretch()
+        self.advanced = button(actions, "Advanced", lambda: self.show_setup("advanced"))
+        self.advanced.setVisible(not self.managed)
+        self.primary_update = button(actions, "", self.primary_update_clicked, "primary")
+        updates = group(self.setup["advanced"][1], True)
         game_update = group(updates, margin=(14, 12, 14, 12), gap=6)
         game_update.parentWidget().setObjectName("setupPanel")
         label(game_update, "Wondershot game", "wordmark")
@@ -486,7 +518,25 @@ class Builder(QWidget):
         if hasattr(self, "layout_timer"):
             self.layout_timer.start()
 
+    def layout_game(self):
+        compact = self.height() < 535
+        for widget in (self.source_group, self.status_group):
+            widget.setVisible(not self.files_page)
+        for widget in (self.mode_title, self.mode_group, self.tools_next):
+            widget.setVisible(self.files_page or not compact)
+        self.files_next.setVisible(compact and not self.files_page)
+        self.source_back.setVisible(self.files_page)
+        self.setup["game"][1].itemAt(0).widget().setText("Your Game · Files" if self.files_page else "Your Game")
+
+    def show_files(self):
+        page = self.setup["game"][0]
+        self.history.append((page, self.files_next))
+        self.files_page = True
+        self.layout_game()
+        self.show_page(page, self.modes.checkedButton())
+
     def resize_contents(self):
+        self.layout_game()
         width = max(0, min(286, self.pages.width() // 4, self.pages.height() - 159))
         for tile in self.tiles:
             tile.setFixedSize(width, width + 50)
@@ -505,14 +555,26 @@ class Builder(QWidget):
             self.alert.hide()
         self.home_button.setVisible(page is not self.home and not self.busy)
         self.layout_timer.start()
+        if page is self.home:
+            self.notify_update()
         if focus:
             focus.setFocus(Qt.OtherFocusReason)
 
     def go_back(self):
         if self.busy or not self.pages.isEnabled():
             return
+        if self.pages.currentWidget() is self.home:
+            return
+        if self.pages.currentWidget() is self.error_page:
+            self.retry_plan = None
+            self.clear_game_image()
         if self.history:
             page, opener = self.history.pop()
+            if page is self.setup["game"][0]:
+                self.files_page = opener == self.tools_next and self.source_back.isVisibleTo(page)
+                self.layout_game()
+                if opener and opener.isHidden():
+                    opener = self.folder_button
             self.show_page(page, opener if opener and opener.isEnabled() else self.home_button)
         else:
             self.show_home()
@@ -525,6 +587,9 @@ class Builder(QWidget):
     def show_setup(self, key):
         if self.busy or not self.pages.isEnabled():
             return
+        if key == "game":
+            self.files_page = False
+            self.layout_game()
         settings = key == "settings"
         page, content = self.setup["tools" if settings else key]
         if key in ("tools", "settings"):
@@ -538,20 +603,30 @@ class Builder(QWidget):
         if current is not page and current not in (self.error_page, self.progress_page):
             self.history.append((current, self.last_tile if current is self.home else self.focusWidget()))
         focus = {"game": self.folder_button, "settings": self.workspace_choice, "tools": self.dlss}.get(key)
-        self.show_page(page, focus or self.home_button)
+        if key == "update":
+            focus = self.advanced if self.primary_update.isHidden() else self.primary_update
+        if key == "advanced":
+            focus = self.update_button if self.game_update.isHidden() else self.game_update
+        self.show_page(page, focus if focus and not focus.isHidden() else self.home_button)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape and not self.busy:
             self.go_back()
             return
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            focus = self.focusWidget()
+            if isinstance(focus, QComboBox):
+                focus.showPopup()
+                return
+            if isinstance(focus, QPushButton):
+                if not event.isAutoRepeat():
+                    focus.click()
+                return
         if self.pages.currentWidget() is self.home:
             focus = self.focusWidget()
             if focus in self.tiles and event.key() in (Qt.Key_Left, Qt.Key_Right):
                 offset = -1 if event.key() == Qt.Key_Left else 1
                 self.tiles[(self.tiles.index(focus) + offset) % 4].setFocus(Qt.OtherFocusReason)
-                return
-            if focus in self.tiles and event.key() in (Qt.Key_Return, Qt.Key_Enter):
-                focus.click()
                 return
         super().keyPressEvent(event)
 
@@ -637,6 +712,8 @@ class Builder(QWidget):
         button(row, "Open log folder", lambda: self.open(self.config))
         button(row, "Copy details", lambda: QApplication.clipboard().setText(self.details.toPlainText()))
         row.addStretch()
+        self.retry = button(row, "Retry game update", self.retry_update)
+        self.retry.hide()
         button(row, "Back to Build", self.back, "primary")
 
     def look_for_update(self):
@@ -648,12 +725,22 @@ class Builder(QWidget):
                 pass
 
     def offer_update(self, found):
-        if os.getenv("RECOMPLAUNCHER") == "1":
+        if self.managed or not self.launcher.builder.newer(found[1][0], self.version):
             return
         self.found = found
         tag = found[1][0]
         self.update_action.name = "Update available"
         self.update_action.update()
+        self.update_action.setToolTip("Builder update available")
+        self.update_text.setText(f"Builder {tag} is available.")
+        self.update_button.setToolTip(f"Update Wondershot Builder to {tag} and reopen it.")
+        self.update_button.show()
+        self.refresh_buttons()
+
+    def notify_update(self):
+        if self.managed or not self.found or self.pages.currentWidget() is not self.home:
+            return
+        tag = self.found[1][0]
         seen = self.config / "last-update-alert.txt"
         try:
             if self.pages.currentWidget() is self.home and (not seen.exists() or seen.read_text() != tag):
@@ -664,41 +751,143 @@ class Builder(QWidget):
                 seen.write_text(tag)
         except OSError:
             pass
-        self.update_action.setToolTip("Builder update available")
-        self.update_text.setText(f"Builder {found[1][0]} is available.")
-        self.update_button.setToolTip(f"Update Wondershot Builder to {found[1][0]} and reopen it.")
-        self.update_button.show()
 
-    def update_game(self):
-        if self.valid:
-            self.start()
+    def update_plan(self, target):
+        return dict(version=target, old=self.read_stamp().get("version"), out=str(self.folder), game=self.game,
+                    mode=self.files_choice(), work=str(self.work()), dlss=self.dlss.isChecked(), jobs=self.args.jobs)
+
+    def refresh_updates(self, installed, version):
+        target = self.found[1][0] if self.found else self.version
+        self.behind = bool(installed and self.launcher.builder.BUILDER_TAG.fullmatch(version)
+                           and self.launcher.builder.newer(target, version))
+        both = self.found and self.behind
+        self.primary_update.setVisible(not self.managed and bool(self.found or self.behind))
+        self.primary_update.setText("Update Builder && Game" if both else "Update Builder" if self.found else "Update Game")
+        self.update_location.setText(str(self.folder) if installed else "No game installed here.")
+        self.update_summary.setText("RecompLauncher manages updates." if self.managed else
+                                    f"Builder {target} will reopen and update this game to {target}." if both else
+                                    f"Builder {target} is available." if self.found else
+                                    f"Update this game from {version} to {target}." if self.behind else "No updates available.")
+        if self.behind:
+            self.game_update.show()
+            self.game_update_status.setText(f"{target} is available.")
+
+    def ready_for_update(self):
+        if self.busy or self.updating or self.managed or self.resume:
+            return False
+        if not self.valid or not self.game or not Path(self.game).exists():
+            self.show_setup("game")
+            self.verdict("Choose your original .nup or game folder to update this install.", 2)
+            return False
+        if self.launcher.game_running(self.folder):
+            QMessageBox.warning(self, "Wondershot Builder", "Close Wondershot, then try again.")
+            return False
+        return True
+
+    def primary_update_clicked(self):
+        if self.found and self.behind:
+            if self.ready_for_update():
+                self.update_builder(self.update_plan(self.found[1][0]))
+        elif self.found:
+            self.update_builder()
+        else:
+            self.update_game()
+
+    def continue_update(self):
+        plan, self.resume = self.resume, None
+        self.pages.setEnabled(True)
+        self.home_button.setEnabled(True)
+        self.setAcceptDrops(True)
+        if plan != self.update_plan(self.version) or not self.valid:
+            self.show_setup("game")
+            self.verdict("Check the original game, install folder and build options before updating.", 2)
+            return
+        self.refresh_buttons()
+        self.update_game()
+
+    def retry_update(self):
+        if self.retry_plan and self.retry_plan == self.update_plan(self.retry_plan["version"]):
+            self.update_game()
         else:
             self.show_setup("game")
 
-    def update_builder(self):
-        if self.busy or not self.found:
+    def update_game(self):
+        if not self.ready_for_update():
             return
-        image, update = self.found
+        target = self.found[1][0] if self.found else self.version
+        self.retry_plan = self.update_plan(target)
+        if self.found and self.launcher.builder.newer(target, self.version):
+            # The mounted image is immutable. Advanced > Game runs a verified
+            # temporary target AppImage, leaving the installed Builder alone.
+            if self.game_image is None:
+                try:
+                    self.game_image = tempfile.TemporaryDirectory(prefix=".game-tools-", dir=self.found[0].parent)
+                    image = Path(self.game_image.name) / self.launcher.ASSET
+                    image.touch(mode=0o700)
+                except OSError as error:
+                    self.clear_game_image()
+                    QMessageBox.warning(self, "Wondershot Builder", str(error))
+                    return
+                if not self.download(image, self.found[1][:4]):
+                    self.clear_game_image()
+                    self.retry_plan = None
+                    return
+        self.start()
+
+    def clear_game_image(self):
+        if self.game_image:
+            self.game_image.cleanup()
+            self.game_image = None
+
+    def download(self, image, update):
+        self.updating = True
         self.save()
         worker = Update(self, image, update)
         dialog = UpdateWindow(self, worker)
         self.pages.setEnabled(False)
         self.home_button.setEnabled(False)
-        self.update_button.setEnabled(False)
         worker.start()
         dialog.exec()
         worker.wait()
-        if worker.installed:
-            try:
-                self.launcher.restart(image)
-            except OSError:
-                self.update_button.hide()
-                self.update_text.setText("Update installed. Reopen the AppImage.")
-        elif worker.error:
-            QMessageBox.warning(self, "Wondershot Builder", f"The Builder update could not be completed.\n\n{worker.error}")
         self.pages.setEnabled(True)
         self.home_button.setEnabled(True)
-        self.update_button.setEnabled(True)
+        self.updating = False
+        if worker.error:
+            QMessageBox.warning(self, "Wondershot Builder", f"The Builder update could not be completed.\n\n{worker.error}")
+        return worker.installed
+
+    def update_builder(self, plan=None):
+        if self.busy or self.updating or not self.found or self.managed:
+            return
+        image, update = self.found
+        token = None
+        try:
+            # Keep the original inode alive until exec succeeds. A successful
+            # exec closes this descriptor automatically, leaving no backup file.
+            with image.open("rb") as previous:
+                if not self.download(image, update):
+                    return
+                replaced = image.stat()
+                try:
+                    if plan:
+                        token = self.launcher.save_ticket(self.config, plan)
+                        self.launcher.restart(image, token)
+                    else:
+                        self.launcher.restart(image)
+                except OSError:
+                    if os.path.samestat(replaced, image.stat()):
+                        with tempfile.TemporaryDirectory(dir=image.parent) as tmp:
+                            restore = Path(tmp) / "previous"
+                            with restore.open("xb") as output:
+                                shutil.copyfileobj(previous, output)
+                            restore.chmod(os.fstat(previous.fileno()).st_mode & 0o777)
+                            os.replace(restore, image)
+                    raise
+        except OSError as error:
+            if token:
+                with contextlib.suppress(OSError):
+                    (self.config / (".resume-" + token)).unlink()
+            QMessageBox.warning(self, "Wondershot Builder", f"Could not reopen the Builder.\n\n{error}")
 
     def work(self):
         if self.portable.isChecked():
@@ -823,8 +1012,11 @@ class Builder(QWidget):
             "This game install is up to date for this Builder.")
         if installed and outdated and not self.valid:
             self.game_update_status.setText(self.game_update_status.text() + " Choose your game to continue.")
+        self.refresh_updates(installed, version)
         pending = (self.found or installed and outdated and tagged(version) and tagged(self.version))
         self.update_action.name = "Update available" if pending and os.getenv("RECOMPLAUNCHER") != "1" else "Update"
+        self.notify_update()
+        self.update_action.setAccessibleName(self.update_action.name)
         self.update_action.setToolTip(self.update_action.name)
         self.update_action.update()
 
@@ -915,6 +1107,9 @@ class Builder(QWidget):
     def start(self):
         if self.busy or not self.game:
             return
+        if self.launcher.game_running(self.folder):
+            QMessageBox.warning(self, "Wondershot Builder", "Close Wondershot, then try again.")
+            return
         self.save()
         self.eta = ""
         self.warning = ""
@@ -922,7 +1117,7 @@ class Builder(QWidget):
         self.cancelled = False
         self.total_files = self.completed_files = 0
         self.tiles[1].set_caption("Checking…")
-        self.stage.setText("Starting…")
+        self.stage.setText(f"Updating game to {self.retry_plan['version']}…" if self.retry_plan else "Starting…")
         self.build_note.clear()
         self.bar.begin()
         self.percent.clear()
@@ -930,6 +1125,8 @@ class Builder(QWidget):
         self.cancel_button.show()
         for control in self.ready_buttons:
             control.hide()
+        if self.pages.currentWidget() in [item[0] for item in self.setup.values()]:
+            self.history.append((self.pages.currentWidget(), self.focusWidget()))
         self.show_page(self.progress_page, self.cancel_button)
         self.log.clear()
         self.file = None
@@ -953,7 +1150,16 @@ class Builder(QWidget):
         p.readyReadStandardOutput.connect(lambda: self.read(p, checking))
         p.finished.connect(lambda code, status: self.finished(p, checking, code))
         p.errorOccurred.connect(lambda error: self.finished(p, checking, 1) if error == QProcess.FailedToStart else None)
-        p.start(sys.executable, ["-I", "-B", "-u", str(Path(__file__).with_name("wondershot.py")), "--no-update", *args])
+        if self.game_image and not checking:
+            from PySide6.QtCore import QProcessEnvironment
+            env = QProcessEnvironment.systemEnvironment()
+            for name in ("APPIMAGE", "APPDIR", "ARGV0", "OWD", "LONGSHOT_TOOLS", "WONDERSHOT_TOOLS"):
+                env.remove(name)
+            env.insert("APPIMAGE_EXTRACT_AND_RUN", "1")
+            p.setProcessEnvironment(env)
+            p.start(str(Path(self.game_image.name) / self.launcher.ASSET), ["--no-update", *args])
+        else:
+            p.start(sys.executable, ["-I", "-B", "-u", str(Path(__file__).with_name("wondershot.py")), "--no-update", *args])
 
     def read(self, p, checking, flush=False):
         if self.process is not p:
@@ -1023,10 +1229,20 @@ class Builder(QWidget):
             self.verdict(line.removeprefix("@@check ok ").removeprefix("@@check bad ") or "Unable to check the game.", 1 if ok else 2)
             if ok:
                 self.check_relink()
+            if self.resume:
+                self.continue_update()
             return
         if self.file:
             self.file.close()
         self.busy = False
+        if self.retry_plan and not code and not self.cancelled:
+            if self.read_stamp().get("version") != self.retry_plan["version"] or not (self.folder / "wonder").is_file():
+                self.log.appendPlainText("The installed game version could not be verified.")
+                code = 1
+        if not code or self.cancelled:
+            self.clear_game_image()
+            self.retry_plan = None
+        self.retry.setVisible(self.retry_plan is not None)
         if self.cancelled:
             self.bar.stop()
             self.back()
@@ -1064,6 +1280,8 @@ class Builder(QWidget):
                 p.terminate()
 
     def back(self):
+        self.retry_plan = None
+        self.clear_game_image()
         self.refresh()
         self.show_setup("build")
         if self.game:
@@ -1107,6 +1325,7 @@ class Builder(QWidget):
             self.process.kill()
             self.process.waitForFinished(2000)
         self.pads.stop()
+        self.clear_game_image()
         event.accept()
 
 

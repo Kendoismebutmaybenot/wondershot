@@ -12,6 +12,7 @@ root = Path(sys.argv[1]).resolve() / "usr/share/longshot"
 sys.path.insert(0, str(root / "builder/linux"))
 import wondershot as launcher
 import wonder_gui as gui
+from wonder_pad import show_prompts
 
 app = gui.QApplication([])
 app.setStyle("Fusion")
@@ -35,6 +36,33 @@ with tempfile.TemporaryDirectory() as tmp:
     app.processEvents()
     print("GUI ready", window.size(), flush=True)
     assert not window.build.isEnabled()
+    for key, opener in zip(("game", "tools", "build", "play", "tools", "update"),
+                           [*window.tiles, window.preferences, window.update_action]):
+        opener.setFocus()
+        window.pads.dispatch(window, "confirm")
+        assert window.pages.currentWidget() is window.setup[key][0], key
+        if opener is window.update_action:
+            window.advanced.setFocus()
+            window.pads.dispatch(window, "confirm")
+            window.pads.dispatch(window, "back")
+            assert window.advanced.hasFocus()
+        if opener is window.preferences:
+            window.pads.dispatch(window, "confirm")
+            app.processEvents()
+            assert app.activePopupWidget()
+            window.pads.dispatch(app.activePopupWidget(), "back")
+            app.processEvents()
+            assert not app.activePopupWidget()
+        window.pads.dispatch(window, "back")
+        assert window.pages.currentWidget() is window.home and opener.hasFocus(), key
+    for ps in (False, True):
+        show_prompts(window.pad_hint, ps, True, True)
+        assert not window.pad_hint.text() and not window.pad_hint.pixmap().isNull()
+        assert ("Square" if ps else "X Select") in window.pad_hint.accessibleName()
+        show_prompts(window.pad_hint, ps, True, False)
+        assert "Jump" not in window.pad_hint.accessibleName()
+    window.pad_hint.clear()
+    print("PAD_NAVIGATION_PASS", flush=True)
     window.check(tmp)
     wait(lambda: window.process is None)
     assert not window.build.isEnabled()
@@ -267,11 +295,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The Builder only offers its update. An older game build is not rebuilt without a click either.
     old, new = "v0.1.1-alpha.52", "v0.1.1-alpha.53"
-    (args.out / "wondershot_version.txt").write_text(f"version={old}\ngame={game}\nfiles=copy\n", encoding="utf-8")
+    (args.out / "wondershot_version.txt").write_text(f"version=v0.1.1-alpha.51\ngame={game}\nfiles=copy\n", encoding="utf-8")
     found = (temp / "Builder.AppImage", (new, "url", 1, "digest"))
     with patch.object(launcher, "find_update", return_value=found), patch.object(launcher, "install") as install, \
          patch.object(launcher, "restart") as restart:
-        window = gui.Builder(launcher, args, new, True)
+        window = gui.Builder(launcher, args, old, True)
         window.show()
         wait(lambda: window.found is not None and window.process is None)
         assert window.pages.currentWidget() is window.home and not window.busy and window.build.text() == "UPDATE WONDERSHOT"
@@ -288,13 +316,45 @@ with tempfile.TemporaryDirectory() as tmp:
         assert gui.Cues.on
         window.settings_action.setFocus()
         assert ring(window.settings_action) and window.preferences.property("cues") is True
+        found[0].write_bytes(b"previous")
         window.update_action.click()
+        assert window.primary_update.isVisible() and window.primary_update.text().replace("&&", "&") == "Update Builder & Game"
+        window.advanced.click()
         assert window.update_button.isVisible()
         assert window.game_update.isVisible()
-        with patch.object(window, "start") as start:
+        with patch.object(window, "download", return_value=True) as stage, patch.object(window, "start") as start:
             window.game_update.click()
+            stage.assert_called_once()
             start.assert_called_once()
+            window.clear_game_image()
         install.assert_not_called()
+
+        with patch.object(window, "download", return_value=True):
+            window.go_back()
+            window.primary_update.click()
+            image, token = restart.call_args.args
+            assert image == found[0]
+            with patch.dict(os.environ, WONDER_UPDATE_TICKET=token):
+                plan = launcher.take_ticket(window.config)
+                assert plan == window.update_plan(new)
+                assert launcher.take_ticket(window.config) is None
+            restart.reset_mock()
+            window.advanced.click()
+
+        def replace_image(image, update, progress):
+            staged = image.with_suffix(".tmp")
+            staged.write_bytes(b"replacement")
+            os.replace(staged, image)
+
+        install.side_effect = replace_image
+        restart.side_effect = OSError("exec failed")
+        with patch.object(gui.QMessageBox, "warning") as warning, patch.object(window, "start") as start:
+            window.update_builder(window.update_plan(new))
+            assert "exec failed" in warning.call_args.args[2]
+            assert found[0].read_bytes() == b"previous" and not list(window.config.glob(".resume-*"))
+            start.assert_not_called()
+        restart.side_effect = None
+        restart.reset_mock()
 
         # The dialog: empty until the first percentage, then one number for the bar and the label.
         dialog = gui.UpdateWindow(window, gui.Update(window, *found))

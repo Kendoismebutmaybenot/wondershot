@@ -113,8 +113,14 @@ public partial class MainWindow : Window
         RefreshInstalled();
         homeFocus = ReadStamp(outDir) == null ? GameTile : InstallTile;
         Closed += (_, _) => controller?.Dispose();
-        Loaded += (_, _) => { Page("home"); StartController(); };
-        CheckForUpdate();
+        var handoff = TakeHandoff();
+        Loaded += (_, _) =>
+        {
+            Page("home");
+            StartController();
+            if (handoff != null) Resume(handoff);
+            else CheckForUpdate();
+        };
     }
 
     static string AppVersion()
@@ -237,7 +243,8 @@ public partial class MainWindow : Window
 
     void Back()
     {
-        if (building || updatingBuilder || view == "home") return;
+        if (building || updatingBuilder || waiting != null || view == "home") return;
+        if (view == "error") currentUpdate = null;
         var (page, control) = history.TryPop(out var entry) ? entry : ("home", homeFocus);
         Page(page, control, true);
     }
@@ -299,6 +306,7 @@ public partial class MainWindow : Window
         mine.Finished += why => Dispatcher.Invoke(() =>
         {
             if (mine != checker || why == "cancelled") return;
+            checker = null;
             if (verdict != null && verdict.StartsWith("ok "))
             {
                 gameOk = true;
@@ -312,6 +320,7 @@ public partial class MainWindow : Window
                 steps[0].Sub = "Choose your copy";
             }
             RefreshBuildButton();
+            if (waiting != null) Resume(waiting);
         });
         mine.Start();
     }
@@ -529,7 +538,7 @@ public partial class MainWindow : Window
         view = which;
         HomeButton.Visibility = which == "home" || building || updatingBuilder ? Visibility.Collapsed : Visibility.Visible;
         HomePage.Visibility = Visible(which == "home");
-        SetupPage.Visibility = Visible(which is "game" or "files" or "tools" or "prepare" or "install" or "update" or "settings");
+        SetupPage.Visibility = Visible(which is "game" or "files" or "tools" or "prepare" or "install" or "update" or "advanced" or "settings");
         BuildPage.Visibility = Visible(which == "build");
         ErrorPage.Visibility = Visible(which == "error");
         GameFields.Visibility = Visible(which is "game" or "files");
@@ -539,15 +548,20 @@ public partial class MainWindow : Window
         WorkspaceCard.Visibility = Visible(which == "tools");
         BuildFields.Visibility = Visible(which == "prepare");
         InstallFields.Visibility = Visible(which == "install");
-        UpdateFields.Visibility = Visible(which == "update");
+        UpdateFields.Visibility = Visible(which is "update" or "advanced");
+        UpdateSummary.Visibility = Visible(which == "update");
+        AdvancedFields.Visibility = Visible(which == "advanced");
         SetupTitle.Text = which switch
         {
             "game" => "Your Game", "files" => "Your Game · Files", "tools" => "Build Tools", "prepare" => "Build",
-            "settings" => "Settings", "install" => "Play", "update" => "Update", _ => "",
+            "advanced" => "Advanced updates", "settings" => "Settings", "install" => "Play", "update" => "Update", _ => "",
         };
         Control focus = which switch
         {
             "home" => homeFocus ?? GameTile, "game" => ChooseGameFolder, "files" => FilesLink,
+            "update" => PrimaryUpdate.Visibility == Visibility.Visible ? PrimaryUpdate : AdvancedButton,
+            "advanced" when GameUpdateButton.Visibility == Visibility.Visible => GameUpdateButton,
+            "advanced" when BuilderUpdateButton.Visibility == Visibility.Visible => BuilderUpdateButton,
             "settings" => WorkspaceChoice, "tools" => Dlss,
             "prepare" when BuildButton.IsEnabled => BuildButton,
             "build" when building => CancelButton, "build" => ReadyPlay,
@@ -566,6 +580,7 @@ public partial class MainWindow : Window
 
     void BackToBuild()
     {
+        currentUpdate = null;
         steps[1].Sub = tools == null ? "Tools missing" : "Compiler and libraries";
         RefreshBuildButton();
         Page("prepare");
@@ -607,7 +622,8 @@ public partial class MainWindow : Window
 
     void StartBuild(params string[] extra)
     {
-        if (tools == null || game == null || !gameOk || updatingBuilder || !DeleteCacheButton.IsEnabled) return;
+        if (tools == null || game == null || !gameOk || building || updatingBuilder || !DeleteCacheButton.IsEnabled) return;
+        if (currentUpdate == null && !GameClosed()) return;
         var work = BuildWorkspace();
         var args = new List<string> { "--game", game, "--out", outDir, "--work", work, "--game-files", FilesChoice() };
         if (Dlss.IsChecked == true) args.Add("--accept-nvidia-license");
@@ -725,6 +741,13 @@ public partial class MainWindow : Window
     void OnFinished(string? why)
     {
         building = false;
+        if (why == null && currentUpdate is { } plan &&
+            (AppVersion() != plan.Builder || ToolsVersion() != plan.Target ||
+             ReadStamp(plan.Install)?.GetValueOrDefault("version") != plan.Target ||
+             builtFolder != null && !SamePath(plan.Install, builtFolder)))
+            why = "The installed versions could not be verified. Retry the game update.";
+        if (why == null || why == "cancelled") currentUpdate = null;
+        RetryGame.Visibility = Visible(currentUpdate != null);
         try { if (why != null && why != "cancelled") logFile?.WriteLine("-- stopped: " + why); } catch (IOException) { }
         CloseLogFile();
         if (why == "cancelled") { Bar.Stop(); BackToBuild(); return; }
@@ -869,6 +892,7 @@ public partial class MainWindow : Window
         if ((remoteUpdate || outdated) && tools != null && !gameOk)
             GameUpdateStatus.Text += " Choose your game to continue.";
         BuilderUpdateStatus.Text = builderUpdateTag != null ? $"{builderUpdateTag} is available." : "No Builder update is available.";
+        RefreshUpdates(version, stamp != null);
         var pending = builderUpdateTag ?? (remoteUpdate ? updateTag :
             stamp != null && VersionKey(version) != null && Newer(have, version) ? have : null);
         if (Environment.GetEnvironmentVariable("RECOMPLAUNCHER") == "1") pending = null;
@@ -933,7 +957,12 @@ public partial class MainWindow : Window
         };
         asker.Finished += why => Dispatcher.BeginInvoke(() =>
         {
-            if (why != null || answer == null || answer.StartsWith("unknown")) return;
+            if (why != null || answer == null || answer.StartsWith("unknown"))
+            {
+                checkFailed = true;
+                RefreshBuildButton();
+                return;
+            }
             checkSucceeded = true;
             if (builderTag != null && Newer(builderTag, AppVersion()))
             {
@@ -953,20 +982,18 @@ public partial class MainWindow : Window
 
     void GameUpdate_Click(object sender, RoutedEventArgs e)
     {
-        if (building || updatingBuilder) return;
-        if (!gameOk || game == null)
-        {
-            Page("game");
-            return;
-        }
-        if (GameUpdateButton.Tag is true && updateTag != null && updateUrl != null && Newer(updateTag, ToolsVersion()))
-            StartBuild("--update-to", updateTag, "--update-url", updateUrl);
-        else Rebuild();
+        if (Managed || building || updatingBuilder) return;
+        if (!gameOk || game == null) { Page("game"); return; }
+        if (ReadStamp(outDir) == null) { Rebuild(); return; }
+        RunUpdate(false);
     }
 
-    void BuilderUpdate_Click(object sender, RoutedEventArgs e)
+    void BuilderUpdate_Click(object sender, RoutedEventArgs e) => BeginBuilderUpdate(null);
+
+    void BeginBuilderUpdate(UpdatePlan? plan)
     {
-        if (tools == null || builderUpdateTag == null || building || updatingBuilder) return;
+        if (Managed || tools == null || builderUpdateTag == null || building || updatingBuilder) return;
+        UpdatePhase.Text = $"Downloading Builder {builderUpdateTag}…";
         updatingBuilder = true;
         SetupPage.IsEnabled = false;
         HomeButton.IsEnabled = false;
@@ -979,7 +1006,7 @@ public partial class MainWindow : Window
         {
             if (line.StartsWith("@@builder-ready ")) exe = line[16..];
             else if (line.StartsWith("@@builder-progress "))
-                Dispatcher.BeginInvoke(() => BuilderUpdateButton.Content = line["@@builder-progress ".Length..]);
+                Dispatcher.BeginInvoke(() => UpdatePhase.Text = line["@@builder-progress ".Length..]);
         };
         updater.Finished += why => Dispatcher.BeginInvoke(() =>
         {
@@ -987,7 +1014,7 @@ public partial class MainWindow : Window
             {
                 try
                 {
-                    BuilderUpdate.Start(exe, AppContext.BaseDirectory);
+                    BuilderUpdate.Start(exe, AppContext.BaseDirectory, plan == null ? null : JsonSerializer.Serialize(plan));
                     updatingBuilder = false;
                     Close();
                     return;
@@ -995,6 +1022,7 @@ public partial class MainWindow : Window
                 catch (Exception ex) when (ex is IOException or Win32Exception) { why = ex.Message; }
             }
             updatingBuilder = false;
+            UpdatePhase.Text = "Builder update stopped.";
             SetupPage.IsEnabled = true;
             HomeButton.IsEnabled = true;
             BuilderUpdateButton.IsEnabled = true;

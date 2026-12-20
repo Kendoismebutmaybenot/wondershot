@@ -5,7 +5,7 @@ namespace WondershotBuilder;
 
 static class BuilderUpdate
 {
-    public static void Start(string downloadedExe, string installFolder)
+    public static void Start(string downloadedExe, string installFolder, string? resume = null)
     {
         var source = Path.GetDirectoryName(Path.GetFullPath(downloadedExe))!;
         var python = Path.Combine(source, "tools", "python", "python.exe");
@@ -19,6 +19,7 @@ static class BuilderUpdate
         foreach (var arg in new[] { "-I", "-u", "-X", "utf8", script, "--target", installFolder,
                                    "--wait-pid", Environment.ProcessId.ToString() })
             info.ArgumentList.Add(arg);
+        if (resume != null) info.Environment["WONDER_UPDATE_PLAN"] = resume;
         using var started = Process.Start(info);
         if (started == null) throw new IOException("The Builder updater could not be started.");
     }

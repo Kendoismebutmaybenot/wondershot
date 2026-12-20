@@ -147,13 +147,57 @@ def update_now(have):
         print(f"Update failed ({exc}). Continuing with {have}.", file=sys.stderr)
 
 
-def restart(image):
+def restart(image, ticket=None):
     env = dict(os.environ)
+    if ticket:
+        env["WONDER_UPDATE_TICKET"] = ticket
     if not os.path.ismount(APPDIR):
         env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
     for key in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "WONDERSHOT_TOOLS", "LONGSHOT_TOOLS"):
         env.pop(key, None)
-    os.execve(image, [str(image), *(arg for arg in sys.argv[1:] if arg != "--update")], env)
+    args = [arg for arg in sys.argv[1:] if arg != "--update"]
+    os.execve(image, [str(image), *args], env)
+
+
+def save_ticket(config, plan):
+    import secrets
+    token = secrets.token_hex(16)
+    config.mkdir(mode=0o700, exist_ok=True, parents=True)
+    path = config / (".resume-" + token)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as output:
+        json.dump(dict(plan, created=time.time()), output)
+    return token
+
+
+def take_ticket(config):
+    token = os.environ.pop("WONDER_UPDATE_TICKET", "")
+    if not re.fullmatch("[0-9a-f]{32}", token) or os.getenv("RECOMPLAUNCHER") == "1":
+        return None
+    path = config / (".resume-" + token)
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "r") as stream:
+            info = os.fstat(stream.fileno())
+            if (info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode)
+                    or info.st_mode & 0o077 or info.st_size > 65536):
+                return None
+            path.unlink()  # Only the successful unlinker may consume the ticket.
+            plan = json.load(stream)
+            if isinstance(plan, dict) and 0 <= time.time() - plan.pop("created") < 7200:
+                return plan
+    except (OSError, KeyError, ValueError, TypeError):
+        pass
+    return None
+
+
+def game_running(folder):
+    target = (folder / "wonder").resolve()
+    for entry in Path("/proc").glob("[0-9]*/exe"):
+        try:
+            if entry.samefile(target):
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def relink(folder, game=None, check_only=False):
@@ -247,6 +291,10 @@ def main():
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import wonder_gui
         return wonder_gui.run(sys.modules[__name__], a, have, updates)
+    if os.getenv("WONDER_UPDATE_TICKET"):
+        # A desktop resume must never fall through to the command-line play path.
+        print("Reopen the Builder on the desktop to finish updating the game.", file=sys.stderr)
+        return 1
     if a.update:
         update_now(have)
     resume = not a.game and (a.play or (folder / "wondershot_version.txt").is_file())

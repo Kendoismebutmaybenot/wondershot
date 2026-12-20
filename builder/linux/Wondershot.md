@@ -42,7 +42,11 @@ The Linux preview still needs gameplay, internet multiplayer and HDR display tes
 
 ## Updates
 
-Extract the Linux ZIP first or use the standalone AppImage. Keep the AppImage in a writable folder you own. The desktop interface checks GitHub for newer releases, including alphas. Open **Update** in the HOME dock and click **Update Builder app** when it is available. The Builder downloads the standalone Linux AppImage, verifies the size and SHA-256 against GitHub's release metadata, replaces itself and reopens. From the command line, add `--update`.
+Extract the Linux ZIP first or use the standalone AppImage. Keep the AppImage in a writable folder you own. The desktop interface checks GitHub for newer releases, including alphas. Open **Update** in the HOME dock. Choose **Update Builder & Game** when both are older, or the single available action. **Advanced** lets you update either one separately. Close the game before rebuilding and keep your original game files available. Under RecompLauncher use its update controls.
+
+The desktop Builder verifies the AppImage against the release size and SHA-256. A combined update replaces the image, reopens the Builder and resumes the incremental build only for the selected installation and version. The local ticket expires in two hours and can only be used once. If only the game build fails, use **Retry game update**. Play stays a separate action.
+
+Use the D-pad or left stick to navigate, A or Cross to select and B or Circle to go back. During a build, A or Cross makes the lead runner jump, X or Square selects, and B or Circle asks to cancel. The Builder uses the desktop motion preference. You can also start it with `WONDERSHOT_REDUCED_MOTION=1`.
 
 ## Read from the .nup
 
@@ -66,7 +70,7 @@ If the `.nup` was **not** inside the folder when you built (the game then rememb
 
 Saves, settings, caches and the add-on content are not touched. A different `.nup` (another game version) is refused: use **Rebuild** for that. To build again by hand, point `--game` at the `.nup` in its new place and pass `--game-files direct` again.
 
-After a Builder update, open **Update** on HOME and choose **Update Wondershot** if your game build is older. On the command line, `--play` rebuilds an older game build from the original dump path and game-files setting before playing. Keep the original dump available. If you moved it, run with `--game` and the original `--out` to set the new path. Updates leave saves in place.
+On the command line, use `--update` for a Builder update. As before, `--play` rebuilds an older game build from the original dump path and game-files setting before playing. Keep the original dump available. If you moved it, run with `--game` and the original `--out` to set the new path. Updates leave saves in place.
 
 If GitHub is unavailable, the installed Builder still works. Use `--no-update` to skip the update check and the automatic rebuild for one launch. Input validation with `--check` always works offline.
 

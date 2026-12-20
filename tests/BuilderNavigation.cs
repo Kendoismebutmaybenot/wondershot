@@ -106,6 +106,13 @@ public partial class MainWindow
                     await Task.Delay(35);
                     Check(view == (string)tile.Tag, mode + " " + tile.Name);
                     log.Add(mode + " " + view);
+                    if (tile == DockUpdate)
+                    {
+                        Click(AdvancedButton);
+                        Check(view == "advanced", "advanced");
+                        Return();
+                        Check(view == "update" && AdvancedButton.IsKeyboardFocused, "advanced return");
+                    }
                     if (tile == InstallTile || tile == PrepareTile || tile == ToolsTile)
                     {
                         var link = Descendants<Button>(SetupPage).First(b => b.IsVisible && b.Tag is "prepare" or "game");

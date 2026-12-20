@@ -205,6 +205,7 @@ def main():
     args = parser.parse_args()
     source = Path(__file__).resolve().parents[2]
     target = Path(args.target).resolve()
+    plan = os.environ.pop('WONDER_UPDATE_PLAN', None)
     try:
         with subprocess.Popen([str(source / 'WondershotBuilder.exe'), '--update-progress'],
                               stdin=subprocess.PIPE, text=True) as viewer:
@@ -230,7 +231,15 @@ def main():
             pass  # A cleanup problem must not prevent the updated Builder from reopening.
         # The reopened Builder removes this temporary download after we exit.
         (source / 'builder_update_target.txt').write_text(str(target), encoding='utf-8')
-        subprocess.Popen([str(exe), '--cleanup-builder-update', str(source), str(os.getpid())], cwd=target)
+        env = os.environ.copy()
+        if plan and env.get('RECOMPLAUNCHER') != '1':
+            # Only this child receives the random ticket. Normal starts never resume.
+            import uuid
+            ticket = uuid.uuid4().hex
+            with (target / ('.resume-' + ticket)).open('x', encoding='utf-8') as stream:
+                stream.write(plan)
+            env['WONDER_UPDATE_TICKET'] = ticket
+        subprocess.Popen([str(exe), '--cleanup-builder-update', str(source), str(os.getpid())], cwd=target, env=env)
     except Exception as error:
         log = source / 'builder-update.log'
         log.write_text(traceback.format_exc(), encoding='utf-8')
