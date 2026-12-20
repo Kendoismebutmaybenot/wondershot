@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -36,6 +37,34 @@ public sealed class BuildTrack : FrameworkElement
         if (!active || Jumping || ReducedMotion) return;
         jumpAt = clock.Elapsed.TotalSeconds;
         InvalidateVisual();
+    }
+    // The lead runner, as last drawn: a click on him jumps like A or Cross. Elsewhere the track lets clicks through.
+    Rect lead = Rect.Empty;
+    internal Rect Lead => lead;
+
+    protected override HitTestResult? HitTestCore(PointHitTestParameters hit) =>
+        active && Clickable().Contains(hit.HitPoint) ? new PointHitTestResult(this, hit.HitPoint) : null;
+
+    Rect Clickable()
+    {
+        var area = lead;
+        if (!area.IsEmpty) area.Inflate(4, 4);
+        return area;
+    }
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        if (!active || !Clickable().Contains(e.GetPosition(this))) return;
+        Jump();
+        e.Handled = true;
+    }
+
+    protected override void OnQueryCursor(QueryCursorEventArgs e)
+    {
+        base.OnQueryCursor(e);
+        e.Cursor = Cursors.Hand;
+        e.Handled = true;
     }
     const double MaxLead = .12, EaseSeconds = 40, BeforeFinish = .999;
     bool ReducedMotion => !Motion.Enabled;
@@ -152,6 +181,7 @@ public sealed class BuildTrack : FrameworkElement
     protected override void OnRender(DrawingContext drawing)
     {
         base.OnRender(drawing);
+        lead = Rect.Empty;
         if (ActualWidth < 180 || ActualHeight < 125) return;
         var now = clock.Elapsed.TotalSeconds;
         var motion = !ReducedMotion;
@@ -205,7 +235,9 @@ public sealed class BuildTrack : FrameworkElement
             // Descend to the sill without rescaling the pixel grid.
             var approach = Math.Clamp((center - finish) / DoorCenter, 0, 1);
             var feet = top - Math.Round(offset + rise) + Math.Round(8 * approach);
-            drawing.DrawImage(Poses[row, pose], new Rect(center - Cell, feet - 2 * Cell, 2 * Cell, 2 * Cell));
+            var sprite = new Rect(center - Cell, feet - 2 * Cell, 2 * Cell, 2 * Cell);
+            if (row == 0 && active) lead = sprite;
+            drawing.DrawImage(Poses[row, pose], sprite);
             // The extended hand in the two long strides was only touching the
             // wrist at one corner. Keep a continuous bent arm on the pixel grid.
             if (row == 3 && pose is 1 or 3)

@@ -194,11 +194,30 @@ class BuildTrack(QWidget):
         self.shown = self.reported = 0.0
         self.active = self.won = False
         self.start = self.started_at = self.won_at = 0.0
+        self.lead = QRectF()   # (the lead runner as last drawn: a click on him jumps like A or Cross)
+        self.setMouseTracking(True)
 
     def jump(self):
         if self.active and not self.reduced and self.clock() - self.jump_at >= .46:
             self.jump_at = self.clock()
             self.update()
+
+    def on_lead(self, pos):
+        return self.active and not self.lead.isEmpty() and self.lead.adjusted(-4, -4, 4, 4).contains(pos)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.on_lead(event.position()):
+            self.jump()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.on_lead(event.position()):
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        super().mouseMoveEvent(event)
 
     def begin(self):
         self.jump_at = -math.inf
@@ -274,6 +293,7 @@ class BuildTrack(QWidget):
         super().hideEvent(event)
 
     def paintEvent(self, event):
+        self.lead = QRectF()
         if self.width() < 180:
             return
         painter = QPainter(self)
@@ -329,8 +349,10 @@ class BuildTrack(QWidget):
             if jumping:
                 pose = 5
             feet = top - hop + round(8 * approach) - (round(4 * 23 * t * (1 - t)) if jumping else 0)
-            painter.drawPixmap(QRectF(center - cell, feet - 2 * cell, 2 * cell, 2 * cell),
-                               self.atlas, QRectF(pose * cell, row * cell, cell, cell))
+            sprite = QRectF(center - cell, feet - 2 * cell, 2 * cell, 2 * cell)
+            if row == 0 and self.active:
+                self.lead = sprite
+            painter.drawPixmap(sprite, self.atlas, QRectF(pose * cell, row * cell, cell, cell))
             # Keep the extended wrist connected on the two long strides.
             if row == 3 and pose in (1, 3):
                 lime = QColor("#9df249")

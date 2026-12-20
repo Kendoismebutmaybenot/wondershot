@@ -1,0 +1,104 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+
+namespace WondershotBuilder;
+
+sealed class PadPicker : Window
+{
+    readonly ListBox list = new() { FontSize = 16, DisplayMemberPath = "Label" };
+    readonly TextBlock path = new() { Margin = new Thickness(0,0,0,12) };
+    readonly bool files;
+    string? current, selection;
+    record Entry(string Label, string? Full);
+
+    internal static string? Choose(Window owner, string title, bool files, string? start)
+    {
+        var picker = new PadPicker(owner, title, files);
+        var opener = Keyboard.FocusedElement;
+        picker.Browse(Directory.Exists(start) ? start : File.Exists(start) ? Path.GetDirectoryName(start) : null);
+        picker.ShowDialog();
+        opener?.Focus();
+        return picker.selection;
+    }
+
+    PadPicker(Window owner, string title, bool files)
+    {
+        this.files = files;
+        Owner = owner;
+        Title = title;
+        ShowInTaskbar = false;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Width = Math.Min(owner.ActualWidth, 680);
+        Height = Math.Min(owner.ActualHeight, 510);
+        Background = new SolidColorBrush(Color.FromRgb(45,45,48));
+        var panel = new DockPanel { Margin = new Thickness(20) };
+        DockPanel.SetDock(path, Dock.Top);
+        panel.Children.Add(path);
+        Content = panel;
+        panel.Children.Add(list);
+        list.MouseDoubleClick += (_, _) => ChooseEntry();
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) Close();
+            else if (e.Key == Key.Enter) ChooseEntry();
+            else return;
+            e.Handled = true;
+        };
+        Loaded += (_, _) => { Motion.Enter(panel, true); list.Focus(); };
+    }
+
+    void Browse(string? folder)
+    {
+        var rows = new List<Entry>();
+        try
+        {
+            if (folder == null)
+                rows.AddRange(Directory.GetLogicalDrives().Select(d => new Entry(d,d)));
+            else
+            {
+                rows.Add(new Entry("?  Parent folder", Directory.GetParent(folder)?.FullName));
+                if (!files) rows.Add(new Entry("Select this folder", folder));
+                rows.AddRange(Directory.EnumerateDirectories(folder).Order().Select(d => new Entry(Path.GetFileName(d) + "  ?", d)));
+                if (files) rows.AddRange(Directory.EnumerateFiles(folder, "*.nup").Order().Select(f => new Entry(Path.GetFileName(f), f)));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (IsLoaded) Prompt.Show(this, e.Message);
+            else Browse(null);
+            return;
+        }
+        current = folder;
+        path.Text = folder ?? "Drives";
+        list.ItemsSource = rows;
+        list.SelectedIndex = 0;
+        list.ScrollIntoView(list.SelectedItem);
+        Motion.Enter(list, true);
+    }
+
+    void ChooseEntry()
+    {
+        if (list.SelectedItem is not Entry entry) return;
+        if (entry.Full != null && (entry.Full == current || files && File.Exists(entry.Full)))
+        {
+            selection = entry.Full;
+            Close();
+        }
+        else Browse(entry.Full);
+    }
+
+    internal bool Handle(PadKey key)
+    {
+        if (key == PadKey.Confirm) ChooseEntry();
+        else if (list.Items.Count > 0)
+        {
+            int step = key switch { PadKey.Up => -1, PadKey.Down => 1, PadKey.Left => -10, _ => 10 };
+            list.SelectedIndex = Math.Clamp(list.SelectedIndex + step, 0, list.Items.Count - 1);
+            list.ScrollIntoView(list.SelectedItem);
+        }
+        return true;
+    }
+}

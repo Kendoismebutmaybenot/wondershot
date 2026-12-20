@@ -341,7 +341,7 @@
                     <TextBlock x:Name="DoneWarnText" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,4,0,0" FontSize="13" Foreground="#FFCC90"/>
                 </StackPanel>
                 <StackPanel Grid.Row="1" Margin="0,7,0,10">
-                    <local:BuildTrack x:Name="Bar" Height="125" Margin="0,-67,0,0" IsHitTestVisible="False" AutomationProperties.Name="Build progress illustration"/>
+                    <local:BuildTrack x:Name="Bar" Height="125" Margin="0,-67,0,0" AutomationProperties.Name="Build progress illustration"/>
                     <DockPanel Margin="0,4,0,0">
                         <TextBlock x:Name="BarEta" DockPanel.Dock="Right" FontSize="13" Foreground="{StaticResource DimBrush}"/>
                         <TextBlock x:Name="BarPercent" FontSize="14" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
@@ -379,6 +379,7 @@
                 <ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition/>
             </Grid.ColumnDefinitions>
             <Border Grid.ColumnSpan="3" VerticalAlignment="Top" Height="1" Background="#424245"/>
+            <TextBlock Grid.Column="1" x:Name="PadPrompts" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             <TextBlock x:Name="VersionText" Foreground="{StaticResource DimBrush}" FontSize="12" VerticalAlignment="Center"/>
             <TextBlock Grid.Column="2" TextTrimming="CharacterEllipsis" Margin="10,0,0,0" Text="Built locally from your own game" Foreground="{StaticResource DimBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
                        ToolTip="Not affiliated with or endorsed by Nintendo. Your own copy is used locally on your PC."/>

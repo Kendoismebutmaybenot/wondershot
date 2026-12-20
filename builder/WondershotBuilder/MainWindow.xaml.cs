@@ -112,7 +112,8 @@ public partial class MainWindow : Window
         else if (game != null) UseGame(game);
         RefreshInstalled();
         homeFocus = ReadStamp(outDir) == null ? GameTile : InstallTile;
-        Loaded += (_, _) => Page("home");
+        Closed += (_, _) => controller?.Dispose();
+        Loaded += (_, _) => { Page("home"); StartController(); };
         CheckForUpdate();
     }
 
@@ -212,6 +213,12 @@ public partial class MainWindow : Window
 
     void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Enter && Keyboard.FocusedElement is ComboBox box && !box.IsDropDownOpen)
+        {
+            box.IsDropDownOpen = true;
+            e.Handled = true;
+            return;
+        }
         if (e.Key != Key.Escape || building || updatingBuilder || view == "home") return;
         if (WorkspaceChoice.IsDropDownOpen) return;
         if (!e.IsRepeat) Back();
@@ -256,13 +263,17 @@ public partial class MainWindow : Window
     void ChooseFolder_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFolderDialog { Title = "Choose the folder with your game's exefs and romfs" };
-        if (dialog.ShowDialog(this) == true) UseGame(dialog.FolderName);
+        var chosen = controllerClick ? PadPicker.Choose(this, dialog.Title, false, game) :
+            dialog.ShowDialog(this) == true ? dialog.FolderName : null;
+        if (chosen != null) UseGame(chosen);
     }
 
     void ChooseNup_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog { Title = "Choose your game's .nup file", Filter = "Nintendo Switch 2 update package (*.nup)|*.nup|All files|*.*" };
-        if (dialog.ShowDialog(this) == true) UseGame(dialog.FileName);
+        var chosen = controllerClick ? PadPicker.Choose(this, dialog.Title, true, game) :
+            dialog.ShowDialog(this) == true ? dialog.FileName : null;
+        if (chosen != null) UseGame(chosen);
     }
 
     void UseGame(string path)
@@ -374,9 +385,16 @@ public partial class MainWindow : Window
     void ChangeOut_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFolderDialog { Title = "Choose where Wondershot goes" };
-        if (dialog.ShowDialog(this) != true) return;
+        var chosen = controllerClick ? PadPicker.Choose(this, dialog.Title, false, outDir) :
+            dialog.ShowDialog(this) == true ? dialog.FolderName : null;
+        if (chosen == null) return;
         var before = outDir;
-        outDir = InstallFolder(dialog.FolderName);
+        try { outDir = InstallFolder(chosen); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Prompt.Show(this, ex.Message);
+            return;
+        }
         OutText.Text = outDir;
         RefreshWorkspacePath();
         // A direct-read install keeps its choice, and one holding its own .nup (moved, or copied) builds from that .nup
@@ -536,6 +554,8 @@ public partial class MainWindow : Window
             _ => HomeButton,
         };
         if (which == "home") RefreshBuildButton();
+        if (controller != null) controller.Building = building;
+        controller?.ReleaseFirst();
         Motion.Enter(Body);
         if (returning && opener is { IsEnabled: true, Visibility: Visibility.Visible }) focus = opener;
         Body.UpdateLayout();
@@ -859,7 +879,7 @@ public partial class MainWindow : Window
         else if (checkSucceeded && view == "home" && alerted != pending)
         {
             alerted = pending;
-            UpdateAlert.Content = $"Update available ? {pending}";
+            UpdateAlert.Content = $"Update available · {pending}";
             UpdateAlert.Visibility = Visibility.Visible;
             Motion.Enter(UpdateAlert, true);
             try { File.WriteAllText(AlertPath, pending); }
@@ -998,7 +1018,16 @@ public partial class MainWindow : Window
         if (!File.Exists(exe)) { Prompt.Show(this, "wonder.exe is not in " + folder, "Wondershot Builder"); return; }
         var psi = new ProcessStartInfo(exe) { WorkingDirectory = folder, UseShellExecute = false };
         if (openMenu) psi.Environment["WONDER_MENU_AT_START"] = "1";
-        Process.Start(psi);
+        try
+        {
+            if (launched is { HasExited: false }) return;
+            launched = Process.Start(psi);
+            if (launched == null) return;
+            controller?.Dispose();
+            launched.Exited += (_, _) => Dispatcher.BeginInvoke(() => { if (IsLoaded) StartController(); });
+            launched.EnableRaisingEvents = true;
+        }
+        catch (Win32Exception ex) { Prompt.Show(this, ex.Message); }
     }
 
     void OpenFolder_Click(object sender, RoutedEventArgs e)

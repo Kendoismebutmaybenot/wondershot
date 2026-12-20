@@ -91,7 +91,7 @@ def pack(tar, deps, version):
                                      "requirements.txt", "builder/linux/linux_tools.py"], cwd=ROOT).decode().split("\0")
     art = {"builder/art/" + name for name in ("game.png", "tools.png", "build.png", "play.png", "runner.png", "castle.png", "victory-flag.png")}
     for p in sorted(set(paths) | art | {"builder/linux/wondershot.py", "builder/linux/wonder_gui.py",
-                                       "builder/linux/wonder_home.py", "builder/setup/wonder.bmp",
+                                       "builder/linux/wonder_home.py", "builder/linux/wonder_pad.py", "builder/setup/wonder.bmp",
                                        "host/wonder_online/linux_http.inc", "scripts/linux/wonder_online_archive.py"}):
         if not p or p.startswith(("third_party/sdl2/", "scripts/linux/wonder_appimage.py")):
             continue

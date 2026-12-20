@@ -94,6 +94,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert window.bar.reported == .94 and "files" not in window.percent.text()
     window.bar.stop()
     window.process = None
+    # A click on the lead runner jumps like A or Cross; a click beside him does nothing.
+    track = gui.BuildTrack()
+    track.resize(700, 125)
+    track.reduced = False
+    track.begin()
+    track.report(.75)
+    track.grab()
+    assert not track.lead.isEmpty()
+
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    def press(point):
+        gui.QApplication.sendEvent(track, QMouseEvent(QEvent.MouseButtonPress, point, track.mapToGlobal(point),
+                                                      Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+    press(track.lead.center() - QPointF(40, 0))
+    assert track.jump_at == float("-inf")
+    press(track.lead.center())
+    assert track.jump_at > float("-inf")
+    track.stop()
     print("PROGRESS_PASS", flush=True)
     (args.out / "wonder.exe").touch()
     window.build.click()
@@ -256,6 +276,18 @@ with tempfile.TemporaryDirectory() as tmp:
         wait(lambda: window.found is not None and window.process is None)
         assert window.pages.currentWidget() is window.home and not window.busy and window.build.text() == "UPDATE WONDERSHOT"
         install.assert_not_called()
+
+        def ring(widget):   # (the dock ring's top, where it is drawn over the empty area above the icon)
+            pixel = widget.grab().toImage().pixelColor(56, 1)
+            return pixel.alpha() > 100 and pixel.blue() > 200 and pixel.green() > 150
+        gui.Cues.show(False)   # (after a mouse click, a focused dock button shows its ring only on hover)
+        window.settings_action.setFocus()
+        assert window.settings_action.hasFocus() and not window.settings_action.underMouse()
+        assert not ring(window.settings_action) and window.settings_action.property("cues") is False
+        window.pads.dispatch(window, "left")
+        assert gui.Cues.on
+        window.settings_action.setFocus()
+        assert ring(window.settings_action) and window.preferences.property("cues") is True
         window.update_action.click()
         assert window.update_button.isVisible()
         assert window.game_update.isVisible()

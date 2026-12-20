@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QFrame, QVBoxLayou
                                QProgressBar, QPlainTextEdit, QMessageBox, QSizePolicy, QButtonGroup,
                                QDialog, QComboBox)
 
+from wonder_pad import Pads, Picker
 from wonder_home import BuildTrack, Cues, DockAction, Tile, MenuMotion
 
 STYLE = """
@@ -273,6 +274,7 @@ class Builder(QWidget):
         self.build_setup(saved)
         self.build_pages()
         self.motion = MenuMotion(self, self.bar.reduced)
+        self.pads = Pads(self, self.pad_hint)
         self.verdict("Waiting for your game")
         self.refresh()
         self.show_home()
@@ -497,6 +499,7 @@ class Builder(QWidget):
     def show_page(self, page, focus=None):
         self.pages.setCurrentWidget(page)
         self.preferences.setVisible(page is self.home)
+        self.pads.blocked = True
         self.motion.enter(page)
         if page is not self.home:
             self.alert.hide()
@@ -835,13 +838,22 @@ class Builder(QWidget):
         self.refresh_buttons()
 
     def choose(self, file):
+        if self.pads.clicking:
+            picker = Picker(self, file, Path(self.game) if self.game else Path.home())
+            if picker.exec():
+                self.check(picker.selection)
+            return
         path = (QFileDialog.getOpenFileName(self, "Choose your game", "", "Game dump (*.nup *.NUP)")[0]
                 if file else QFileDialog.getExistingDirectory(self, "Choose the folder with exefs and romfs"))
         if path:
             self.check(path)
 
     def change(self):
-        path = QFileDialog.getExistingDirectory(self, "Choose where Wondershot goes", str(self.folder.parent))
+        if self.pads.clicking:
+            picker = Picker(self, False, self.folder)
+            path = picker.selection if picker.exec() else None
+        else:
+            path = QFileDialog.getExistingDirectory(self, "Choose where Wondershot goes", str(self.folder.parent))
         if path:
             before, self.folder = self.folder, Path(path).resolve()
             # (the game's own .nup, put into the folder first so that both can be moved together)
@@ -1064,7 +1076,7 @@ class Builder(QWidget):
         if settings:
             env["WONDER_MENU_AT_START"] = "1"
         try:
-            subprocess.Popen([str(self.folder / "wonder")], cwd=self.folder, env=env, start_new_session=True)
+            self.pads.game = subprocess.Popen([str(self.folder / "wonder")], cwd=self.folder, env=env, start_new_session=True)
         except OSError as exc:
             QMessageBox.warning(self, "Could not start Wondershot", str(exc))
 
@@ -1094,6 +1106,7 @@ class Builder(QWidget):
         if self.process:
             self.process.kill()
             self.process.waitForFinished(2000)
+        self.pads.stop()
         event.accept()
 
 
