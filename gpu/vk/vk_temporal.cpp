@@ -49,6 +49,7 @@
 // RX_VK_DLSS_DEBUG=motion: the motion vectors shown instead of the picture (|x|, |y| over 16 px as red and green, the actors'
 // in it); =alternate: every other frame the game's own upscale (a test's reference beside the engine's). (The names are
 // DLSS's from before FSR came: they apply to every engine of the chain, FSR 3.1 on it too.)
+#include "vk_gprof.h"
 #include "vk_temporal.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 
@@ -70,9 +71,16 @@
 #include "longshot_env.h"
 #include "dlss_checks.h"
 #include "dlss_math.h"
+#include "wonder_coverage_jitter.h"
 #include "hidden_mesh.h"
 #include "pre_bloom.h"
 #include "temporal_jitter.h"
+#include "wonder_camera.h"
+#include "wonder_shape_replay.h"
+#include "shaders/wonder_shape_rigid_vert_spv.h"
+#include "shaders/wonder_shape_skin_vert_spv.h"
+#include "shaders/wonder_shape_frag_spv.h"
+#include "shaders/wonder_shape_debug_frag_spv.h"
 #include "upscaler_rows.h"
 #include "vk_dlss.h"
 #include "vk_draw.h"
@@ -164,6 +172,7 @@ bool temporal_hdr_input() { return pre_bloom_wanted(temporal_mode()); }
 namespace {
 
 struct Image {
+    VkImageUsageFlags extra = 0;
     VkImage image = VK_NULL_HANDLE;
     VmaAllocation memory = nullptr;
     VkImageView view = VK_NULL_HANDLE;
@@ -405,7 +414,7 @@ bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t w, uin
         destroy_image(im.image, im.memory);
         return im = {}, false;
     }
-    im.format = format, im.width = w, im.height = h;
+    im.format = format, im.width = w, im.height = h, im.extra = extra;
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};   // (UNDEFINED -> GENERAL, once)
     b.srcStageMask = VK_PIPELINE_STAGE_2_NONE, b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -1071,24 +1080,30 @@ struct WonderChain {
     unsigned settings = 0, generation = 0;
     int quality = -1, model = 0;
     bool valid = false, debug = false;
+    wonder_camera::Sample previous_camera{};
     unsigned missing = 0;
     uint64_t last = 0;
     float jitter[2]{};
-    Image previous, history, bias, tiles[2], pyramid[2][3];
+    Image previous, history, bias, tiles[2], pyramid[2][3], edgeAverage, edgeReference, edgeProof, edgePhases, edgeRayPhases, edgeRayProof;
+    bool phaseSeen[128]{};
+    bool edgeValid=false; float referenceJitter[2]{};
     VkDescriptorSetLayout set{};
     VkPipelineLayout layout{};
     VkPipeline pipeline{};
 } wc;
-std::atomic<unsigned> requested{}, supported{}, renderSize{}, cuts{}, phases{8};
+std::atomic<unsigned> requested{}, supported{}, renderSize{}, cuts{}, phases{8}, coverageJitter{};
 std::atomic<int> modelOverride{-1};
 constexpr unsigned presets[] = {13, 11, 12, 10};
 constexpr const char* qualities[] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance", "DLAA"};
 
+void wonder_shape_drop();
 void wonder_drop() {
+    wonder_shape_drop();
+    wc.edgeValid=false;
     for (auto& levels : wc.pyramid)
         for (auto& im : levels)
             drop_image(im);
-    for (auto* image : {&wc.previous, &wc.history, &wc.bias, &wc.tiles[0], &wc.tiles[1]})
+    for (auto* image : {&wc.previous, &wc.history, &wc.bias, &wc.tiles[0], &wc.tiles[1], &wc.edgeAverage, &wc.edgeReference, &wc.edgeProof, &wc.edgePhases, &wc.edgeRayPhases, &wc.edgeRayProof})
         drop_image(*image);
     wc.valid = false;
 }
@@ -1149,6 +1164,8 @@ void wonder_present(uint32_t w, uint32_t h) {
     }
     auto& m = wc.modes[wc.quality];
     phases = dlss_jitter_phases(m.width, m.height, w, h);
+    coverageJitter = wonder_coverage_jitter::pattern(m.width,m.height,w,h,phases.load());
+    if(coverageJitter.load()) logf("vk: Wonder DLSS exact coverage phases active (plan %u)",coverageJitter.load());
     renderSize = m.width | (m.height << 16);
     logf("vk: Wonder %s requested, %s, %ux%u -> %ux%u, preset %c", wc.quality == 5 ? "DLAA" : "DLSS", wc.quality == 5 ? "Native" : qualities[wc.quality],
          m.width, m.height, w, h, 'A' + presets[wc.model] - 1);
@@ -1157,12 +1174,13 @@ void wonder_present(uint32_t w, uint32_t h) {
 void wonder_jitter(VkViewport& vp, uint32_t w, uint32_t h) {
     if (renderSize.load() != (w | (h << 16)) || vp.width != w || std::abs(vp.height) != h) return;
     float j[2];
-    dlss_jitter_pixels((unsigned)texture_frame_no(), phases.load(), j);
+    wonder_coverage_jitter::sample((unsigned)texture_frame_no(),phases.load(),coverageJitter.load(),j);
     vp.x += j[0];
     vp.y += j[1];
 }
 
-VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* depth, uint32_t w, uint32_t h) {
+#include "wonder_shape_backend.inc"
+VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* depth, uint32_t w, uint32_t h, const wonder_camera::Sample* camera, const Texture* object_scene) {
     auto& s = st();
     std::lock_guard lock(s.mu);
     const auto now = texture_frame_no();
@@ -1194,8 +1212,10 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     struct Push {
         uint32_t w, h, stride, reset;
         float dx, dy;
-        uint32_t debug;
+        uint32_t debug, camera_flags;
+        float reproject[16], jitter[2];
     };
+    static_assert(sizeof(Push)==104);
     if (!wc.pipeline &&
         !make_pipeline(BUILTIN_SPV_ARGS(WONDER_FLOW_COMP_SPV), types, 9, sizeof(Push), wc.set, wc.layout, wc.pipeline)) {
         wonder_fail("motion pipeline");
@@ -1241,8 +1261,8 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
              actual ? "runtime reported preset" : "no runtime report, hint", 'A' + (actual ? actual : int(m.preset)) - 1);
     s.drawing = engine;
     constexpr auto rgba = VK_FORMAT_R16G16B16A16_SFLOAT, rg = VK_FORMAT_R16G16_SFLOAT;
-    if (!make_image(cmd, s.color, rgba, w, h) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, w, h) ||
-        !make_image(cmd, s.motion, rg, w, h) || !make_image(cmd, s.output, rgba, wc.ow, wc.oh) ||
+    if (!make_wonder_target(cmd, s.color, rgba, w, h, true) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, w, h) ||
+        !make_wonder_target(cmd, s.motion, rg, w, h, true) || !make_image(cmd, s.output, rgba, wc.ow, wc.oh) ||
         !make_image(cmd, wc.bias, VK_FORMAT_R8_UNORM, w, h) || !make_image(cmd, wc.previous, rgba, w, h) ||
         !make_image(cmd, wc.history, rgba, w, h) || !make_image(cmd, wc.tiles[0], rg, (w + 1) / 2, (h + 1) / 2) ||
         !make_image(cmd, wc.tiles[1], rg, (w + 1) / 2, (h + 1) / 2)) {
@@ -1270,12 +1290,22 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     unsigned generation = cuts.load();
     f.reset = !wc.valid || ready == 2 || wc.last + 1 != now || generation != wc.generation;
     f.jitter_phases = dlss_jitter_phases(w, h, wc.ow, wc.oh);
-    dlss_jitter_pixels((unsigned)now, f.jitter_phases, f.jitter);
+    wonder_coverage_jitter::sample((unsigned)now,f.jitter_phases,coverageJitter.load(),f.jitter);
+    const wonder_camera::Sample current_cam = camera ? *camera : wonder_camera::Sample{};
+    float project[16]{};
+    const bool consecutive = !f.reset;
+    const bool have_cam = consecutive && wonder_camera::reprojection(current_cam, wc.previous_camera, project);
+    if (consecutive && (current_cam.valid != wc.previous_camera.valid ||
+                        (current_cam.valid && !have_cam)))
+        f.reset = true;  // Unknown view, cut, or depth convention: do not borrow the old scene's history.
     full_barrier(cmd);
     int read = 0;
     auto dispatch = [&](unsigned stride, unsigned scale, VkImageView input, VkImageView before, VkImageView target,
                         unsigned reset) {
-        const Push pc{w, h, stride, reset, wc.jitter[0] - f.jitter[0], wc.jitter[1] - f.jitter[1], wc.debug};
+        Push pc{w, h, stride, reset, wc.jitter[0] - f.jitter[0], wc.jitter[1] - f.jitter[1],
+                unsigned(wc.debug), (have_cam ? 1u : 0u) | (current_cam.minus_w ? 2u : 0u), {}, {}};
+        std::memcpy(pc.reproject,project,sizeof project);
+        std::memcpy(pc.jitter,f.jitter,sizeof f.jitter);
         const VkImageView views[] = {input,
                                      dv,
                                      before,
@@ -1310,12 +1340,85 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
         read = 1 - read;
     }
     std::swap(wc.pyramid[0], wc.pyramid[1]);
+    bool still = have_cam && !f.reset && !wc.debug;
+    if (still) for (int x : {-1,1}) for (int y : {-1,1}) for (int z : {-1,1}) {
+        const float q=project[12]*x+project[13]*y+project[14]*z+project[15];
+        if (!std::isfinite(q) || !(q>.0001f) ||
+            std::abs((project[0]*x+project[1]*y+project[2]*z+project[3])/q-x)*wc.ow>.035f ||
+            std::abs((project[4]*x+project[5]*y+project[6]*z+project[7])/q-y)*wc.oh>.035f) still=false;
+    }
+    const bool rayRoom = coverageJitter.load()!=0 && w<wc.ow && h<wc.oh &&
+        (uint64_t)wc.ow*wc.oh*8u<=(64ull<<20) && wc.ow*2<=dev.props.limits.maxImageDimension2D;
+    bool apply = still && make_image(cmd,wc.edgeAverage,rgba,rayRoom?wc.ow*2:wc.ow,wc.oh) &&
+                 make_image(cmd,wc.edgeReference,rgba,w,h) && make_image(cmd,wc.edgeProof,VK_FORMAT_R8_UNORM,w,h);
+    // The color, motion, and NGX history-bias inputs above are left intact. Only stationary
+    // geometrically corroborated output pixels can use same-pixel temporal history.
+    const unsigned phase=(unsigned)now % f.jitter_phases;
+    const unsigned tx=(w+1)/2, ty=(h+1)/2;
+    const unsigned cols=(unsigned)std::ceil(std::sqrt((float)f.jitter_phases)), rows=(f.jitter_phases+cols-1)/cols;
+    const unsigned maxImage=dev.props.limits.maxImageDimension2D;
+    constexpr bool oldTile = true;
+    bool phaseOK=apply && f.jitter_phases<=128 && (uint64_t)tx*ty*cols*rows*(oldTile?4u:8u)<=((oldTile?128ull:192ull)<<20) &&
+                 tx<=maxImage/cols && ty<=maxImage/rows && make_image(cmd,wc.edgePhases,oldTile?VK_FORMAT_R32_SFLOAT:VK_FORMAT_R16G16B16A16_SFLOAT,tx*cols,ty*rows);
+    const bool pointOK = !oldTile && phaseOK;
+    const bool rayOK = phaseOK && rayRoom && f.jitter_phases<=32 && h+wc.oh<=maxImage &&
+        (uint64_t)tx*ty*cols*rows*8u<=(128ull<<20) &&
+        make_image(cmd,wc.edgeRayPhases,VK_FORMAT_R16G16B16A16_SFLOAT,tx*cols,ty*rows) &&
+        make_image(cmd,wc.edgeRayProof,VK_FORMAT_R32_SFLOAT,wc.ow,h+wc.oh);
+    if(!wc.edgeValid || !phaseOK)std::fill_n(wc.phaseSeen,128,false);
+    auto edgePass=[&](uint32_t code,unsigned ew,unsigned eh,VkImageView destination){
+            GprofSpan timing(cmd,"Wonder static edge stabilization");
+            Push pc{w,h,code,unsigned(!wc.edgeValid),wc.referenceJitter[0]-f.jitter[0],wc.referenceJitter[1]-f.jitter[1],
+                    0u,12u|((phaseOK && oldTile)?64u:0u)|(pointOK?32u:0u)|(rayOK?256u|1024u:0u)|(f.depth_reversed?512u:0u)|((rayOK && (int32_t)code==-17)?128u:0u)|((phaseOK && wc.phaseSeen[phase])?16u:0u),{},{}};
+            pc.jitter[0]=float((phase%cols)*tx);pc.jitter[1]=float((phase/cols)*ty);
+            if((int32_t)code==-11){
+                pc.reproject[0]=float(phase);
+                pc.jitter[0]=f.jitter[0];pc.jitter[1]=f.jitter[1];
+            }
+            const VkImageView views[]={wc.history.view,((int32_t)code==-11)?wc.edgeProof.view:((int32_t)code==-16)?wc.edgeRayPhases.view:((int32_t)code==-13 && phaseOK)?wc.edgePhases.view:s.depth.view,wc.edgeReference.view,
+                                       s.motion.view,
+                                       s.output.view,((int32_t)code==-15 && oldTile)?wc.edgePhases.view:((int32_t)code==-16 || ((int32_t)code==-11 && rayOK))?wc.edgeRayProof.view:s.depth.view,wc.tiles[0].view,destination,
+                                       ((int32_t)code==-13)?wc.edgeProof.view:wc.bias.view};
+            VkDescriptorImageInfo info[9]{};VkWriteDescriptorSet writes[9]{};
+            for(unsigned i=0;i<9;i++){
+                info[i]={i<4?s.point:VK_NULL_HANDLE,views[i],VK_IMAGE_LAYOUT_GENERAL};
+                writes[i]={VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};writes[i].dstBinding=i;writes[i].descriptorType=types[i];
+                writes[i].descriptorCount=1;writes[i].pImageInfo=&info[i];
+            }
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,wc.pipeline);
+            vkCmdPushDescriptorSetKHR(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,wc.layout,0,9,writes);
+            vkCmdPushConstants(cmd,wc.layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(pc),&pc);
+            vkCmdDispatch(cmd,(ew+7)/8,(eh+7)/8,1);full_barrier(cmd);
+        };
+    if(apply){
+        if(phaseOK){
+            edgePass(uint32_t(-15),tx,ty,oldTile?wc.edgeAverage.view:wc.edgePhases.view);
+            if(rayOK){
+                edgePass(uint32_t(-17),tx,ty,wc.edgeRayPhases.view);
+                edgePass(uint32_t(-16),w,h,wc.edgeAverage.view);
+            }
+            wc.phaseSeen[phase]=true;
+        }
+        edgePass(uint32_t(-13),w,h,wc.edgeAverage.view);
+
+    }
+    wonder_shape_overlay(cmd, depth, object_scene, dv, w, h, current_cam, wc.previous_camera, f.jitter, have_cam && !f.reset, wc.debug);
     if (!wc.debug && !engine->evaluate(cmd, f)) {
         full_barrier(cmd);
         wonder_fail("NGX evaluation");
         return {};
     }
     full_barrier(cmd);
+
+
+    if(apply){
+        edgePass(uint32_t(-11),wc.ow,wc.oh,wc.edgeAverage.view);
+        if(!wc.edgeValid || phase==0) {
+            edgePass(uint32_t(-12),w,h,wc.edgeReference.view);
+            std::memcpy(wc.referenceJitter,f.jitter,sizeof f.jitter);
+        }
+    }
+    wc.edgeValid=apply;
     if (f.reset || now % 300 == 0)
         logf("vk: Wonder %s %s %ux%u -> %ux%u, preset %c (%s), jitter %.3f %.3f, reset %d, SMAA %s, %s",
              wc.quality == 5 ? "DLAA" : "DLSS", wc.quality == 5 ? "Native" : qualities[wc.quality], w, h, wc.ow, wc.oh,
@@ -1325,6 +1428,7 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     wc.valid = true;
     wc.generation = generation;
     wc.last = now;
+    wc.previous_camera=current_cam;
     std::memcpy(wc.jitter, f.jitter, sizeof(wc.jitter));
     return wc.debug ? s.color.view : s.output.view;
 }
@@ -1433,9 +1537,9 @@ void wonder_prewarm(VkCommandBuffer cmd) {
     wc.valid = false;     // (the first gameplay resolve starts a new history)
     constexpr auto rgba = VK_FORMAT_R16G16B16A16_SFLOAT, rg = VK_FORMAT_R16G16_SFLOAT;
     constexpr VkImageUsageFlags cleared = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (!make_image(cmd, s.color, rgba, w, h, cleared) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, w, h, cleared) ||
-        !make_image(cmd, s.motion, rg, w, h, cleared) || !make_image(cmd, s.output, rgba, wc.ow, wc.oh, cleared) ||
-        !make_image(cmd, wc.bias, VK_FORMAT_R8_UNORM, w, h, cleared)) {
+    if (!make_wonder_target(cmd, s.color, rgba, w, h, true, cleared) || !make_wonder_target(cmd, s.depth, VK_FORMAT_R32_SFLOAT, w, h, false, cleared) ||
+        !make_wonder_target(cmd, s.motion, rg, w, h, true, cleared) || !make_wonder_target(cmd, s.output, rgba, wc.ow, wc.oh, false, cleared) ||
+        !make_wonder_target(cmd, wc.bias, VK_FORMAT_R8_UNORM, w, h, false, cleared)) {
         logf("vk: Wonder %s: made ahead, its images were not", kind);
         return;
     }

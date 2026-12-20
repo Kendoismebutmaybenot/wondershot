@@ -16,8 +16,8 @@ print(ctx.info["GL_RENDERER"])
 source = (Path(__file__).resolve().parents[1] / "gpu/vk/shaders/wonder_flow.comp").read_text()
 # OpenGL gives images and samplers separate binding spaces, with only eight image units.
 source = source.replace("binding=8,", "binding=0,")
-shader = ctx.compute_shader(source.replace("layout(push_constant)", "layout(std140,binding=0)"))
-params = ctx.buffer(reserve=32)
+shader = ctx.compute_shader(source.replace("layout(push_constant,row_major)", "layout(std140,row_major,binding=0)").replace("layout(push_constant)", "layout(std140,binding=0)"))
+params = ctx.buffer(bytes(112))  # also zeroes the optional gameplay camera for the pure optical-flow fixture
 params.bind_to_uniform_block(0)
 w, h = 640, 360
 

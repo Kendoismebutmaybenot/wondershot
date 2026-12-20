@@ -6,17 +6,20 @@ layout(binding=0) uniform sampler2D scene;
 layout(binding=1) uniform sampler2D sceneZ;
 layout(binding=2) uniform sampler2D previous;
 layout(binding=3) uniform sampler2D coarse;
-layout(binding=4, rgba16f) uniform writeonly image2D color;
-layout(binding=5, r32f) uniform writeonly image2D depth;
+layout(binding=4, rgba16f) uniform image2D color;
+layout(binding=5, r32f) uniform image2D depth;
 layout(binding=6, rg16f) uniform writeonly image2D motion;
-layout(binding=7, rgba16f) uniform writeonly image2D history;
-layout(binding=8, r8) uniform writeonly image2D bias;
-layout(push_constant) uniform Args {
+layout(binding=7, rgba16f) uniform image2D history;
+layout(binding=8, r8) uniform image2D bias;
+layout(push_constant,row_major) uniform Args {
     ivec2 size;
     int stride;
     int reset;
     vec2 delta;
     int debugView;
+    uint cameraFlags;
+    mat4 reproject;
+    vec2 currentJitter;
 } pc;
 
 vec4 current(vec2 p) {
@@ -34,8 +37,365 @@ vec2 parent(ivec2 p) {
     int scale = 2*pc.stride;
     return texelFetch(coarse, clamp(p,ivec2(0),(pc.size-1)/scale),0).rg;
 }
+bool cameraMotion(vec2 p, float z, out vec2 vel) {
+    if((pc.cameraFlags&1u)==0u || !(z>0. && z<1.)) return false;
+    vec2 uv=(p+.5-pc.currentJitter)/pc.size;
+    vec4 clip=vec4(uv.x*2.-1.,1.-uv.y*2.,(pc.cameraFlags&2u)!=0u?z*2.-1.:z,1.);
+    vec4 before=pc.reproject*clip;
+    if (!(before.w>.0001)) return false;
+    vel=(before.xy/before.w-clip.xy)*vec2(.5,-.5)*pc.size;
+    vec2 q=(p+vel+pc.delta+.5)/pc.size;
+    return all(greaterThanEqual(q,vec2(0))) && all(lessThanEqual(q,vec2(1))) &&
+           all(lessThan(abs(vel),vec2(pc.size)*.24));
+}
+// Accumulate independent coverage samples only on still, coherent edges. A fixed-phase source
+// reference distinguishes a surface changing from the ordinary variation caused by raster jitter.
+float edgeLuma(vec3 c){ return log2(1.+4.*max(0.,dot(c,vec3(.2126,.7152,.0722)))); }
+ivec2 edgeCoord(ivec2 q){return clamp(q,ivec2(0),pc.size-1);}
+// A fixed camera can see alternating foreground/background samples at a subpixel edge.
+// Check the same raster phase twice, rather than mistaking a difference between phases for movement.
+float surfaceDistance(vec4 a,vec4 b) {
+    vec3 e=abs(a.rgb-b.rgb)/(abs(a.rgb)+abs(b.rgb)+.06);
+    return dot(e,vec3(.25,.5,.25))+min(1.,120.*abs(a.a-b.a));
+}
+// Four independent pixel records for each 2x2 tile. Stable opaque foreground
+// must not lose its history because a cloud or particle moves behind the edge.
+ivec2 pointPhaseAddr(ivec2 p) {
+    return ivec2(pc.currentJitter) + edgeCoord(p)/2;
+}
+uint recordAt(ivec2 p){
+    p=edgeCoord(p);
+    return uint(texelFetch(sceneZ,pointPhaseAddr(p),0)[(p.y&1)*2+(p.x&1)]);
+}
+uint shapeSign(ivec2 p){
+    vec4 c=texelFetch(scene,p,0);vec3 rgb=max(c.rgb,vec3(0.));
+    float l=dot(rgb,vec3(.2126,.7152,.0722));uint q=uint(round(31.*l/(.34+l)));
+    uint hue=uint(rgb.r>1.12*rgb.g+.008)|(uint(rgb.b>1.12*rgb.g+.008)<<1u);
+    float nearZ=2.,farZ=-1.;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        float z=texelFetch(scene,edgeCoord(p+ivec2(i,j)),0).a;
+        nearZ=min(nearZ,z);farZ=max(farZ,z);
+    }
+    bool edge=farZ-nearZ>.0005;
+    return q|(hue<<5u)|(uint(edge)<<7u)|(uint(edge && c.a>.5*(nearZ+farZ))<<8u);
+}
+void updatePhaseTile(ivec2 tile){
+    if(any(greaterThan(tile,(pc.size-1)/2)))return;
+    ivec2 at=ivec2(pc.currentJitter)+tile;bool valid=pc.reset==0 && (pc.cameraFlags&16u)!=0u;
+    vec4 prev=valid?imageLoad(history,at):vec4(0.),next=vec4(0.);
+    for(int i=0;i<4;i++){
+        ivec2 p=edgeCoord(2*tile+ivec2(i&1,i>>1));uint k=shapeSign(p),old=uint(prev[i]);
+        // Exact 11-bit integer in binary16: luminance, two opponent-color bits,
+        // depth edge and side, plus a saturating 2-bit same-jitter-phase age.
+        bool agrees=((k^old)&480u)==0u && abs(int(k&31u)-int(old&31u))<=1;
+        uint age=(valid&&agrees)?min(3u,1u+(old>>9u)):0u;
+        // Retain the originally verified surface signature. Moving colours cannot
+        // accumulate support by drifting across one quantization step each cycle.
+        uint signature=(pc.cameraFlags&128u)!=0u && valid && agrees ? old&511u : k;
+        next[i]=float(signature|(age<<9u));
+    }
+    imageStore(history,at,next);
+}
+// One 32-bit signature per 2x2 input tile and jitter phase. A whole jitter cycle can
+// expose an entirely different surface through a slit; compare it to the SAME sample.
+ivec2 phaseCoord(ivec2 tile){return ivec2(pc.currentJitter)+clamp(tile,ivec2(0),(pc.size-1)/2);}
+void updateTileOld(ivec2 tile){
+    if(any(greaterThan(tile,(pc.size-1)/2)))return;
+    vec3 cm=vec3(0.);float zl=2.,zh=-1.;
+    for(int y=0;y<2;y++)for(int x=0;x<2;x++){
+        vec4 a=texelFetch(scene,edgeCoord(tile*2+ivec2(x,y)),0);
+        vec3 col=max(a.rgb,vec3(0.));
+        const float weights[4]=float[](0.10,0.17,0.27,0.46);
+        cm+=weights[y*2+x]*col/(col+.35);zl=min(zl,a.a);zh=max(zh,a.a);
+    }
+    uvec3 q=uvec3(round(clamp(cm,0.,1.)*127.));
+    uint multi=zh-zl>.0006?1u:0u;
+    uint sig=q.r|(q.g<<7u)|(q.b<<14u)|(multi<<21u);
+    ivec2 at=phaseCoord(tile);uint age=0u;
+    if(pc.reset==0 && (pc.cameraFlags&16u)!=0u){
+        uint was=uint(imageLoad(depth,at).r);ivec3 v=ivec3(was&127u,(was>>7u)&127u,(was>>14u)&127u);
+        ivec3 dist=abs(ivec3(q)-v);
+        if(max(dist.r,max(dist.g,dist.b))<=3 && multi==((was>>21u)&1u))
+            age=min(3u,1u+(was>>22u));
+    }
+    // All integers <2^24 are exactly representable by R32F, including zero; no reinterpreted NaN payloads.
+    imageStore(depth,at,vec4(float(sig|(age<<22u))));
+}
+uint phaseAge(ivec2 tile){return uint(texelFetch(sceneZ,phaseCoord(tile),0).r)>>22u;}
+
+
+void proveFootprint(ivec2 id){
+    if(any(greaterThanEqual(id,pc.size)))return;
+    if(pc.reset!=0){ imageStore(bias,id,vec4(0));return; }
+    bool samePhase=all(lessThan(abs(pc.delta),vec2(.0001)));
+    const bool guard=(pc.cameraFlags&128u)!=0u;
+    uint pointState=0u;
+    float saved=imageLoad(bias,id).r;
+    if(guard)saved=float(uint(round(saved*255.))>>3u)/31.;
+    ivec2 shifted=id+ivec2(floor(pc.delta)); vec4 center=texelFetch(scene,id,0);
+    float closest=20.; int same=0,nMoving=0;float nmin=20.,nmax=-1.,cmin=20.,cmax=-1.,z0=2.,z1=-1.;
+    int self=0;float anchorNear=2.,anchorFar=-1.;
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        ivec2 at=edgeCoord(id+ivec2(x,y));vec4 v=texelFetch(scene,at,0);float vl=edgeLuma(v.rgb);
+        nmin=min(nmin,vl);nmax=max(nmax,vl);z0=min(z0,v.a);z1=max(z1,v.a);
+        vec4 a=texelFetch(previous,at,0);anchorNear=min(anchorNear,a.a);anchorFar=max(anchorFar,a.a);float al=edgeLuma(a.rgb);cmin=min(cmin,al);cmax=max(cmax,al);
+        if(samePhase&&surfaceDistance(a,v)<.050){same++;if(x==0&&y==0)self=1;}
+        vec2 m=texelFetch(coarse,at,0).xy;if(dot(m,m)>.65*.65)nMoving++;
+    }
+    for(int y=0;y<=1;y++)for(int x=0;x<=1;x++){
+        vec4 before=texelFetch(previous,edgeCoord(shifted+ivec2(x,y)),0);
+        closest=min(closest,surfaceDistance(center,before));
+    }
+    bool challenge=(nmax-nmin>.13 || cmax-cmin>.13) && (z1-z0>.0005 || nmax-nmin>.24 || cmax-cmin>.24);
+    bool groupMotion=nMoving>=7 && dot(texelFetch(coarse,id,0).rg,texelFetch(coarse,id,0).rg)>.8*.8;
+    // A fixed-phase proof survives intervening mixed samples; a new surface or coherently moving region
+    // immediately invalidates it. A second proof is required to regain high confidence.
+    float conf=saved;
+    if(samePhase) conf= self!=0 && same>=6 && challenge && cmax-cmin>.085 ? min(1.,saved+.42):0.;
+    if(groupMotion || closest>.26 || !challenge)conf=0.;
+    if((pc.cameraFlags&32u)!=0u && challenge && (z1-z0>.00055 || anchorFar-anchorNear>.00055)){
+        uint rec=recordAt(id);uint age=rec>>9u;
+        int confirms=0,kin=0;bool sustainedBoundary=false;
+        for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+            ivec2 pt=edgeCoord(id+ivec2(i,j));uint a=recordAt(pt);if((a>>9u)<2u)continue;
+            ++confirms;
+            vec4 b=texelFetch(scene,pt,0);
+            bool related=abs(b.a-center.a)<.00125 && surfaceDistance(center,b)<.18;
+            if(related)kin++;
+            if((a&128u)!=0u && related)sustainedBoundary=true;
+        }
+        if(age>=2u && sustainedBoundary && kin>=2 && confirms>=3 && (!groupMotion || confirms>=8))conf=1.;
+        else if(age<2u && saved>.53 && sustainedBoundary && kin>=3 && confirms>=6 && !groupMotion && closest<.32)conf=.36;
+        else if(age==0u && groupMotion)conf=0.;
+    }
+    if((pc.cameraFlags&64u)!=0u && challenge && (z1-z0>.00055 || anchorFar-anchorNear>.00055)){
+        ivec2 tile=id/2;uint age=phaseAge(tile);int confirm=0;bool sustainedBoundary=(age>=2u && ((uint(texelFetch(sceneZ,phaseCoord(tile),0).r)>>21u)&1u)!=0u);
+        const ivec2 sides[4]=ivec2[](ivec2(-1,0),ivec2(1,0),ivec2(0,-1),ivec2(0,1));
+        for(int i=0;i<4;i++){uint neighbor=uint(texelFetch(sceneZ,phaseCoord(tile+sides[i]),0).r);
+            if((neighbor>>22u)>=2u){confirm++;sustainedBoundary=sustainedBoundary || ((neighbor>>21u)&1u)!=0u;}}
+        if(sustainedBoundary && age>=2u && confirm>=2 && (!groupMotion || confirm==4))conf=1.;
+        else if(sustainedBoundary && age<2u && saved>.53 && confirm>=3 && !groupMotion && closest<.32)conf=.36;
+        else if(age==0u && groupMotion)conf=0.;
+    }
+    if(guard) {
+        if((pc.cameraFlags&48u)==48u)pointState=4u|(recordAt(id)>>9u);
+        conf=float((uint(round(conf*31.))<<3u)|pointState)/255.;
+    }
+    imageStore(bias,id,vec4(conf));
+}
+void writeRayProof(ivec2 id){
+    if(any(greaterThanEqual(id,pc.size)))return;
+    uint value=(pc.reset==0 && (pc.cameraFlags&16u)!=0u)?4u|(recordAt(id)>>9u):0u;
+    imageStore(depth,id,vec4(float(value)));
+}
+
+// Resolve a ray from its closest directly observed source sample, not from
+// neighbouring output pixels or from NGX history containing the other depth plane.
+// Source coordinates are the current actual projection plus render-pixel jitter.
+bool resolveStationaryRay(ivec2 id,ivec2 directSlot,vec2 pos,ivec2 os,vec4 raw,vec4 heldSample){
+    vec2 center=pos+pc.currentJitter,scale=vec2(os)/vec2(pc.size);
+    ivec2 p=edgeCoord(ivec2(floor(center+.5)));
+    float distance=length((vec2(p)-center)*scale);
+    float depthSign=(pc.cameraFlags&512u)!=0u?-1.:1.;
+    bool held=heldSample.a<0. && !any(isnan(heldSample)) && !any(isinf(heldSample));
+    uint payload=held?uint(-heldSample.a):0u;
+    uint oldPhase=(payload>>6u)&31u, oldRank=(payload>>3u)&7u, count=payload&7u;
+    uint phase=uint(pc.reproject[0][0]);
+    uint rank=uint(round(clamp((.54-distance)*14.,1.,7.)));
+    uint sampled=uint(imageLoad(depth,p).r);
+    const bool exact=(pc.cameraFlags&1024u)!=0u;
+    bool close=distance<=(exact?.02:.37);
+    bool known=(sampled&4u)!=0u;
+    bool agrees=(sampled&3u)>=2u;
+    vec4 here=texelFetch(scene,p,0);
+    ivec2 depthSlot=id+ivec2(0,pc.size.y);
+    float heldDepth=held?imageLoad(depth,depthSlot).r:0.;
+    if(!held && !(close && agrees))return false;
+
+    float nearZ=2.,farZ=-2.,lo=5.,hi=-1.,opponent=0.;
+    vec3 rgb=max(here.rgb,vec3(0.));
+    vec3 shapeColor=rgb/(rgb+.16);
+    bool supportDepth=false;
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        vec4 c=texelFetch(scene,edgeCoord(p+ivec2(x,y)),0);
+        float z=depthSign*c.a;
+        nearZ=min(nearZ,z);farZ=max(farZ,z);
+        float zL=edgeLuma(c.rgb);lo=min(lo,zL);hi=max(hi,zL);
+        if(abs(c.a-here.a)>.00055) {
+            vec3 other=max(c.rgb,vec3(0.));
+            vec3 diff=abs(other/(other+.16)-shapeColor);
+            opponent=max(opponent,max(diff.r,max(diff.g,diff.b)));
+        }
+        // Different jitter positions hit different points on the surface:
+        // only its continued physical depth plane is relevant off-phase.
+        if(held && abs(c.a-heldDepth)<.00050)
+            supportDepth=true;
+    }
+    bool sameLayer=held && abs(here.a-heldDepth)<.00050;
+    bool overlaps=held && depthSign*(here.a-heldDepth)<-.00050;
+    // The old foreground can be absent in different jitter exposures. A moving
+    // background sample is not sufficient reason to invalidate it. Revocation
+    // is immediate when the proven ray's own phase changes, the foreground
+    // vanishes from the local footprint, or moving nearer geometry occludes it.
+    vec2 flow=texelFetch(coarse,p,0).xy;
+    bool moving=dot(flow,flow)>.82*.82;
+    uint missing=exact&&held ? (supportDepth?0u:min(7u,oldRank+1u)) : 0u;
+    bool samePhase=(phase==oldPhase);
+    // With a physically nearer moving source sample, the texel is an
+    // occluder even when the output center lies toward its far corner.
+    bool genuineOccluder=overlaps && (close || moving);
+    bool expectedSampleChanged=samePhase && known && (!sameLayer || (sampled&3u)==0u);
+    bool dynamicCover=sameLayer && known && (sampled&3u)==0u && moving && distance<=.36;
+    if(held && (genuineOccluder || expectedSampleChanged || dynamicCover ||
+                (exact ? missing>=4u : !supportDepth))) {
+        imageStore(history,directSlot,vec4(raw.rgb,0.));
+        return true;
+    }
+    if(held && exact)heldSample.a=-float((oldPhase<<6u)|(missing<<3u)|count);
+    // An isoluminant red/green silhouette is still a depth boundary.
+    // Ignore an opponent change entirely on the candidate's own depth layer.
+    bool outline=(farZ-nearZ>.00055 && (hi-lo>.15 || opponent>.22));
+    // A confirmed nearer surface is the only override. Never substitute a
+    // temporally averaged animated background seen through a narrow opening.
+    bool onFront=depthSign*here.a<=nearZ+max(.00024,(farZ-nearZ)*.16);
+    if(close && agrees && outline && (exact||onFront) &&
+       (!held || (sameLayer && (samePhase || (!exact && rank>oldRank))))){
+        if(!held) {
+            // At an exact output-ray center the two earlier same-phase observations
+            // already establish this sample. Nearest-sample fallbacks do not get it.
+            count=(pc.cameraFlags&1024u)!=0u?3u:1u;
+            heldSample.rgb=here.rgb;
+        } else {
+            count=min(7u,count+1u);
+            heldSample.rgb=mix(heldSample.rgb,here.rgb,1./float(count));
+        }
+        imageStore(depth,depthSlot,vec4(here.a));
+        heldSample.a=-float((phase<<6u)|((exact?0u:rank)<<3u)|count);
+        held=true;
+    }
+    if(!held)return false;
+    imageStore(history,directSlot,heldSample);
+    if(count>=3u)imageStore(color,id,vec4(heldSample.rgb,raw.a));
+    return true;
+}
+
+void convergeEdge(ivec2 id) {
+    if(pc.stride==-12) {
+        if(all(lessThan(id,pc.size)))imageStore(history,id,texelFetch(scene,id,0));
+        return;
+    }
+    ivec2 os=imageSize(color);
+    if(any(greaterThanEqual(id,os)))return;
+    vec4 raw=imageLoad(color,id);
+    vec4 keep=vec4(raw.rgb,0);
+    if(pc.reset==0){
+        vec2 pos=(vec2(id)+.5)*vec2(pc.size)/vec2(os)-.5;
+        ivec2 q=edgeCoord(ivec2(floor(pos+.5+(((pc.cameraFlags&32u)!=0u)?pc.currentJitter:vec2(0.)))));
+        bool ready=(pc.cameraFlags&4u)!=0;
+        vec4 k=texelFetch(scene,q,0);vec4 old=imageLoad(history,id);
+        // Test the same footprint every phase. Thin coverage can disappear from the center texel.
+        float lo=10.,hi=-1.;int velocities=0,frontMoving=0;
+        float l[9];
+        for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+            int u=(j+1)*3+i+1;
+            ivec2 p=edgeCoord(q+ivec2(i,j));vec4 t=texelFetch(scene,p,0);
+            l[u]=edgeLuma(t.rgb);lo=min(lo,l[u]);hi=max(hi,l[u]);
+            vec2 vel=texelFetch(coarse,p,0).rg;float m=dot(vel,vel);
+            if(m>.45*.45)++velocities;
+            if(m>1.4*1.4)++frontMoving;
+        }
+        vec2 gx=vec2(l[2]-l[0],l[5]-l[3]);vec2 gy=vec2(l[6]-l[0],l[7]-l[1]);
+        float cx=abs(gx[0]+gx[1]+l[8]-l[6]),cy=abs(gy[0]+gy[1]+l[8]-l[2]);
+        float curvatureX=abs(l[0]+l[2]-2.*l[1])+abs(l[3]+l[5]-2.*l[4])+abs(l[6]+l[8]-2.*l[7]);
+        float curvatureY=abs(l[0]+l[6]-2.*l[3])+abs(l[1]+l[7]-2.*l[4])+abs(l[2]+l[8]-2.*l[5]);
+        float x=max(cx,curvatureX),y=max(cy,curvatureY);
+        bool edge=hi-lo>.09 && max(x,y)>.18 && max(x,y)>1.5*min(x,y);
+        float missing=floor(old.a/256.);old.a=mod(old.a,256.);
+        bool held=old.a>0. && !any(isnan(old)) && !any(isinf(old));
+        float evidence=(pc.cameraFlags&8u)!=0u?texelFetch(sceneZ,q,0).r:0.;
+        bool capturedMotion=false;
+        if((pc.cameraFlags&128u)!=0u) {
+            uint state=uint(round(evidence*255.));
+            evidence=float(state>>3u)/31.;
+            // A sample actually inside this output pixel's footprint belongs
+            // to the shape the viewer sees, not to an adjacent depth surface.
+            // If that sample changes at the same jitter phase, do not hold it.
+            vec2 outputHalfExtent=.5*vec2(pc.size)/vec2(os);
+            vec2 sampleCenter=pos+pc.currentJitter;
+            capturedMotion=(state&7u)==4u &&
+                all(lessThanEqual(abs(vec2(q)-sampleCenter),outputHalfExtent));
+        }
+        bool proven=evidence>.53;
+        if(capturedMotion) {
+
+            imageStore(history,id,keep);
+            return;
+        }
+
+
+        if(proven) {
+            float n=held?min(old.a+1.,192.):1.;
+            vec3 av=n>1.?mix(old.rgb,raw.rgb,1./n):raw.rgb;
+            keep=vec4(av,n);
+            if(n>1.)imageStore(color,id,vec4(av,raw.a));
+        } else if((pc.cameraFlags&96u)!=0u && evidence>.30 && evidence<.40 && held && old.a>=24. && missing<2.){
+            keep=vec4(old.rgb,old.a+256.*(missing+1.));
+            imageStore(color,id,vec4(old.rgb,raw.a));
+        } else if(ready && (edge||held) && velocities<=3 && frontMoving==0){
+            // Test a small footprint centered at both jitter positions. Match real surfaces
+            // instead of comparing a sample that blends the two sides of the silhouette.
+            ivec2 shift=ivec2(floor(pc.delta));
+            ivec2 normal=x>=y?ivec2(1,0):ivec2(0,1);
+            int left=0,right=0;
+            for(int kk=0;kk<4;kk++){
+                int step=kk<2 ? kk-3 : kk;
+                ivec2 curP=edgeCoord(q+normal*step);
+                vec4 cur=texelFetch(scene,curP,0);ivec2 h=curP+shift;float best=10.;
+                for(int py=0;py<=1;py++)for(int px=0;px<=1;px++){
+                    vec4 a=texelFetch(previous,edgeCoord(h+ivec2(px,py)),0);
+                    float fit=dot(abs(a.rgb-cur.rgb)/(a.rgb+cur.rgb+.06),vec3(.25,.5,.25));
+                    best=min(best,fit+min(.4,100.*abs(a.a-cur.a)));
+                }
+                if(best<.09){if(kk<2)++left;else ++right;}
+            }
+            float same=1.;
+            if(all(lessThan(abs(pc.delta),vec2(.0001)))){
+               vec4 anchor=texelFetch(previous,q,0);
+               same=1.-dot(abs(k.rgb-anchor.rgb)/(abs(k.rgb)+abs(anchor.rgb)+.05),vec3(.25,.5,.25))-min(1.,abs(k.a-anchor.a)*100.);
+            }
+            float dr=held?dot(abs(old.rgb-raw.rgb)/(old.rgb+raw.rgb+.07),vec3(.25,.5,.25)):0.;
+            bool supported=left>=1 && right>=1 && left+right>=3 && same>.88 && dr<.28;
+            bool strong=edge && supported;
+            if(strong || (held && supported && hi-lo>.053 && old.a>2.)){
+                float n=held?min(old.a+1.,64.):1.;
+                vec3 av=mix(old.rgb,raw.rgb,1./n);
+                keep=vec4(n>1.?av:raw.rgb,n);
+                if(n>1.)imageStore(color,id,vec4(av,raw.a));
+            }
+        }
+
+    }
+
+    imageStore(history,id,keep);
+    // Converge the existing result independently. A lost ray certificate
+    // always falls back to the older settled pixel, never to a raw flash.
+    if((pc.cameraFlags&256u)!=0u) {
+        ivec2 directSlot=id+ivec2(os.x,0);
+        if(pc.reset!=0)imageStore(history,directSlot,vec4(0.));
+        else {
+            vec2 pos=(vec2(id)+.5)*vec2(pc.size)/vec2(os)-.5;
+            resolveStationaryRay(id,directSlot,pos,os,raw,imageLoad(history,directSlot));
+        }
+    }
+}
+
 void main() {
     ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if(pc.stride==-16){writeRayProof(id);return;}
+    if(pc.stride==-17){updatePhaseTile(id);return;}
+    if(pc.stride==-15){if((pc.cameraFlags&64u)!=0u)updateTileOld(id);else updatePhaseTile(id);return;}
+    if(pc.stride==-13){proveFootprint(id);return;}
+    if(pc.stride==-11 || pc.stride==-12){convergeEdge(id);return;}
     // Low-pass each level before searching at larger strides. A sparse search
     // of the original frame aliases fine grass, particles and character outlines.
     if (pc.stride == 0) {
@@ -98,6 +458,58 @@ void main() {
             dot(textureLodOffset(previous,uv,0,ivec2(1,0)).rgb-textureLodOffset(previous,uv,0,ivec2(-1,0)).rgb,weights),
             dot(textureLodOffset(previous,uv,0,ivec2(0,1)).rgb-textureLodOffset(previous,uv,0,ivec2(0,-1)).rgb,weights));
         best+=clamp(residual*gradient/(dot(gradient,gradient)+.003),vec2(-.5),vec2(.5));
+    }
+    // Reproject the actual drawn camera, but do not mistake moving actors or particles for the static scene.
+    if (pc.stride==1 && pc.reset==0) {
+        vec2 cam;
+        if(cameraMotion(p,center.a,cam) && dot(best-cam,best-cam) > (1./256.)){
+            vec2 offsets[5]=vec2[](vec2(0),vec2(-2,0),vec2(2,0),vec2(0,-2),vec2(0,2));
+            float ec=0., ef=0., ecenter=0.; int n=0,agree=0;
+            for(int i=0;i<5;i++){
+                vec2 x=p+offsets[i];vec4 v=i==0?center:current(x);
+                if(abs(v.a-center.a)>.002) continue;
+                float camErr=distanceTo(v,x+cam+pc.delta);
+                if(i==0) ecenter=camErr;
+                ec+=camErr;ef+=distanceTo(v,x+best+pc.delta);n++;if(camErr<.12) agree++;
+            }
+            bool reliable=n>=3 && agree>=n-1 && ecenter<.115 && ec<=ef+.035*n;
+            if(reliable)best=cam;
+        }
+    }
+
+    // A bilinear sample of previous RGB+depth can mix the pipe with the scenery in its
+    // silhouette. That does not mean the pipe moved. Compare both displacements against
+    // taps on this surface's depth plane. Let coherent, materially better image motion
+    // override the physical camera; leave tiny or unverified surfaces to image motion.
+    if (pc.stride == 1 && pc.reset == 0) {
+        vec2 cam;
+        if (cameraMotion(p, center.a, cam) && any(notEqual(best, cam))) {
+            const ivec2 pattern[9] = ivec2[](ivec2(0), ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1),
+                                             ivec2(3,0), ivec2(-3,0), ivec2(0,3), ivec2(0,-3));
+            int probes = 0, supported = 0, better = 0;
+            float gain = 0.;
+            for (int k=0; k<9; ++k) {
+                vec2 x = p + pattern[k];
+                vec4 here = k==0 ? center : current(x);
+                if (abs(here.a-center.a) > .0008) continue;
+                vec2 previousCam = x + cam + pc.delta;
+                ivec2 ij = ivec2(floor(previousCam));
+                float surfaceFit = 4.;
+                for (int yy=0; yy<2; ++yy) for (int xx=0; xx<2; ++xx) {
+                    vec4 tap = texelFetch(previous, clamp(ij+ivec2(xx,yy),ivec2(0),pc.size-1),0);
+                    if (abs(tap.a-here.a) < .0008)
+                        surfaceFit = min(surfaceFit, dot(abs(here.rgb-tap.rgb)/(here.rgb+tap.rgb+.12),vec3(.25,.5,.25)));
+                }
+                float cameraError = min(distanceTo(here,previousCam), surfaceFit+.035);
+                float imageError = distanceTo(here,x+best+pc.delta);
+                if (imageError+.032 < cameraError) ++better;
+                if (surfaceFit < .18) ++supported;
+                gain += clamp(cameraError-imageError,-.2,.2);
+                ++probes;
+            }
+            if (probes>=3 && supported>=2 && !(better>=max(3,probes/2) && gain>.028*probes))
+                best = cam;
+        }
     }
     imageStore(motion,id,vec4(best,0,0));
     if(pc.stride!=1) return;

@@ -38,6 +38,7 @@
 #include "vk_gprof.h"      // (RX_VK_PASS_TIMING)
 #include "import_hold.h"
 #include "import_reach.h"
+#include "wonder_read_guard.h"
 #include "mirror_budget.h"   // (mirror_budget's rule, by the card)
 #include "mirror_trim.h"
 #include "wb_learn.h"
@@ -5154,6 +5155,22 @@ void memory_note_gpu_write(uint64_t gpu, uint64_t size) {
         else if (import_reach::beyond(live_reach, it->second.lo, guest)) break;
     }
 }
+// Only optional Wonder object replay uses this: it snapshots known static model/index streams
+// and CPU-authored palettes. Never read memory that the GPU/mirror owns, even on a geometry
+// cache hit. Nothing is imported, waited for or downloaded merely to make the overlay eligible.
+bool wonder_motion_cpu_sources(const wonder_read::Range* r,size_t count) {
+    if (!r || !count || count>9) return false;
+    for (size_t i=0;i<count;i++) {
+        if (!wonder_read::valid(r[i]) || memory_gpu_written(r[i].gpu,r[i].bytes) ||
+            (texture_gpu_written_ever(r[i].gpu,r[i].bytes) && texture_gpu_written_in(r[i].gpu,r[i].bytes)))
+            return false;
+    }
+    std::lock_guard lk(pools_mu);
+    for (size_t i=0;i<count;i++) if (!wonder_read::covered_cpu_only(imported,r[i],
+        [](uint64_t lo,uint64_t address){return import_reach::beyond(live_reach,lo,address);})) return false;
+    return true;
+}
+
 void memory_rb_recording_begun() {
     std::lock_guard lk(pools_mu);
     rb_joined = mirror_upload ? mirror_epoch : 0;

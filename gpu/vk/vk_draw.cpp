@@ -54,6 +54,8 @@
 #include "dlss_actor.h"
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
 #include "vk_temporal.h"
+#include "wonder_camera.h"
+#include "wonder_shape_replay.h"
 #include "vk_dlss.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark)
@@ -9139,6 +9141,8 @@ static void dlss_trace_draw(const NvnState& s, const Program& p, const DrawArgs&
     logf("%s", line);
 }
 
+#include "wonder_shape_draw.inc"
+
 /// (longshot) A skinned draw into the scene, for the temporal upscaler's actor motion (vk_temporal.cpp: DLSS's and FSR's). OoT's characters and the things that
 /// move by themselves are indexed draws of one vertex stream: the position at attribute 0 (RGB32F or RGBA16F), the weights at 4
 /// (and 5, RGBA8), the joints at 6 (and 7, RGBA16UI or RGBA8UI), the bone palette in the vertex stage's uniform buffer 6 (NVN's
@@ -9873,6 +9877,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         Texture* color;
         Texture* depth;
         uint64_t frame, generation;
+        wonder_camera::Sample camera{};
+        uint64_t camera_addr = 0;
+        bool conflicting = false;
     };
     // Log every actual depth-tested scene draw (colour B10G11R11 + depth D24S8) once per target size, independent of
     // whether DLSS/DLAA (wonder_active) is on: the Off 100% path must show the same scene attachments as DLAA.
@@ -9899,8 +9906,23 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     static thread_local ScenePair pair{};
     if (wonder_active() && at.n && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
         at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt &&
-        (at.width | (at.height << 16)) == (uint32_t)wonder_render_size())
-        pair = {at.color[0],at.depth,texture_frame_no(),texture_destroy_generation()};
+        (at.width | (at.height << 16)) == (uint32_t)wonder_render_size()) {
+        const auto frame = texture_frame_no(), generation = texture_destroy_generation();
+        if (pair.frame!=frame || pair.generation!=generation || pair.depth!=at.depth || pair.color!=at.color[0])
+            pair = {at.color[0],at.depth,frame,generation};
+        const auto& view = s.ubo[0][0];
+        if (!pair.conflicting && s.ds.dw && s.depth_near==0.f && s.depth_far==1.f &&
+            view.addr && view.addr!=pair.camera_addr && view.size==wonder_camera::block_size) {
+            float block[wonder_camera::sample_bytes/4];
+            wonder_camera::Sample candidate;
+            if (memory_read_as_submitted(view.addr, block, sizeof block) &&
+                wonder_camera::read(block, at.width, at.height, host->depth_minus_w()!=0, candidate)) {
+                if (pair.camera.valid && !wonder_camera::compatible(candidate,pair.camera)) pair.conflicting=true;
+                else pair.camera=candidate;
+            }
+            pair.camera_addr=view.addr;
+        }
+    }
     const bool tone = code_key(p) == 0x9c39b1dd1e1bad88ULL && !wonder_menu_sdr_now();
     const bool temporal = tone && wonder_active();
     const bool want_smaa = tone && !temporal && menu_smaa_enabled();
@@ -9957,7 +9979,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             const bool match = pair.color == scene && pair.frame == texture_frame_no() &&
                                pair.generation == texture_destroy_generation();
             filtered_scene = wonder_resolve(cmd, smaa.descriptor->imageView, match ? pair.depth : nullptr,
-                                             scene->width, scene->height);
+                                             scene->width, scene->height, match && !pair.conflicting ? &pair.camera : nullptr, match ? scene : nullptr);
             cb.reset();
         } else {
             filtered_scene = smaa_scene_colour(cmd, smaa.descriptor->imageView, scene->width, scene->height);
@@ -10440,6 +10462,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index, d.base_vertex,
                          (uint32_t)d.base_instance);
+        if (wonder_shape::active() && cb.dyn_valid) collect_wonder_shape(s, p, d, at, ib, cb.dyn.vp, cb.dyn.sc);
     } else {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();

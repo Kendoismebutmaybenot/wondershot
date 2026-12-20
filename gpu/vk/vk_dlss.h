@@ -30,8 +30,9 @@ bool wonder_active();
 bool wonder_smaa_locked();
 int wonder_effective_model();
 int wonder_reported_preset();
+namespace wonder_camera { struct Sample; }
 void wonder_jitter(VkViewport& viewport, uint32_t w, uint32_t h);
-VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, struct Texture* depth, uint32_t w, uint32_t h);
+VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, struct Texture* depth, uint32_t w, uint32_t h, const wonder_camera::Sample* camera = nullptr, const struct Texture* object_scene = nullptr);
 /// Why DLSS cannot be chosen here (the Insert menu's Upscaler row says it), DLSS_OK when it can or is not known yet
 enum DlssWhy { DLSS_OK, DLSS_NOT_BUILT, DLSS_ENV_OFF, DLSS_NEEDS_RTX, DLSS_NEEDS_DRIVER, DLSS_NO_RUNTIME,
                DLSS_RUNTIME_NOT_ASCII, DLSS_WHY_COUNT };

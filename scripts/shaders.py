@@ -610,6 +610,41 @@ def spirv_operands(grammar_path, out_path):
     print(len(rows), "opcodes")
 
 
+# Used by the existing "wonder" and "all" commands. Graphics variants keep distinct names and defines.
+def wonder_object_shaders(glslang_path=None, check=False):
+    variants = (("vert", "wonder_shape_rigid_vert", ""), ("vert", "wonder_shape_skin_vert", "TWO_WEIGHTS"),
+                ("frag", "wonder_shape_frag", ""), ("frag", "wonder_shape_debug_frag", "DEBUG_OUTPUT"))
+    glslang = find_glslang(glslang_path)
+    if not glslang and (glslang_path or not check):
+        need_glslang(glslang_path)
+    made = {}
+    with tempfile.TemporaryDirectory(prefix="wonder-shape-shaders-") as tmp:
+        for extension, name, define in variants:
+            src = CRT_DIR / ("wonder_shape." + extension)
+            header = CRT_DIR / (name + "_spv.h")
+            symbol = name.upper() + "_SPV"
+            switches = ["-V", "--target-env", "vulkan1.2"] + (["-D" + define + "=1"] if define else [])
+            digest = hashlib.sha256(src.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            prefix = f"// {src.name} sha256 {digest} (scripts/shaders.py wonder: glslangValidator {' '.join(switches)} --vn {symbol})\n"
+            old = header.read_text(encoding="utf-8") if check and header.is_file() else ""
+            if check and (not old.startswith(prefix) or ("const uint32_t " + symbol + "[]") not in old or
+                          not re.search(r"0x07230203", old, re.I)):
+                raise SystemExit(f"{header.name} missing/stale; run scripts/shaders.py wonder")
+            if not glslang:
+                continue
+            out = Path(tmp) / header.name
+            run_glslang([glslang, *switches, "--vn", symbol, "-o", str(out), str(src)], src.name)
+            body = out.read_text(encoding="utf-8")
+            if check:
+                if spirv_words(body) != spirv_words(old[len(prefix):]) and not other_version(name, old[len(prefix):], body):
+                    raise SystemExit(f"{header.name} differs with the same compiler; run scripts/shaders.py wonder")
+            else:
+                made[header] = prefix + body
+    for header, data in made.items():
+        header.write_text(data, encoding="utf-8", newline="\n")
+    print("Wonder object shaders: four source/define pairs " + ("verified" if check else "compiled"))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -638,6 +673,7 @@ def main(argv=None):
         local_compute_shaders("crt", CRT_SHADERS, a.glslang, a.check)
     if a.cmd in ("wonder", "all"):
         local_compute_shaders("wonder", ("wonder_flow",), a.glslang, a.check)
+        wonder_object_shaders(a.glslang, a.check)
     if a.cmd in ("smaa", "all"):
         local_compute_shaders("smaa", SMAA_SHADERS, a.glslang, a.check)
     if a.cmd in ("fsr3", "all"):
