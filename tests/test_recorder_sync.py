@@ -46,7 +46,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
@@ -80,6 +79,27 @@ BOUNDARY_NAME = re.compile(r"\b(vk(?:Begin|End|Reset)\w*|vkQueue\w+|vkWait\w+|vk
 def code(text):
     """the text without // and /* */ comments (string literals in these files hold no comment markers)"""
     return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+
+
+# These .inc files are implementation, with the same recorder macros as their owning translation units.
+ROUTED_IMPLEMENTATIONS = {
+    "vk_draw.cpp": "wonder_shape_draw.inc",
+    "vk_temporal.cpp": "wonder_shape_backend.inc",
+}
+
+
+def expand_routed_implementation(path, text, problems):
+    """Scan an owned implementation's calls in the exact position the compiler sees them."""
+    fragment = ROUTED_IMPLEMENTATIONS.get(path.name)
+    if fragment is None:
+        return text
+    include = '#include "%s"' % fragment
+    wrapper_at = text.rfind('#include "vk_work.h"')
+    if text.count(include) != 1 or wrapper_at < 0 or text.index(include) < wrapper_at:
+        problems.append("%s must include %s exactly once, after vk_work.h" % (path.name, fragment))
+        return text
+    implementation = code(path.with_name(fragment).read_text(encoding="utf-8"))
+    return text.replace(include, implementation, 1)
 
 
 def recorder_calls(text):
@@ -181,6 +201,7 @@ def check_sources():
         if path.name in ("vk_recorder.h", "vk_work.h", "vk_loader.h"):
             continue
         text = code(path.read_text(encoding="utf-8", errors="replace"))
+        text = expand_routed_implementation(path, text, problems)
         used = sorted(set(re.findall(r"\b(vkCmd\w+)\s*\(", text)))
         bused = sorted(set(BOUNDARY_NAME.findall(text)))
         if path.suffix == ".h":   # (a header's calls would be changed or not by the file including it: none make any)
