@@ -2,7 +2,7 @@
 
 <a href="https://recomplauncher.com/game/wondershot"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
->**Windows x64 (alpha) · Linux x86-64 (experimental)**  
+>**Windows x64 (alpha) · Linux x86-64 (experimental)**<br>
 [Download the Builder](https://github.com/Kendoismebutmaybenot/wondershot/releases) · [Get it on RecompLauncher](https://recomplauncher.com/game/wondershot)
 
 ## Features
