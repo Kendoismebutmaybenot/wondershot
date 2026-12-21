@@ -60,6 +60,7 @@ class ShaderStampCacheTests(unittest.TestCase):
             "gpu/vk/vk_api.h": "struct Api {};\n",
             "gpu/vk/vk_dlss.cpp": "int dlss;\n",
             "gpu/vk/vk_fsr4.cpp": "int fsr;\n",
+            "third_party/fidelityfx/upscalers/include/ffx_upscale.h": "struct FsrSdk {};\n",
             "gpu/vk/vk_xess.cpp": "int xess;\n",
             "gpu/vk/vk_ngx_msvc_rt.cpp": "int msvc_rt;\n",
             "host/mingw_msvc_shims.c": "int shims;\n",
@@ -136,6 +137,7 @@ class ShaderStampCacheTests(unittest.TestCase):
             "NGX_SDK": ngx,   # ("": no NVIDIA NGX SDK, vk_dlss.cpp built without DLSS, as by default)
             "NGX_MSVC_RT": "vk_ngx_msvc_rt.cpp",
             "FSR": fsr,   # (LONGSHOT_FSR=1: vk_fsr4.cpp built with AMD FSR 4)
+            "FSR_HEADERS": str(self.root / "third_party/fidelityfx"),
             "TRACY": False, "TRACY_FLAGS": [],   # (LONGSHOT_TRACY: a developer's build with the Tracy profiler; off, as by default)
             "translator_files": self.translator_files,
         }
@@ -282,6 +284,16 @@ class ShaderStampCacheTests(unittest.TestCase):
                 self.assertEqual(set(fsr), set(plain))   # (no other files: AMD's headers alone, nothing linked)
                 self.assertEqual({n for n, j in fsr.items() if "-DLONGSHOT_FSR" in j["flags"]}, {"gpu/vk/vk_fsr4.cpp"})
                 self.assertEqual(self.changed(plain, fsr), {"gpu/vk/vk_fsr4.cpp"})
+                hdr = self.root / "third_party/fidelityfx/upscalers/include/ffx_upscale.h"
+                original = hdr.read_bytes()
+                try:
+                    hdr.write_bytes(original + b"// revised AMD header\n")
+                    with mock.patch("builtins.print"):
+                        updated = self.jobs(linux, fsr=True)
+                    self.assertEqual(self.changed(fsr, updated), {"gpu/vk/vk_fsr4.cpp"})
+                    self.assertEqual(self.changed(plain, self.jobs(linux)), set())
+                finally:
+                    hdr.write_bytes(original)
 
     # (RX_VK_PGO, after ProjectReLink: the back end's own files, not Eden's recompiler, sirit, Dear ImGui, the fonts, zstd or the
     # POSIX calls)

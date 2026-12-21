@@ -282,8 +282,10 @@ def main():
             if '    {"%s", ' % text not in body:
                 fail("%s: %r is not translated" % (table, text))
 
-    loop = found(r"\n +for \(Row& r : rows\) \{\n +if \(!r\.value \|\| r\.value == &opts\.game_lang \|\| (?:yoshi_transient\(r\.value\) \|\| )?strcmp\(line, "
-                 r"ini_key\(r\)\)\) continue;.*?\n +\}\n", menu, "the options file's loading loop over the rows is not where it was")
+    loop_marker = found(r"for \(Row& r : rows\) \{\n\s+if \(!r\.value \|\| r\.value == &opts\.game_lang \|\| "
+                        r"(?:yoshi_transient\(r\.value\) \|\| )?strcmp\(line, ini_key\(r\)\)\) continue;",
+                        menu, "the options file's loading loop over the rows is not where it was")
+    loop = block(menu, loop_marker)
     parts = {
         "/* OPTIONS */": found(r"struct Options \{.*?\n\};", header, "no struct Options"),
         "/* FGSKIP */": found(r"enum FgSkip \{.*?\};", dlss_h, "no enum FgSkip"),
