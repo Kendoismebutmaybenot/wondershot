@@ -112,7 +112,7 @@ static int hos_sdl_load(void) { return version; }
 static int hos_sdl_init(uint32_t flags) { assert(flags==HOS_SDL_AUDIO); initializations++; return 1; }
 static void hos_sdl_hint(const char *name, const char *value) { (void)name; (void)value; }
 static uint64_t GetTickCount64(void) { return clock_ms; }
-static struct { void *PutAudioStreamData,*OpenAudioDeviceStream,*ResumeAudioStreamDevice,*OpenAudioDevice,*PauseAudioDevice; } f;
+static struct { void *PutAudioStreamData,*OpenAudioDeviceStream,*ResumeAudioStreamDevice,*OpenAudioDevice,*PauseAudioDevice,*GetJoystick; } f;
 #define CALL(type, fn) ((type)f.fn)
 /* PRODUCTION_SOUND */
 
