@@ -67,6 +67,7 @@ int hos_sdl_poll_event(HosSdlEvent *e);
 int hos_sdl_output_count(void);
 int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int name_capacity);
 int hos_sdl_output_resolve(const char *id);
+int hos_sdl_dualsense_output_match(void *pad, int index, const char *name); /* 1 match, 0 mismatch, -1 unknown */
 int hos_sdl_output_channels(int index);   /* (longshot) the index'th device's channels, after hos_sdl_output_count; 0 unknown */
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16,
                          void (*pull)(void *user, uint8_t *out, int len), void *user);

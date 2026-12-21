@@ -68,6 +68,16 @@ int main(void) {
     CHECK(PICK(A, FA, VIB_PAD_DUALSENSE, -1, 0, 1, 0, 1) == VIB_MOTORS);      /* (SDL can't say: not Bluetooth's report) */
     CHECK(PICK(A, FR, VIB_PAD_DUALSENSE, -1, 0, 1, 0, 1) == VIB_RH_DS_BT);    /* (testers: Bluetooth's report then) */
     CHECK(PICK(A, FA, VIB_PAD_DUALSENSE, 1, 0, 0, 0, 1) == VIB_MOTORS);       /* (no RenHDrum) */
+    /* One wired pad and one BT pad, even identical models; only the same non-empty HID path aliases. */
+    CHECK(vibration_same_hid("wid#A", "WID#a", 1) && !vibration_same_hid("wid#A", "WID#a", 0));
+    CHECK(!vibration_same_hid("vid054c#usb", "vid054c#bt", 1));
+    CHECK(!vibration_same_hid("vid054c#usb", "vid054c#usb#alias", 1));
+    CHECK(!vibration_same_hid("", "", 1) && !vibration_same_hid(NULL, "usb", 1));
+    CHECK(vibration_usb_endpoint(17, 1, 23, 2) == 17);   /* prefer the wired pad's actual endpoint */
+    CHECK(vibration_usb_endpoint(17, 2, 23, 1) < 0);     /* duplicate matches aren't safe */
+    CHECK(vibration_usb_endpoint(-1, 0, 23, 1) == 23);  /* older SDL: single unambiguous endpoint */
+    CHECK(vibration_usb_endpoint(-1, 0, 23, 2) < 0);     /* don't silently take the wrong pad */
+    CHECK(vibration_usb_endpoint(-1, 0, -1, 0) < 0);
     /* an Xbox pad, a Switch pad, a Steam Controller (2026), another pad */
     CHECK(PICK(A, FA, VIB_PAD_XBOX, 0, 0, 1, 0, 0) == VIB_RH_XBOX);
     CHECK(PICK(A, FA, VIB_PAD_XBOX, 1, 0, 1, 0, 0) == VIB_RH_XBOX);
@@ -110,17 +120,114 @@ int main(void) {
 """
 
 
+# Use the real host selection, departure, HID-claim and fallback gates with stubbed devices.
+def mixed_dualsense_test():
+    pad = (ROOT / "host/pad_sdl.c").read_text(encoding="utf-8")
+    rumble = (ROOT / "host/rumble_renhdrum.c").read_text(encoding="utf-8")
+    leave = pad[pad.index("static void vib_leave("):pad.index("static void vib_choose(")]
+    choose = pad[pad.index("static void vib_choose("):].split("\n}\n", 1)[0] + "\n}\n"
+    claim = rumble[rumble.index("int rh_ds_path_claimed("):rumble.index("int rh_bt_open(")]
+    start = pad.index("            if (pads[i].vib_kind == VIB_PAD_DUALSENSE &&\n                rh_ds_path_claimed")
+    fallback = pad[start:pad.index("            uint16_t motors[2];", start)]
+    return r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "vibration.h"
+#include "hd_rumble.h"
+static struct {
+    void *gc;
+    int vib, vib_kind, vib_failed, wireless, product, ds_usb_token, hd_kind, hd, hd_ever;
+    int rumble_lo, rumble_hi, four[4];
+    int64_t vib_retry_ns, ds_usb_next_look, rumble_ns, four_ns;
+} pads[3];
+static int u, b, alias, bt_ok = 1, usb_ok = 1, usb_closes, motor[3];
+static void *usb_pad, *bt_pad;
+static int vib_force = VIB_FORCE_AUTO;
+static const char *hos_sdl_pad_path(void *pad) { return pad == &b ? "bt-interface" : "usb-interface"; }
+static const char *hos_sdl_pad_name(void *pad) { (void)pad; return "DualSense"; }
+static int hos_sdl_hid_can(void) { return 1; }
+static void hos_log(const char *fmt, ...) { (void)fmt; }
+static int vib_rh_for(int kind) { (void)kind; return 1; }
+static void hos_sdl_pad_rumble(void *pad, int a, int b1, int c) {
+    (void)a; (void)b1; (void)c; ++motor[pad == &u ? 0 : pad == &b ? 1 : 2];
+}
+static void hos_sdl_pad_rumble_triggers(void *pad, int a, int b1, int c) { (void)pad; (void)a; (void)b1; (void)c; }
+static void rh_pad_close(void *pad) { (void)pad; }
+static int rh_pad_open(void *pad, int a, int b1, int c) { (void)pad; (void)a; (void)b1; (void)c; return 0; }
+static int rh_usb_find(void *pad) { return pad == &u ? 5 : -1; }
+static int rh_usb_open(void *pad, int token) { assert(token == 5); usb_pad = pad; return 1; }
+static int rh_bt_open(void *pad, const char *path) {
+    assert(pad == &b && !strcmp(path, "bt-interface")); if (!bt_ok) return 0; bt_pad = pad; return 1;
+}
+static void *rh_usb_owner(void) { return usb_pad; }
+static void *rh_bt_owner(void) { return bt_pad; }
+static void *rh_steam_owner(void) { return NULL; }
+static int rh_usb_alive(void) { return usb_ok; }
+static int rh_bt_alive(void) { return bt_ok; }
+static int rh_steam_alive(void) { return 0; }
+static void rh_usb_close(void) { ++usb_closes; usb_pad = NULL; }
+static void rh_bt_close(void) { bt_pad = NULL; }
+static void rh_steam_close(void) {}
+static int rh_steam_open(void *pad, const char *path, int cable) { (void)pad; (void)path; (void)cable; return 0; }
+""" + claim + leave + choose + r"""
+static void fallback_poll(int i) {
+    for (int once = 0; once < 1; ++once) {
+        void *gc = pads[i].gc;
+""" + fallback + r"""
+        hos_sdl_pad_rumble(gc, 1, 1, 1);
+    }
+}
+int main(void) {
+    int64_t now = 10000000000LL;
+    pads[0].gc = &u; pads[1].gc = &b; pads[2].gc = &alias;
+    for (int i = 0; i < 3; ++i) {
+        pads[i].vib = pads[i].vib_failed = -1;
+        pads[i].vib_kind = VIB_PAD_DUALSENSE;
+        pads[i].wireless = i != 0;
+    }
+    vib_choose(0, VIB_MODE_AUTO, now);
+    assert(usb_pad == &u && motor[0] == 0);
+    /* A duplicate SDL view of the wired HID cannot open BT or send even a zero motor report. */
+    vib_choose(2, VIB_MODE_AUTO, now);
+    assert(pads[2].vib == VIB_MOTORS && !bt_pad);
+    fallback_poll(2);
+    vib_leave(2, now);
+    assert(!motor[2]);
+    /* A real second pad can fail, use its own motors, then retry and play in parallel. */
+    bt_ok = 0;
+    vib_choose(1, VIB_MODE_AUTO, now);
+    assert(pads[1].vib == VIB_MOTORS);
+    fallback_poll(1);
+    vib_choose(0, VIB_MODE_AUTO, now);
+    assert(usb_pad == &u && !usb_closes && !motor[0] && motor[1] == 1);
+    bt_ok = 1; now += 6000000000LL;
+    vib_choose(1, VIB_MODE_AUTO, now);
+    assert(bt_pad == &b && usb_pad == &u && !usb_closes);
+    vib_leave(1, now);
+    vib_choose(0, VIB_MODE_AUTO, now);
+    assert(!bt_pad && usb_pad == &u && !usb_closes && !motor[0]);
+    /* An intentional change to Basic still releases the owner and restores its motors. */
+    vib_choose(0, VIB_MODE_BASIC, now);
+    assert(!usb_pad && usb_closes == 1 && pads[0].vib == VIB_MOTORS);
+    puts("mixed DualSense hotplug: ok");
+    return 0;
+}
+"""
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
     a = p.parse_args()
     with tempfile.TemporaryDirectory() as d:
-        c = Path(d) / "vibration_pick.c"
-        c.write_text(TEST, encoding="utf-8")
-        exe = Path(d) / ("vibration_pick.exe" if os.name == "nt" else "vibration_pick")
-        subprocess.run([a.cxx, "-I", str(ROOT / "host"), "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o",
-                        str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
+        for name, source in (("vibration_pick", TEST), ("mixed_dualsense", mixed_dualsense_test())):
+            c = Path(d) / (name + ".c")
+            c.write_text(source, encoding="utf-8")
+            exe = Path(d) / (name + (".exe" if os.name == "nt" else ""))
+            subprocess.run([a.cxx, "-I", str(ROOT / "host"), "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", str(c),
+                            "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
 
 
 if __name__ == "__main__":

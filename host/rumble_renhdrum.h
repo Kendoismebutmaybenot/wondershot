@@ -24,9 +24,10 @@ void rh_tick(int64_t now, int testing, int percent, int hd_haptics);
    another button is held, for HD Haptics' trigger kick-back. Sent from the pad thread only */
 void rh_ds_triggers(void *pad, int64_t now, int left_depth, int right_depth, int other_held);
 
-/* A DualSense on a cable: its four-channel sound card, found by name (rate-limited by the caller), opened for one pad */
-int rh_usb_find(void);             /* 1 when it is there */
-int rh_usb_open(void *pad);        /* 1 when it plays */
+/* A DualSense on a cable: its matched four-channel sound card, opened for one pad. */
+int rh_usb_find(void *pad);        /* output token, or -1 if unavailable/ambiguous */
+int rh_usb_open(void *pad, int token);  /* 1 when it plays */
+int rh_ds_path_claimed(void *pad, const char *path);   /* another DualSense already owns this HID path */
 int rh_usb_alive(void);
 void rh_usb_close(void);
 void *rh_usb_owner(void);

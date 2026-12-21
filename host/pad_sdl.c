@@ -52,6 +52,8 @@ static struct {
        that; a backend that would not open, and when to try it again; an Xbox pad's four motors as last sent */
     int8_t vib, vib_kind, wireless, vib_failed;
     int64_t vib_retry_ns, four_ns;
+    int64_t ds_usb_next_look;
+    int ds_usb_token;
     uint16_t four[4];
     uint8_t hd_sent[HD_RUMBLE_PACKET_SIZE];
     int64_t hd_ns;
@@ -381,8 +383,6 @@ static void motion_only_used(int i, int64_t now) {
 
 /* ---- (longshot) what plays each pad's vibration (host/vibration.h); RenHDrum's backends are host/rumble_renhdrum.c ---- */
 static int vib_force = -1;   /* HOS_RUMBLE_BACKEND, read once */
-static int usb_found;        /* a DualSense's four-channel sound card was there at the last look */
-static int64_t usb_next_look;
 /* RenHDrum for a pad of this kind: loaded (once) only for a pad it would play */
 static int vib_rh_for(int kind) {
     if (vib_force == VIB_FORCE_HD || vib_force == VIB_FORCE_MOTORS || kind == VIB_PAD_OTHER) return 0;
@@ -403,7 +403,8 @@ static void vib_leave(int i, int64_t now) {
     case VIB_RH_STEAM: rh_steam_close(); break;
     default: break;
     }
-    if (pads[i].vib >= 0) hos_sdl_pad_rumble(gc, 0, 0, 0);
+    if (pads[i].vib >= 0 && (pads[i].vib_kind != VIB_PAD_DUALSENSE ||
+                             !rh_ds_path_claimed(gc, hos_sdl_pad_path(gc)))) hos_sdl_pad_rumble(gc, 0, 0, 0);
     pads[i].rumble_lo = pads[i].rumble_hi = 0, pads[i].rumble_ns = 0;
     pads[i].hd_ever = 0;
     memset(pads[i].four, 0, sizeof pads[i].four), pads[i].four_ns = 0;
@@ -416,7 +417,7 @@ static void vib_choose(int i, int mode, int64_t now) {
     if (pads[i].vib == VIB_RH_DS_USB && !rh_usb_alive()) {
         hos_log("vibration: the DualSense's sound card went away: its motors until it is back");
         vib_leave(i, now);
-        usb_found = 0, usb_next_look = now + 2000000000LL;
+        pads[i].ds_usb_token = -1, pads[i].ds_usb_next_look = now + 2000000000LL;
     } else if (pads[i].vib == VIB_RH_DS_BT && !rh_bt_alive()) {
         vib_leave(i, now);
         pads[i].vib_failed = VIB_RH_DS_BT, pads[i].vib_retry_ns = now + 30000000000LL;
@@ -429,12 +430,17 @@ static void vib_choose(int i, int mode, int64_t now) {
     if (rh && kind == VIB_PAD_DUALSENSE && mode == VIB_MODE_AUTO) {
         void *owner = rh_usb_owner();
         if (owner == gc) ds_usb = 1;
-        else if (!owner && pads[i].wireless != 1) {
-            if (now >= usb_next_look) usb_found = rh_usb_find(), usb_next_look = now + 2000000000LL;
-            ds_usb = usb_found;
+        else if (!owner && rh_bt_owner() != gc && pads[i].wireless != 1) {
+            if (now >= pads[i].ds_usb_next_look) {
+                pads[i].ds_usb_token = rh_usb_find(gc);
+                pads[i].ds_usb_next_look = now + 2000000000LL;
+            }
+            ds_usb = pads[i].ds_usb_token >= 0;
         }
+        const char *path = hos_sdl_pad_path(gc);
         owner = rh_bt_owner();
-        ds_hid = owner == gc || (!owner && hos_sdl_hid_can() && *hos_sdl_pad_path(gc));
+        ds_hid = owner == gc || (!owner && rh_usb_owner() != gc && hos_sdl_hid_can() && *path &&
+                                 !rh_ds_path_claimed(gc, path));
     } else if (rh && kind == VIB_PAD_STEAM && mode == VIB_MODE_AUTO) {   /* (its grips: its HID device, one pad at a time) */
         void *owner = rh_steam_owner();
         ds_hid = owner == gc || (!owner && hos_sdl_hid_can() && *hos_sdl_pad_path(gc));
@@ -449,7 +455,7 @@ static void vib_choose(int i, int mode, int64_t now) {
     if (want == pads[i].vib) return;
     vib_leave(i, now);
     int ok = 1;
-    if (want == VIB_RH_DS_USB) ok = rh_usb_open(gc);
+    if (want == VIB_RH_DS_USB) ok = rh_usb_open(gc, pads[i].ds_usb_token);
     else if (want == VIB_RH_DS_BT) ok = rh_bt_open(gc, hos_sdl_pad_path(gc));
     else if (want == VIB_RH_STEAM) ok = rh_steam_open(gc, hos_sdl_pad_path(gc), pads[i].product == VIB_STEAM_CABLE);
     else if (want == VIB_RH_XBOX || want == VIB_RH_SWITCH)
@@ -607,6 +613,7 @@ static void pads_poll(void) {
                 hd_open(slot, gc);
                 /* (longshot) what plays its vibration is chosen by the poll below (host/vibration.h) */
                 pads[slot].vib = -1, pads[slot].vib_failed = -1, pads[slot].vib_retry_ns = 0;
+                pads[slot].ds_usb_token = -1, pads[slot].ds_usb_next_look = 0;
                 pads[slot].product = hos_sdl_pad_product(gc);
                 pads[slot].vib_kind = (int8_t)vibration_pad_kind(hos_sdl_load(), hos_sdl_pad_type(gc), hos_sdl_pad_name(gc),
                                                                  hos_sdl_pad_vendor(gc), pads[slot].product);
@@ -801,6 +808,10 @@ static void pads_poll(void) {
                 if (rh_switch_poll(gc, now, packet)) hos_sdl_pad_effect(gc, packet, sizeof packet);
                 continue;
             }
+            /* A second logical device must not send SDL motor reports to a HID path already playing HD
+               haptics: even a zero motor report can take the DualSense out of its USB audio mode. */
+            if (pads[i].vib_kind == VIB_PAD_DUALSENSE &&
+                rh_ds_path_claimed(gc, hos_sdl_pad_path(gc))) continue;
             uint16_t motors[2];
             rumble_motors(sample, testing, strength, motors);
             const uint16_t lo = motors[0], hi = motors[1];

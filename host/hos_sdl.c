@@ -11,6 +11,12 @@
 #include "fullscreen_monitor.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#ifdef _WIN32
+#include <cfgmgr32.h>
+#include <mmdeviceapi.h>
+#include <propsys.h>
+#include <objbase.h>
+#endif
 
 static int version;   /* 3, 2, or 0 none */
 static struct {
@@ -520,6 +526,8 @@ static int playback_loaded, playback_initialized;
 static SRWLOCK playback_lock = SRWLOCK_INIT;
 static struct {
     void *Devices, *Name, *Driver, *Free, *Close, *Destroy, *Format, *DefaultInfo, *Status;
+    uint32_t (*JoyProps)(void *), (*AudioProps)(uint32_t);
+    const char *(*StringProp)(uint32_t, const char *, const char *);
 } playback;
 
 static int playback_ready(void) {   /* playback_lock held */
@@ -541,6 +549,11 @@ static int playback_ready(void) {   /* playback_lock held */
     PLAY_GET(Format, version == 3 ? "SDL_GetAudioDeviceFormat" : "SDL_GetAudioDeviceSpec");
     PLAY_GET(DefaultInfo, "SDL_GetDefaultAudioInfo");
     PLAY_GET(Status, "SDL_GetAudioDeviceStatus");
+    if (version == 3) {
+        PLAY_GET(JoyProps, "SDL_GetJoystickProperties");
+        PLAY_GET(AudioProps, "SDL_GetAudioDeviceProperties");
+        PLAY_GET(StringProp, "SDL_GetStringProperty");
+    }
 #undef PLAY_GET
     playback_loaded = playback.Devices && playback.Name && playback.Driver && playback.Free &&
                       (version == 3 ? playback.Destroy != NULL : playback.Close != NULL);
@@ -625,6 +638,108 @@ int hos_sdl_output_channels(int index) {
         if (p->present && index-- == 0) { channels = p->channels; break; }
     ReleaseSRWLockShared(&playback_lock);
     return channels;
+}
+/* SDL 3.6+ can expose the same container identifier for the controller and playback device.
+   Compare nonzero GUIDs irrespective of case or braces. */
+static size_t container_id_length(const char **id) {
+    if (!*id) return 0;
+    size_t n = strlen(*id);
+    if (n == 38 && (*id)[0] == '{' && (*id)[37] == '}') ++*id, n -= 2;
+    if (n != 36 || !strncmp(*id, "00000000-0000-0000-0000-000000000000", n)) return 0;
+    return n;
+}
+static int sdl_dualsense_output_match(void *pad, int index) {
+    if (version != 3 || !f.GetJoystick) return -1;
+    if (!playback.JoyProps || !playback.AudioProps || !playback.StringProp) return -1;
+    void *joy = CALL(void *(*)(void *), GetJoystick)(pad);
+    const char *id = joy ? playback.StringProp(playback.JoyProps(joy), "SDL.joystick.container_id", NULL) : NULL;
+    if (!container_id_length(&id)) return -1;
+    int result = -1;
+    AcquireSRWLockShared(&playback_lock);
+    for (PlaybackEndpoint *p = playback_endpoints; p; p = p->next) if (p->present && index-- == 0) {
+        const char *endpoint = playback.StringProp(playback.AudioProps(p->physical), "SDL.audio.device.container_id", NULL);
+        if (container_id_length(&endpoint)) {
+            result = 1;
+            for (int i = 0; i < 36; ++i) {
+                const int a = id[i], b = endpoint[i];
+                if ((a | 32) != (b | 32)) { result = 0; break; }
+            }
+        }
+        break;
+    }
+    ReleaseSRWLockShared(&playback_lock);
+    return result;
+}
+#ifdef _WIN32
+/* SDL releases without those properties can correlate a HID interface and a WASAPI endpoint
+   through Windows' device container. Accept a friendly name only when it is unique. */
+static int win_dualsense_output_match(void *pad, const char *name) {
+    static const DEVPROPKEY container = {{0x8c7ed206,0x3f8a,0x4827,{0xb3,0xab,0xae,0x9e,0x1f,0xae,0xfc,0x6c}},2};
+    static const PROPERTYKEY audio_container = {{0x8c7ed206,0x3f8a,0x4827,{0xb3,0xab,0xae,0x9e,0x1f,0xae,0xfc,0x6c}},2};
+    static const PROPERTYKEY friendly = {{0xa45c254e,0xdf1c,0x4efd,{0x80,0x20,0x67,0xd1,0x46,0xa8,0x50,0xe0}},14};
+    static const GUID clsid = {0xbcde0395,0xe52f,0x467c,{0x8e,0x3d,0xc4,0x57,0x92,0x91,0x69,0x2e}};
+    static const GUID iid = {0xa95664d2,0x9614,0x4f35,{0xa7,0x46,0xde,0x8d,0xb6,0x36,0x17,0xe6}};
+    const char *path = hos_sdl_pad_path(pad);
+    WCHAR wide[1024];
+    if (!path || !*path || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 1024)) return -1;
+    HMODULE m = LoadLibraryExW(L"cfgmgr32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!m) return -1;
+    CONFIGRET (WINAPI *getprop)(LPCWSTR, const DEVPROPKEY *, DEVPROPTYPE *, PBYTE, PULONG, ULONG) =
+        (void *)GetProcAddress(m, "CM_Get_Device_Interface_PropertyW");
+    GUID id;
+    DEVPROPTYPE type = 0;
+    ULONG size = sizeof id;
+    const int got = getprop && getprop(wide, &container, &type, (PBYTE)&id, &size, 0) == CR_SUCCESS &&
+                    type == DEVPROP_TYPE_GUID && size == sizeof id;
+    FreeLibrary(m);
+    static const GUID zero = {0};
+    if (!got || !memcmp(&id, &zero, sizeof id)) return -1;
+    const HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (FAILED(com) && com != RPC_E_CHANGED_MODE) return -1;
+    IMMDeviceEnumerator *enumerator = NULL;
+    IMMDeviceCollection *devices = NULL;
+    unsigned same_name = 0;
+    int result = -1;
+    if (SUCCEEDED(CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, &iid, (void **)&enumerator)) &&
+        SUCCEEDED(enumerator->lpVtbl->EnumAudioEndpoints(enumerator, eRender, DEVICE_STATE_ACTIVE, &devices))) {
+        UINT count = 0;
+        devices->lpVtbl->GetCount(devices, &count);
+        for (UINT i = 0; i < count; ++i) {
+            IMMDevice *dev = NULL;
+            if (FAILED(devices->lpVtbl->Item(devices, i, &dev))) continue;
+            IPropertyStore *props = NULL;
+            if (SUCCEEDED(dev->lpVtbl->OpenPropertyStore(dev, STGM_READ, &props))) {
+                PROPVARIANT label = {0}, cid = {0};
+                char utf8[256];
+                if (SUCCEEDED(props->lpVtbl->GetValue(props, &friendly, &label)) && label.vt == VT_LPWSTR &&
+                    label.pwszVal && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, label.pwszVal, -1,
+                                                       utf8, sizeof utf8, NULL, NULL) && !strcmp(utf8, name)) {
+                    ++same_name;
+                    if (SUCCEEDED(props->lpVtbl->GetValue(props, &audio_container, &cid)) &&
+                        cid.vt == VT_CLSID && cid.puuid && memcmp(cid.puuid, &zero, sizeof id))
+                        result = !memcmp(cid.puuid, &id, sizeof id);
+                }
+                PropVariantClear(&cid);
+                PropVariantClear(&label);
+                props->lpVtbl->Release(props);
+            }
+            dev->lpVtbl->Release(dev);
+        }
+        devices->lpVtbl->Release(devices);
+    }
+    if (enumerator) enumerator->lpVtbl->Release(enumerator);
+    if (SUCCEEDED(com)) CoUninitialize();
+    return same_name == 1 ? result : -1;
+}
+#endif
+int hos_sdl_dualsense_output_match(void *pad, int index, const char *name) {
+    int result = sdl_dualsense_output_match(pad, index);
+#ifdef _WIN32
+    if (result < 0) result = win_dualsense_output_match(pad, name);
+#else
+    (void)name;
+#endif
+    return result;
 }
 int hos_sdl_output_resolve(const char *id) {
     int token = -1;

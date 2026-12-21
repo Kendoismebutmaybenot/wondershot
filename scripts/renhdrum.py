@@ -5,7 +5,7 @@ with, built from its source in third_party/renhdrum.
                                         [--cache <folder>] [--out <file>]
     python -I scripts/renhdrum.py check <file>
 
-`build` compiles third_party/renhdrum (RenHDrum v0.7.2, MIT OR Apache-2.0) with a pinned Rust (RUST below: each part's
+`build` compiles third_party/renhdrum (RenHDrum v0.8.0, MIT OR Apache-2.0) with a pinned Rust (RUST below: each part's
 SHA-256 checked, kept in --cache). Its one build dependency, the cc crate (and the two crates cc needs), is downloaded from
 crates.io and checked by the SHA-256 its Cargo.lock records; nothing else is asked of the network. Its build.rs compiles
 libopus 1.5.2 into the library, from third_party/opus (the same release as RenHDrum's own vendor/opus, which
@@ -30,6 +30,7 @@ import hashlib
 import os
 import re
 import shutil
+import shlex
 import struct
 import subprocess
 import sys
@@ -362,9 +363,9 @@ def cmd_build(a):
         # (no path of this machine in it. Windows: crt-static links llvm-mingw's unwinder in, not libunwind.dll, which a
         # player does not have, the C runtime staying Windows' UCRT; no time stamp in the PE header. Linux: no build id.
         # libopus's C: the same compiler, its file names relative to the work folder)
-        flags = "--remap-path-prefix=%s=renhdrum" % crate
-        flags += (" -C target-feature=+crt-static -C link-arg=-Wl,--no-insert-timestamp" if target == "windows"
-                  else " -C link-arg=-Wl,--build-id=none")
+        flags = ["--remap-path-prefix=%s=renhdrum" % crate]
+        flags += (["-C", "target-feature=+crt-static", "-C", "link-arg=-Wl,--no-insert-timestamp"]
+                  if target == "windows" else ["-C", "link-arg=-Wl,--build-id=none"])
         under = triple.replace("-", "_")
         env = dict(os.environ)
         env.update({
@@ -375,12 +376,13 @@ def cmd_build(a):
             "CARGO_HOME": home,
             "CARGO_TARGET_DIR": os.path.join(work, "target"),
             "CARGO_TARGET_%s_LINKER" % under.upper(): linker,
-            "RUSTFLAGS": flags,
+            "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
             "CC_" + under: linker,
             "AR_" + under: archiver,
-            "CFLAGS_" + under: "-ffile-prefix-map=%s=renhdrum" % work,
+            "CC_SHELL_ESCAPED_FLAGS": "1",
+            "CFLAGS_" + under: shlex.quote("-ffile-prefix-map=%s=renhdrum" % work),
         })
-        for k in ("RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS", "CC", "AR", "CFLAGS",
+        for k in ("RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET", "RUSTFLAGS", "CC", "AR", "CFLAGS",
                   "TARGET_CC", "TARGET_AR", "TARGET_CFLAGS", "CRATE_CC_NO_DEFAULTS"):
             env.pop(k, None)
         cmd = [os.path.join(bin_dir, "cargo" + exe), "build", "--release", "--locked", "--offline", "--lib",

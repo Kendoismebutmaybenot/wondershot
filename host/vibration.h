@@ -58,6 +58,25 @@ static inline int vibration_pad_kind(int sdl, int type, const char *name, unsign
     return VIB_PAD_OTHER;
 }
 
+/* HID paths are opaque except that Windows compares them case-insensitively. Never match by Sony VID/PID
+   or friendly name: two actual pads can have identical names and USB IDs. */
+static inline int vibration_same_hid(const char *a, const char *b, int ignore_case) {
+    if (!a || !*a || !b || !*b) return 0;
+    for (; *a && *b; ++a, ++b) {
+        unsigned char x = (unsigned char)*a, y = (unsigned char)*b;
+        if (ignore_case && x >= 'A' && x <= 'Z') x += 'a' - 'A';
+        if (ignore_case && y >= 'A' && y <= 'Z') y += 'a' - 'A';
+        if (x != y) return 0;
+    }
+    return !*a && !*b;
+}
+
+/* Explicit identity wins. With no identity, use only one unambiguous endpoint, never an explicit mismatch. */
+static inline int vibration_usb_endpoint(int match, int matches, int fallback, int candidates) {
+    if (matches) return matches == 1 ? match : -1;
+    return candidates == 1 ? fallback : -1;
+}
+
 /* What plays a pad. mode: the Vibration row; force: HOS_RUMBLE_BACKEND; kind: vibration_pad_kind; wireless: 1 Bluetooth,
    0 a cable, -1 SDL cannot say; hd: the pad takes our HD rumble (a Switch pad, an SDL with the effect call); rh: RenHDrum
    is loaded (never with HOS_RUMBLE_BACKEND=hd or motors); ds_usb: a DualSense's four-channel sound card is there; hid:

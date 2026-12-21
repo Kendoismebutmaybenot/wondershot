@@ -31,6 +31,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import shlex
 import struct
 import subprocess
 import sys
@@ -203,7 +204,7 @@ class Build(unittest.TestCase):
         self.linker = os.path.join(self.mingw, "bin", "x86_64-w64-mingw32-clang" + exe)
         os.makedirs(os.path.dirname(self.linker))
         open(self.linker, "wb").close()
-        self.cache = os.path.join(self.dir, "cache")
+        self.cache = os.path.join(self.dir, "cache with spaces")
         self.cc = os.path.join(self.dir, "cc" + exe)   # (linux: the C compiler that links it)
         open(self.cc, "wb").close()
         os.chmod(self.cc, 0o755)
@@ -247,10 +248,13 @@ class Build(unittest.TestCase):
         self.assertTrue(cmd[0].startswith(self.bin))
         self.assertFalse(cwd.startswith(str(ROOT)), "the build writes into the checkout")
         self.assertEqual(env["CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER"], self.linker)
-        flags = env["RUSTFLAGS"]
-        for want in ("-C target-feature=+crt-static", "--no-insert-timestamp", "--remap-path-prefix=%s=renhdrum" % cwd):
+        flags = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+        for want in ("target-feature=+crt-static", "link-arg=-Wl,--no-insert-timestamp", "--remap-path-prefix=%s=renhdrum" % cwd):
             self.assertIn(want, flags)
         self.assertTrue(env["CARGO_HOME"].startswith(self.cache))
+        self.assertEqual(env["CC_SHELL_ESCAPED_FLAGS"], "1")
+        self.assertEqual(shlex.split(env["CFLAGS_x86_64_pc_windows_gnullvm"]),
+                         ["-ffile-prefix-map=%s=renhdrum" % os.path.dirname(cwd)])
         self.assertEqual(env["CC_x86_64_pc_windows_gnullvm"], self.linker)   # (libopus: the compiler that links it)
         self.assertEqual(env["AR_x86_64_pc_windows_gnullvm"], os.path.join(self.mingw, "bin", "llvm-ar" + (".exe" if os.name == "nt" else "")))
         self.assertIn("-ffile-prefix-map=", env["CFLAGS_x86_64_pc_windows_gnullvm"])
@@ -267,8 +271,8 @@ class Build(unittest.TestCase):
         self.assertIn("--offline", cmd)
         self.assertEqual(os.path.normcase(env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"]), os.path.normcase(self.cc))
         self.assertEqual(os.path.normcase(env["CC_x86_64_unknown_linux_gnu"]), os.path.normcase(self.cc))
-        self.assertIn("--build-id=none", env["RUSTFLAGS"])
-        self.assertNotIn("crt-static", env["RUSTFLAGS"])   # (a glibc shared library: the C library stays the system's)
+        self.assertIn("link-arg=-Wl,--build-id=none", env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"))
+        self.assertNotIn("crt-static", env["CARGO_ENCODED_RUSTFLAGS"])   # (a glibc shared library: the C library stays the system's)
         self.assertEqual(rh.NAMES["linux"], "renhdrum.so")   # (host/rumble_renhdrum.c's name for it)
 
     def test_a_bad_build_is_not_copied(self):
@@ -345,7 +349,7 @@ class Ships(unittest.TestCase):
                   "LICENSE-MIT", "LICENSE-APACHE"):
             self.assertTrue((here / f).is_file(), f)
         note = (here / "PROVENANCE.md").read_text(encoding="utf-8")
-        self.assertIn("upstream: https://github.com/trzz1214/RenHDrum/archive/refs/tags/v0.7.2.tar.gz", note)
+        self.assertIn("upstream: https://github.com/trzz1214/RenHDrum/archive/refs/tags/v0.8.0.tar.gz", note)
         self.assertRegex(note, r"\nupstream-sha256: [0-9a-f]{64}\n")
         lock = (here / "Cargo.lock").read_text(encoding="utf-8")
         toml = (here / "Cargo.toml").read_text(encoding="utf-8").replace("\r", "")
@@ -357,7 +361,7 @@ class Ships(unittest.TestCase):
         self.assertIn(r'\"1.5.2\"', (here / "build.rs").read_text(encoding="utf-8"))
         self.assertIn("libopus 1.5.2", (ROOT / "third_party" / "opus" / "PROVENANCE.md").read_text(encoding="utf-8"))
         header = (here / "include" / "renhdrum.h").read_text(encoding="utf-8")
-        self.assertIn("#define RENHDRUM_VERSION 0x000702", header)
+        self.assertIn("#define RENHDRUM_VERSION 0x000800", header)
         module = (ROOT / "host" / "rumble_renhdrum.c").read_text(encoding="utf-8")
         self.assertIn('#include "../third_party/renhdrum/include/renhdrum.h"', module)
         # (every function the module binds is one the check wants, and is in the header)

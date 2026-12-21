@@ -326,7 +326,6 @@ void rh_ds_triggers(void *pad, int64_t now, int left_depth, int right_depth, int
 
 /* ---- a DualSense on a cable: its sound card's third and fourth channels are the voice coils ---- */
 static void *usb_stream;
-static int usb_token = -1;
 static void usb_pull(void *user, uint8_t *out, int len) {   /* (the sound card's thread: lk, for one fill) */
     (void)user;
     float *f = (float *)out;
@@ -348,37 +347,35 @@ static void usb_pull(void *user, uint8_t *out, int len) {   /* (the sound card's
             f[i * 4 + ch] = v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v;
         }
 }
-int rh_usb_find(void) {
-    if (!rh_ok) return 0;
-    int found = -1, named = 0;
+int rh_usb_find(void *pad) {
+    if (!rh_ok || !pad || rh_ds_path_claimed(pad, hos_sdl_pad_path(pad))) return -1;
+    int match = -1, matches = 0, fallback = -1, candidates = 0;
     char id[512], name[256];
     const int n = hos_sdl_output_count();
     for (int i = 0; i < n; i++) {
-        if (!hos_sdl_output_info(i, id, (int)sizeof id, name, (int)sizeof name)) continue;
-        if (!strstr(name, "DualSense") && !strstr(name, "Wireless Controller")) continue;
-        named++;
-        if (found < 0 && hos_sdl_output_channels(i) >= 4) found = hos_sdl_output_resolve(id);
+        if (!hos_sdl_output_info(i, id, (int)sizeof id, name, (int)sizeof name) || hos_sdl_output_channels(i) < 4)
+            continue;
+        int identity = hos_sdl_dualsense_output_match(pad, i, name);
+        if (identity == 0) continue;  /* positively identified as another device */
+        if (identity < 0 && !strstr(name, "DualSense") && !strstr(name, "Wireless Controller")) continue;
+        const int token = hos_sdl_output_resolve(id);
+        if (token < 0) continue;
+        if (identity > 0) match = token, matches++;
+        else fallback = token, candidates++;
     }
-    static int said = -2;   /* (said when it changes, not at every look) */
-    if (found != said) {
-        said = found;
-        hos_log(found >= 0 ? "vibration: the DualSense's four-channel sound card is there"
-                           : "vibration: %d playback devices, %d named for a DualSense, none with four channels", n, named);
-    }
-    usb_token = found;
-    return found >= 0;
+    return vibration_usb_endpoint(match, matches, fallback, candidates);
 }
-int rh_usb_open(void *pad) {
-    if (!rh_ok || usb_token < 0) return 0;
+int rh_usb_open(void *pad, int token) {
+    if (!rh_ok || !pad || token < 0) return 0;
     AcquireSRWLockExclusive(&life);
     int ok = 0;
-    if (!closed && !usb_pad) {
+    if (!closed && !usb_pad && pad != bt_pad && !rh_ds_path_claimed(pad, hos_sdl_pad_path(pad))) {
         RenHdcDualSenseDsp *dsp = rh.dualsense_dsp_create(100, false);   /* (its full gain: the strength is ours) */
         if (dsp) {
             AcquireSRWLockExclusive(&lk);
             usb_dsp = dsp;
             ReleaseSRWLockExclusive(&lk);
-            usb_stream = hos_sdl_audio_open((unsigned)usb_token, 48000, 4, 0, usb_pull, NULL);
+            usb_stream = hos_sdl_audio_open((unsigned)token, 48000, 4, 0, usb_pull, NULL);
             if (usb_stream) {
                 AcquireSRWLockExclusive(&lk);
                 usb_pad = pad, ok = 1;
@@ -508,11 +505,20 @@ static void recreate_bt_dsp(int percent) {
     }
     ReleaseSRWLockExclusive(&life);
 }
+int rh_ds_path_claimed(void *pad, const char *path) {
+#ifdef _WIN32
+    const int ignore_case = 1;
+#else
+    const int ignore_case = 0;
+#endif
+    return (usb_pad && usb_pad != pad && vibration_same_hid(path, hos_sdl_pad_path(usb_pad), ignore_case)) ||
+           (bt_pad && bt_pad != pad && vibration_same_hid(path, hos_sdl_pad_path(bt_pad), ignore_case));
+}
 int rh_bt_open(void *pad, const char *hid_path) {
-    if (!rh_ok || !hid_path || !*hid_path) return 0;
+    if (!rh_ok || !pad || !hid_path || !*hid_path) return 0;
     AcquireSRWLockExclusive(&life);
     int ok = 0;
-    if (!closed && !bt_pad) {
+    if (!closed && !bt_pad && pad != usb_pad && !rh_ds_path_claimed(pad, hid_path)) {
         void *hid = hos_sdl_hid_open(hid_path);
         const int p = (int)gain_percent;
         RenHdcDualSenseDsp *dsp = hid ? rh.dualsense_dsp_create(p < 10 ? 10 : p > 100 ? 100 : p, false) : NULL;
