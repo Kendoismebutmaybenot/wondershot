@@ -30,6 +30,10 @@ If FUSE is unavailable, use `--appimage-extract-and-run` to start the desktop in
 - The first compile can take a long time. Try `--jobs 1` on low-memory PCs. Keep the dump and build-workspace in place because the default build links to game data. Use `--game-files copy` for independent copies, or `--game-files direct` to unpack nothing (below).
 - Saves live in the game's user directory. Back them up before testing. Keep the build, logs, game files and saves private.
 
+## Upscaling
+
+**AMD FSR 3.1** is built in. On a supported Vulkan GPU, choose it under **Graphics → Upscaling** in **PC Settings** or the **Insert / F1** menu. It does not need a download. Wondershot's optional **AMD FSR 4** runtime is Windows-only and isn't offered by the Linux Builder or Linux Easy Setup. See [Wondershot's upscaling guide](../../README.md#amd-fsr-upscaling).
+
 ## Experimental online play and HDR
 
 Open **Game settings → Online** to choose a name and connection mode. Then use **Play via Local Wireless** in the game to create or join a room. Linux uses the same room service and WebRTC data channels as Windows. It polls the service for room changes, so updates can take a couple of seconds. Online play requires the system's libcurl.so.4 and trusted HTTPS certificates. Offline play works without libcurl.

@@ -2093,6 +2093,7 @@ def main():
         # (AMD FSR 4, a build's option too: only vk_fsr4.cpp sees AMD's headers; without them it is the stubs that say FSR is
         # not there)
         fsr_flags = ["-DLONGSHOT_FSR", "-I" + os.path.join(kit.HERE, "..", "third_party", "fidelityfx")] if FSR else []
+        fsr_deps = tree_headers(FSR_HEADERS) if FSR else b""
         if FSR:
             print("the Vulkan back end: with AMD FSR 4 (AMD's FSR API headers, third_party/fidelityfx)", flush=True)
         # (longshot) Intel XeSS Super Resolution (vk_xess.cpp), from Intel's MIT XeSS API headers (third_party/xess/inc): in every
@@ -2161,6 +2162,7 @@ def main():
                       (output_device_deps if os.path.relpath(src, vk).replace(os.sep, "/") in ("vk_menu.cpp", "menu/audio.cpp")
                        else b"") +
                       (ngx_deps if os.path.basename(src) == "vk_dlss.cpp" else b"") +
+                      (fsr_deps if os.path.basename(src) == "vk_fsr4.cpp" else b"") +
                       (xess_deps if os.path.basename(src) == "vk_xess.cpp" else b"") +
                       (imgui_deps if os.path.basename(src) in imgui_users else b""))
             if not lib:   # (the back end's own files: the headers their depfile names, renderer_deps; DEPFILE_JOBS re-keys them)

@@ -7,6 +7,7 @@
 #include "menu_module.h"
 
 #include "menu/output.h"
+#include "wonder_upscaler_menu.h"
 
 #ifndef MENU_LAYOUT_ONLY
 #include <atomic>
@@ -377,10 +378,10 @@ const char* hn_ultrawide(int v, int variant) {
     static const char* const t[] = {
         "Matches your monitor's shape.",
         "The game's own shape.",
-        "Wider than 16:9: the camera sees more at the sides. Wide UI layouts keep the HUD and menus at their 16:9 size and "
-        "anchor them to the sides; switching to or from this shape needs a restart.",
-        "Narrower than 16:9: the camera shows less at the sides. Tall UI layouts keep the HUD and menus at their 16:9 size and "
-        "anchor them to the top and bottom edges; switching to or from this shape needs a restart.",
+        ("Wider than 16:9: the camera sees more at the sides. Wide UI layouts keep the HUD and menus at their 16:9 size and "
+        "anchor them to the sides; switching to or from this shape needs a restart."),
+        ("Narrower than 16:9: the camera shows less at the sides. Tall UI layouts keep the HUD and menus at their 16:9 size and "
+        "anchor them to the top and bottom edges; switching to or from this shape needs a restart."),
         "Fits the picture when you resize the window. Applies at once."};
     if (variant >= 0) return variant < (int)std::size(t) ? t[variant] : nullptr;
     if (v >= 0 && v == aspect_window_value()) return t[4];
@@ -395,8 +396,8 @@ const char* hn_output_res(int v, int variant) {
     static const char* const t[] = {
         "The game's own reduced size, 80% of its 2560x1440: lighter on the GPU.",
         "Your screen's own size: the HUD and text pixel for pixel, nothing to scale to the window.",
-        "Larger than your screen: drawn bigger, then scaled down to the window. Sharper, and slower. The game's render "
-        "targets get a bigger GPU pool, so a full-size 3D fits.",
+        ("Larger than your screen: drawn bigger, then scaled down to the window. Sharper, and slower. The game's render "
+        "targets get a bigger GPU pool, so a full-size 3D fits."),
         "Smaller than your screen: faster, and scaled up to the window.",
         "Your own size, from Custom output size below."};
     if (variant >= 0) return variant < (int)std::size(t) ? t[variant] : nullptr;
@@ -417,13 +418,31 @@ MODULE_HINTS(hn_handheld, 0, "As on a TV: the game at the Output resolution's si
              "As in the hands: the game at the console's handheld size (1536x864), lighter on the GPU.")
 } // namespace
 
-static bool smaa_locked() {
-#ifdef MENU_LAYOUT_ONLY
-    return false;
-#else
-    return opts.wonder_renderer && wonder_available(-1);
+static const char* wonder_aa_owner() {
+#ifndef MENU_LAYOUT_ONLY
+    if (wonder_smaa_locked()) {
+        switch (opts.wonder_renderer) {
+        case wonder_menu::dlss: return "DLSS / DLAA";
+        case wonder_menu::fsr3: return "AMD FSR 3.1";
+        case wonder_menu::fsr4: return "AMD FSR 4";
+        }
+    }
 #endif
+    return nullptr;
 }
+
+#ifndef MENU_LAYOUT_ONLY
+static bool wonder_selectable(int id) { return wonder_menu::selectable(id, wonder_upscaler_available); }
+static const char* wonder_renderer_name(int id) {
+    if (!wonder_selectable(id)) return "Unavailable";
+    switch (id) {
+    case wonder_menu::dlss: return "NVIDIA DLSS";
+    case wonder_menu::fsr3: return "AMD FSR 3.1";
+    case wonder_menu::fsr4: return "AMD FSR 4";
+    default: return "Off";
+    }
+}
+#endif
 
 MENU_MODULE(output) {
     // (the shape, then its sizes: the screen's display modes, display_modes.h; outputs_sync sets both rows' ends at the start)
@@ -463,30 +482,35 @@ MENU_MODULE(output) {
               .value = &opts.anti_aliasing,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
-              .locked = []() -> const char* { return smaa_locked() ? "DLSS / DLAA" : nullptr; },
-              .text = [](int v) { return std::string(!smaa_locked() && v ? "SMAA" : "Off"); },
+              .locked = wonder_aa_owner,
+              .text = [](int v) { return std::string(!wonder_aa_owner() && v ? "SMAA" : "Off"); },
               .on_change = MENU_HOOK(menu_smaa_changed)}, menu::after("handheld_profile"))
         .row({.key = "wonder_renderer", .label = "Upscaling",
-              .value = &opts.wonder_renderer, .hi = 1, .choices = {"Off", "NVIDIA DLSS"},
-              .preset_exempt = true, .shown = MENU_HOOK([] { return wonder_available(-1); }),
-              .on_change = MENU_HOOK([](int) { wonder_settings(); })}, menu::after("handheld_profile"))
-        .row({.key = "wonder_quality", .label = "DLSS Quality",
-              .value = &opts.wonder_quality, .hi = 5, .preset_exempt = true,
-              .shown = MENU_HOOK([] { return opts.wonder_renderer == 1 && wonder_available(-1); }),
+              .value = &opts.wonder_renderer, .hi = wonder_menu::fsr4, .preset_exempt = true,
+              .shown = MENU_HOOK([] { return opts.wonder_renderer != wonder_menu::off ||
+                  wonder_selectable(wonder_menu::dlss) || wonder_selectable(wonder_menu::fsr3) || wonder_selectable(wonder_menu::fsr4); }),
+              .text = MENU_HOOK([](int v) { return std::string(wonder_renderer_name(v)); }),
+              .step_fn = MENU_HOOK([](int v, int dir) { return wonder_menu::next(v, dir, wonder_menu::fsr4 + 1, wonder_selectable); }),
+              .on_change = MENU_HOOK([](int v) {
+                  opts.wonder_quality = wonder_menu::quality_for(v, opts.wonder_quality, wonder_upscaler_available);
+                  wonder_settings();
+              })}, menu::after("handheld_profile"))
+        .row({.key = "wonder_quality", .label = "Upscaling quality",
+              .value = &opts.wonder_quality, .hi = wonder_menu::native_aa, .preset_exempt = true,
+              .shown = MENU_HOOK([] { return opts.wonder_renderer && wonder_selectable(opts.wonder_renderer); }),
               .text = MENU_HOOK([](int v) {
                   static const char* names[] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance", "DLAA"};
-                  return std::string(wonder_available(v) ? names[v] : "Unavailable");
+                  if (v < 0 || v > wonder_menu::native_aa || !wonder_upscaler_available(opts.wonder_renderer, v))
+                      return std::string("Unavailable");
+                  return std::string(v == wonder_menu::native_aa && opts.wonder_renderer != wonder_menu::dlss ? "Native AA" : names[v]);
               }),
               .step_fn = MENU_HOOK([](int v, int dir) {
-                  for (int i = 0; i < 6; ++i) {
-                      v = (v + dir + 6) % 6;
-                      if (wonder_available(v)) break;
-                  }
-                  return v;
+                  return wonder_menu::next(v, dir, wonder_menu::native_aa + 1,
+                      [](int q) { return wonder_upscaler_available(opts.wonder_renderer, q); });
               }), .on_change = MENU_HOOK([](int) { wonder_settings(); })}, menu::after("wonder_renderer"))
         .row({.key = "wonder_model", .label = "DLSS Model",
               .value = &opts.wonder_model, .hi = 3, .preset_exempt = true,
-              .shown = MENU_HOOK([] { return opts.wonder_renderer == 1 && wonder_available(opts.wonder_quality); }),
+              .shown = MENU_HOOK([] { return opts.wonder_renderer == wonder_menu::dlss && wonder_upscaler_available(wonder_menu::dlss, opts.wonder_quality); }),
               .text = MENU_HOOK([](int v) {
                   static const char* names[] = {"Preset M", "Preset K", "Preset L", "Preset J"};
                   const int actual = wonder_effective_model();

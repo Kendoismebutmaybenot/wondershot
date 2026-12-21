@@ -9904,9 +9904,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     static thread_local ScenePair pair{};
-    if (wonder_active() && at.n && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+    const auto wonder_size = (uint32_t)wonder_render_size();
+    const bool wonder_wait = !wonder_size && wonder_waiting_for_scene();
+    if ((wonder_size || wonder_wait) && at.n && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
         at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt &&
-        (at.width | (at.height << 16)) == (uint32_t)wonder_render_size()) {
+        (wonder_wait || (at.width | (at.height << 16)) == wonder_size)) {
         const auto frame = texture_frame_no(), generation = texture_destroy_generation();
         if (pair.frame!=frame || pair.generation!=generation || pair.depth!=at.depth || pair.color!=at.color[0])
             pair = {at.color[0],at.depth,frame,generation};
@@ -9924,8 +9926,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     const bool tone = code_key(p) == 0x9c39b1dd1e1bad88ULL && !wonder_menu_sdr_now();
-    const bool temporal = tone && wonder_active();
-    const bool want_smaa = tone && !temporal && menu_smaa_enabled();
+    const bool temporal = tone && (wonder_size || wonder_wait);
+    const bool want_smaa = tone && !wonder_size && menu_smaa_enabled();
     SmaaSource smaa;
     const bool same_desc = !temporal && !want_smaa && !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p &&
                            cb.desc.bind == s.bind_gen &&
@@ -9981,7 +9983,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             filtered_scene = wonder_resolve(cmd, smaa.descriptor->imageView, match ? pair.depth : nullptr,
                                              scene->width, scene->height, match && !pair.conflicting ? &pair.camera : nullptr, match ? scene : nullptr);
             cb.reset();
-        } else {
+        }
+        if (!filtered_scene && want_smaa) {
             filtered_scene = smaa_scene_colour(cmd, smaa.descriptor->imageView, scene->width, scene->height);
         }
         if (filtered_scene) smaa.descriptor->imageView = filtered_scene;

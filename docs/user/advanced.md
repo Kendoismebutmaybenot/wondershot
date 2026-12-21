@@ -1,4 +1,6 @@
-# Advanced setup
+# Longshot advanced setup
+
+> This page describes upstream Longshot. For Wondershot's supported builds and upscaling options, see the [Wondershot README](../../README.md#setup) and [AMD FSR upscaling](../../README.md#amd-fsr-upscaling).
 
 What the [settings](graphics-and-controls.md) don't cover: the build's options, the upscalers whose files come from
 their makers, switches in `longshot_env.txt`, and the game and the builder from the command line.

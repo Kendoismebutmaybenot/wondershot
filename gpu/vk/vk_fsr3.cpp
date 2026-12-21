@@ -832,7 +832,10 @@ int chain_prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32
 bool chain_evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     ChainState& c = chain_state();
     fsr3_math::Camera camera;
-    if (!fsr3_math::camera_from_projection(f.projection, camera)) {
+    if (f.wonder_depth.valid) {
+        if (!f.depth_reversed) return false; // these SPIR-V passes require near=1
+        camera = f.wonder_depth.camera;
+    } else if (!fsr3_math::camera_from_projection(f.projection, camera)) {
         logf("vk: fsr3 on the chain: the scene's projection is not one FSR takes");
         return false;
     }
@@ -853,7 +856,8 @@ bool chain_evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     ai.reset = f.reset;
     // (what the scene's transparent draws changed, when RX_VK_REACTIVE asks for it and there were any: vk_reactive.h. The
     // same mask DLSS gets on this chain, as large as the chain's inputs; without one FSR's default reactivity, as before)
-    if (reactive::Mask m; reactive::mask(cmd, f.render_w, f.render_h, f.color.width, f.color.height, f.color.view, m))
+    if (f.wonder_depth.valid) ai.reactive = f.bias.view;
+    else if (reactive::Mask m; reactive::mask(cmd, f.render_w, f.render_h, f.color.width, f.color.height, f.color.view, m))
         ai.reactive = m.view;
     if (!fsr3::upscale(cmd, ai)) return false;
     const VkImage picture = fsr3::output_image();

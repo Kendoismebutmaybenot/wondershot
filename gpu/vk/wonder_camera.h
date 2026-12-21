@@ -9,7 +9,7 @@
 
 namespace mkwvk::wonder_camera {
 constexpr unsigned block_size = 3136, sample_bytes = 0x140;
-struct Sample { float vp[16]{}; bool valid = false; bool minus_w = true; };
+struct Sample { float vp[16]{}, projection[16]{}; bool valid = false; bool minus_w = true; };
 inline bool close(float a, float b) {
     return std::isfinite(a) && std::isfinite(b) && std::abs(a-b) <= .00015f*(1.f+std::max(std::abs(a),std::abs(b)));
 }
@@ -26,6 +26,7 @@ inline bool read(const float* b, unsigned width, unsigned height, bool minus_w, 
         for(int k=0;k<3;k++) projected += p[4*row+k]*v[4*k+col];
         if (!close(vp[row*4+col], projected)) return false;
     }
+    std::memcpy(out.projection,p,sizeof out.projection);
     std::memcpy(out.vp,vp,sizeof out.vp); out.minus_w=minus_w;out.valid=true;return true;
 }
 inline bool compatible(const Sample& a,const Sample& b) {

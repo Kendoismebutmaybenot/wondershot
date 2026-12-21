@@ -9,7 +9,7 @@ namespace WondershotBuilder;
 public partial class MainWindow
 {
     sealed record UpdatePlan(string Builder, string Target, string Install, string Previous,
-        string Source, string Mode, string Work, bool Dlss, DateTime Created);
+        string Source, string Mode, string Work, bool Dlss, DateTime Created, bool Fsr4Sdk240 = false);
     UpdatePlan? currentUpdate, waiting;
     bool checkFailed;
     static bool Managed => Environment.GetEnvironmentVariable("RECOMPLAUNCHER") == "1";
@@ -84,7 +84,7 @@ public partial class MainWindow
         }
         if (!GameClosed() || ReadStamp(outDir)?.GetValueOrDefault("version") is not string old) return;
         var plan = new UpdatePlan(both ? builderUpdateTag! : AppVersion(), GameTarget(), outDir, old,
-            game, FilesChoice(), BuildWorkspace(), Dlss.IsChecked == true, DateTime.UtcNow);
+            game, FilesChoice(), BuildWorkspace(), Dlss.IsChecked == true, DateTime.UtcNow, Fsr4.IsChecked == true);
         if (both) BeginBuilderUpdate(plan);
         else Resume(plan);
     }
@@ -128,6 +128,7 @@ public partial class MainWindow
         if (AppVersion() != plan.Builder || !SamePath(plan.Install, outDir) ||
             ReadStamp(outDir)?.GetValueOrDefault("version") != plan.Previous ||
             !SamePath(plan.Work, BuildWorkspace()) || plan.Dlss != (Dlss.IsChecked == true) ||
+            plan.Fsr4Sdk240 != (Fsr4.IsChecked == true) ||
             game == null || !SamePath(plan.Source, game) || !gameOk || FilesChoice() != plan.Mode ||
             !File.Exists(game) && !Directory.Exists(game) || tools == null || !DeleteCacheButton.IsEnabled ||
             Newer(ToolsVersion(), plan.Target))

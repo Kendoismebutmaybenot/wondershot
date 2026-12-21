@@ -76,6 +76,18 @@
           "name": "NVIDIA RTX SDKs license",
           "url": "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt"
         }
+      },
+      {
+        "id": "fsr4",
+        "label": "AMD FSR 4 upscaling",
+        "note": "Downloads AMD's optional FSR 4 runtime. The game offers FSR 4 only on supported hardware. FSR 3.1 does not need this download.",
+        "os": ["windows"],
+        "default": false,
+        "args": ["--accept-amd-license"],
+        "license": {
+          "name": "AMD FSR SDK license",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md"
+        }
       }
     ],
     "keeps_copy": false

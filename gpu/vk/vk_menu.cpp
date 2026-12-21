@@ -55,6 +55,7 @@
 #include "vk_ui.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
+#include "wonder_upscaler_menu.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
 #include "vk_bug_report.h"   // (the Gameplay tab's Bug report: what it writes, and how)
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
@@ -4329,7 +4330,12 @@ void menu_init() {
             for (Row& r : rows) {
                 if (!r.value || r.value == &opts.game_lang || yoshi_transient(r.value) || strcmp(line, ini_key(r))) continue;
                 const int v = atoi(eq + 1);
-                if (r.value == &opts.wonder_renderer) legacy_dlaa = v == 2;
+                if (r.value == &opts.wonder_renderer) {
+                    // Older builds saved 2 for DLAA. Keep this migration independent of the GPU probe.
+                    legacy_dlaa = v == 2;
+                    *r.value = legacy_dlaa ? 1 : (v >= r.lo && v <= r.hi ? v : 0);
+                    continue;
+                }
                 if (r.value == &opts.wonder_motion) continue;   // Debug visualization is session-only.
                 if (r.value == &opts.output_res) *r.value = parse_output(eq + 1);
                 else if (r.value == &opts.ultrawide && aspect_window_value() >= 0 && v == HOS_WONDER_WINDOW_ASPECT)
@@ -4917,6 +4923,10 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     Row& r = rows[i];
     if (row_fixed(r.value)) return bridge_fill(i, out), -1;
     const int want = std::min(std::max(value, r.lo), r.value == &opts.pad_layout ? std::min(r.hi, 3) : r.hi);   // (4: Custom, shown only)
+    // Direct control-bridge requests follow the same capability checks as the two menus' arrows.
+    if ((r.value == &opts.wonder_renderer && !wonder_menu::selectable(want, wonder_upscaler_available)) ||
+        (r.value == &opts.wonder_quality && !wonder_upscaler_available(opts.wonder_renderer, want)))
+        return bridge_fill(i, out), -2;
     if (r.value == &opts.output_res && output_choice(want) != want) return bridge_fill(i, out), -2;
     if (r.value == &opts.output_res && output_choice(want) == want &&
         dm::ratio_name(size_of(output_at(want))) != dm::ratio_name(size_of(output_at(opts.output_res)))) {
@@ -4950,6 +4960,8 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
             return -2;
         }
         save();
+    } else if ((r.value == &opts.wonder_renderer || r.value == &opts.wonder_quality) && want != *r.value) {
+        set_row(r, want, 0);
     } else if (want != *r.value) {
         // (Frame generation: the value as asked, dir 0, not an arrow's step from the value shown (set_row: DLSS FG's top))
         set_row(r, want, r.value == &opts.framegen ? 0 : want > *r.value ? 1 : -1);

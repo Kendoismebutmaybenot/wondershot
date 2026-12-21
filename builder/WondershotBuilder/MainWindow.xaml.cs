@@ -28,7 +28,7 @@ sealed class Step : INotifyPropertyChanged
 
 public partial class MainWindow : Window
 {
-    sealed record Settings(string? Game, string? Out, bool Copy = false, bool PortableWorkspace = true, string? Files = null, bool Dlss310916 = false);
+    sealed record Settings(string? Game, string? Out, bool Copy = false, bool PortableWorkspace = true, string? Files = null, bool Dlss310916 = false, bool Fsr4Sdk240 = false);
     string? pickedFiles;   // the game-files card the player clicked; null: the install's own choice, else the .nup in place
 
     const string WorkspaceDirectory = "build-workspace";
@@ -88,6 +88,7 @@ public partial class MainWindow : Window
                 if (pickedFiles == "copy") FilesCopy.IsChecked = true;
                 PortableWorkspace.IsChecked = s.PortableWorkspace;
                 Dlss.IsChecked = s.Dlss310916;
+                Fsr4.IsChecked = s.Fsr4Sdk240;
 
                 if (!string.IsNullOrWhiteSpace(s.Game) && (Directory.Exists(s.Game) || File.Exists(s.Game))) game = s.Game;
             }
@@ -522,7 +523,7 @@ public partial class MainWindow : Window
         try
         {
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new Settings(
-                game, outDir, FilesCopy.IsChecked == true, PortableWorkspace.IsChecked == true, pickedFiles, Dlss.IsChecked == true)));
+                game, outDir, FilesCopy.IsChecked == true, PortableWorkspace.IsChecked == true, pickedFiles, Dlss.IsChecked == true, Fsr4.IsChecked == true)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
@@ -593,7 +594,14 @@ public partial class MainWindow : Window
         catch (Win32Exception) { Prompt.Show(this, url); }
     }
 
-    void Dlss_Click(object sender, RoutedEventArgs e)
+    void OpenAmdLicense(object sender, RoutedEventArgs e)
+    {
+        const string url = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md";
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Win32Exception) { Prompt.Show(this, url); }
+    }
+
+    void UpscalerKit_Click(object sender, RoutedEventArgs e)
     {
         SaveSettings();
         RefreshBuildButton();
@@ -627,6 +635,7 @@ public partial class MainWindow : Window
         var work = BuildWorkspace();
         var args = new List<string> { "--game", game, "--out", outDir, "--work", work, "--game-files", FilesChoice() };
         if (Dlss.IsChecked == true) args.Add("--accept-nvidia-license");
+        if (Fsr4.IsChecked == true) args.Add("--accept-amd-license");
         args.AddRange(extra);
         SaveSettings();
         log.Clear();
@@ -856,6 +865,10 @@ public partial class MainWindow : Window
                                          || Newer(have, version) || (updateTag != null && Newer(updateTag, version)));
         var changed = stamp != null && !outdated
                       && ((stamp.GetValueOrDefault("dlss") == "1") != (Dlss.IsChecked == true)
+                          || (stamp.GetValueOrDefault("fsr4") == "1") != (Fsr4.IsChecked == true)
+                          || Fsr4.IsChecked == true && (!File.Exists(Path.Combine(outDir, "amd_fidelityfx_loader_vk.dll"))
+                              || !File.Exists(Path.Combine(outDir, "amd_fidelityfx_upscaler_vk.dll"))
+                              || !File.Exists(Path.Combine(outDir, "LICENSE-AMD-FSR-SDK.md")))
                           || (stamp.GetValueOrDefault("files") is { Length: > 0 } files && files != FilesChoice())
                           || (gameOk && game != null && StampGame(outDir, stamp) is { } from && !SamePath(from, game)));
         // (the install lost track of its .nup, and the chosen one is the very one it was built from: link it, build nothing)

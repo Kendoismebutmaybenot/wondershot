@@ -65,6 +65,8 @@ int env_switch(const char* name) {   // (-1: unset)
 std::atomic<int> g_why{-1};
 }  // namespace
 
+bool fsr4_confirmed() { return g_why.load(std::memory_order_acquire) == FSR_OK && fsr4_why() == FSR_OK; }
+
 FsrWhy fsr4_why() {
     if (!fsr4_built()) return FSR_NOT_BUILT;
     static const bool env_off = env_switch("RX_VK_FSR4") == 0;
@@ -1089,7 +1091,7 @@ std::shared_ptr<Context> make_context(uint32_t w, uint32_t h, bool hdr) {
     const bool known = l.query(&c->context, &provider.header) == FFX_API_RETURN_OK && provider.versionName;
     logf("vk: AMD FSR 4: FSR %s made for outputs of %ux%u (frame %llu, %.1f ms of CPU; its own %llu MB)%s",
          known ? provider.versionName : "?", w, h, (unsigned long long)texture_frame_no(), made_ms,
-         (unsigned long long)(c->memory >> 20), hdr ? ", HDR colour, linear (the game's native HDR)" : "");
+         (unsigned long long)(c->memory >> 20), hdr ? ", linear HDR scene colour" : "");
     return c;
 }
 
@@ -1156,6 +1158,7 @@ void release() {
     s.context.reset();
 }
 
+template<bool wonder_linear>
 int prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool /*native_aa*/,
             uint32_t* in_w, uint32_t* in_h, const char** why) {
     State& s = st();
@@ -1163,7 +1166,7 @@ int prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh,
     // (the game's native HDR: Context::hdr. What the game presents, not the option and the swapchain: with Native picked and
     // the game's picture not PQ, the scene is LDR. RX_VK_FSR4_HDR=0: the LDR context and the clamped colour with Native too)
     static const bool hdr_allowed = env_switch("RX_VK_FSR4_HDR") != 0;
-    const bool hdr = hdr_allowed && present_native_pq.load(std::memory_order_relaxed);
+    const bool hdr = wonder_linear || (hdr_allowed && present_native_pq.load(std::memory_order_relaxed));
     if (!s.context || s.context->width != ow || s.context->height != oh || s.context->hdr != hdr) {
         if (s.context && s.context->hdr != hdr) logf("vk: AMD FSR 4: made again: the game's native HDR turned %s", hdr ? "on" : "off");
         release();
@@ -1179,12 +1182,16 @@ int prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh,
     return made;
 }
 
+template<bool wonder_linear>
 bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     State& s = st();
     Library& l = lib();
+    if constexpr (wonder_linear) {
+        if (!f.wonder_depth.valid || f.depth_reversed || !s.context || !s.context->hdr) return false;
+    }
 #ifndef _WIN32
     TemporalImage exposure{};
-    if (!unit_exposure(cmd, exposure)) return false;
+    if (!s.context->hdr && !unit_exposure(cmd, exposure)) return false;
 #endif
     const auto now = std::chrono::steady_clock::now();
     const float frame_ms = s.evals ? std::chrono::duration<float, std::milli>(now - s.last).count() : 1000.0f / 30.0f;
@@ -1192,16 +1199,19 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
 
     constexpr VkImageLayout G = VK_IMAGE_LAYOUT_GENERAL, R = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     constexpr VkAccessFlags2 any = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    const VkImageMemoryBarrier2 in[4] = {barrier(f.color.image, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT, G, R),
+    const bool use_mask = wonder_linear && f.bias.image;
+    VkImageMemoryBarrier2 in[5] = {barrier(f.color.image, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT, G, R),
                                          barrier(f.depth.image, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT, G, R),
                                          barrier(f.motion.image, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT, G, R),
                                          barrier(f.output.image, any, any, G, G)};
-    barriers(cmd, in, 4);
+    if (use_mask) in[4] = barrier(f.bias.image, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_ACCESS_2_SHADER_READ_BIT, G, R);
+    barriers(cmd, in, use_mask ? 5 : 4);
 
     ffxDispatchDescUpscale d{};
     d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     d.commandList = cmd;
     d.color = resource(f.color, VK_IMAGE_USAGE_SAMPLED_BIT, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    if (use_mask) d.reactive = resource(f.bias, VK_IMAGE_USAGE_SAMPLED_BIT, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     d.depth = resource(f.depth, VK_IMAGE_USAGE_SAMPLED_BIT, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     d.motionVectors = resource(f.motion, VK_IMAGE_USAGE_SAMPLED_BIT, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     d.output = resource(f.output, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1218,7 +1228,12 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     d.frameTimeDelta = frame_ms;
     d.preExposure = 1.0f;
     d.reset = f.reset;
-    d.cameraNear = f.near_z, d.cameraFar = f.far_z, d.cameraFovAngleVertical = f.fov_y;
+    if constexpr (wonder_linear) {
+        const auto& camera = f.wonder_depth.camera;
+        d.cameraNear = camera.near_plane; d.cameraFar = camera.far_plane; d.cameraFovAngleVertical = camera.fov_y;
+    } else {
+        d.cameraNear = f.near_z, d.cameraFar = f.far_z, d.cameraFovAngleVertical = f.fov_y;
+    }
     d.viewSpaceToMetersFactor = 1.0f;
     d.flags = s.context->hdr ? 0u : (uint32_t)FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;   // (HDR: linear light)
     ffxReturnCode_t r;
@@ -1229,11 +1244,12 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
         note_other_work();   // (AMD's dispatches: full_barrier must not take the next barrier for a repeat of the one before them)
     }
 
-    const VkImageMemoryBarrier2 out[4] = {barrier(f.color.image, VK_ACCESS_2_SHADER_READ_BIT, any, R, G),
+    VkImageMemoryBarrier2 out[5] = {barrier(f.color.image, VK_ACCESS_2_SHADER_READ_BIT, any, R, G),
                                           barrier(f.depth.image, VK_ACCESS_2_SHADER_READ_BIT, any, R, G),
                                           barrier(f.motion.image, VK_ACCESS_2_SHADER_READ_BIT, any, R, G),
                                           barrier(f.output.image, any, any, G, G)};
-    barriers(cmd, out, 4);
+    if (use_mask) out[4] = barrier(f.bias.image, VK_ACCESS_2_SHADER_READ_BIT, any, R, G);
+    barriers(cmd, out, use_mask ? 5 : 4);
     if (r != FFX_API_RETURN_OK) {
         logf("vk: AMD FSR 4: its dispatch failed (%d)", (int)r);
         return false;
@@ -1256,12 +1272,14 @@ bool hdr() {
     return s.context && s.context->hdr;
 }
 
-const TemporalEngine kEngine{"AMD FSR 4", "FSR", start, prepare, evaluate, release, memory, hdr};
+const TemporalEngine kEngine{"AMD FSR 4", "FSR", start, prepare<false>, evaluate<false>, release, memory, hdr};
+const TemporalEngine kWonderEngine{"AMD FSR 4", "FSR", start, prepare<true>, evaluate<true>, release, memory, hdr};
 
 }  // namespace
 
 bool fsr4_built() { return true; }
 const TemporalEngine* fsr4_engine() { return &kEngine; }
+const TemporalEngine* wonder_fsr4_engine() { return &kWonderEngine; }
 
 void fsr4_probe() {
     if (fsr4_why() != FSR_OK || g_why.load(std::memory_order_relaxed) >= 0 || !dev.device) return;
@@ -1285,6 +1303,7 @@ bool fsr4_wants_descriptor_buffer() {
 
 bool fsr4_built() { return false; }
 const TemporalEngine* fsr4_engine() { return nullptr; }
+const TemporalEngine* wonder_fsr4_engine() { return nullptr; }
 void fsr4_probe() {}
 void fsr4_close() {}
 bool fsr4_wants_descriptor_buffer() { return false; }

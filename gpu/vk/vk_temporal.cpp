@@ -72,6 +72,8 @@
 #include "dlss_checks.h"
 #include "dlss_math.h"
 #include "wonder_coverage_jitter.h"
+#include "wonder_upscaler.h"
+#include "wonder_fsr_depth.h"
 #include "hidden_mesh.h"
 #include "pre_bloom.h"
 #include "temporal_jitter.h"
@@ -107,6 +109,7 @@
 namespace mkwvk {
 
 namespace ur = upscaler_rows;
+namespace wu = wonder_upscaler;
 
 namespace {
 int env_switch(const char* name) {   // (-1: unset)
@@ -1077,7 +1080,8 @@ namespace {
 struct WonderChain {
     WonderMode modes[6]{};
     uint32_t ow = 0, oh = 0;
-    unsigned settings = 0, generation = 0;
+    unsigned settings = 0, generation = 0, renderer = wu::Off;
+    WonderMode selected{};
     int quality = -1, model = 0;
     bool valid = false, debug = false;
     wonder_camera::Sample previous_camera{};
@@ -1091,11 +1095,29 @@ struct WonderChain {
     VkPipelineLayout layout{};
     VkPipeline pipeline{};
 } wc;
-std::atomic<unsigned> requested{}, supported{}, renderSize{}, cuts{}, phases{8}, coverageJitter{};
+std::atomic<unsigned> requested{}, supported{}, supported3{}, supported4{}, renderSize{}, resumeSize{}, cuts{}, phases{8}, coverageJitter{};
 std::atomic<int> modelOverride{-1};
 constexpr unsigned presets[] = {13, 11, 12, 10};
 constexpr const char* qualities[] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance", "DLAA"};
 
+const char* wonder_name() {
+    if (wc.renderer == wu::Fsr3) return "FSR 3.1";
+    if (wc.renderer == wu::Fsr4) return "FSR 4";
+    return wc.quality == 5 ? "DLAA" : "DLSS";
+}
+const TemporalEngine* wonder_engine(unsigned r) {
+    if (r == wu::Fsr3) return fsr3_engine();
+    if (r == wu::Fsr4) return wonder_fsr4_engine();
+    return wu::is_dlss(r) ? dlss_engine() : nullptr;
+}
+void wonder_use_engine(const TemporalEngine* e) {
+    auto& s = st();
+    if (s.drawing == e) return;
+    if (s.drawing) s.drawing->release(); // retire in-flight work before changing providers
+    s.drawing = e;
+    s.last_frame = 0;
+    wc.valid = wc.edgeValid = false;
+}
 void wonder_shape_drop();
 void wonder_drop() {
     wonder_shape_drop();
@@ -1109,7 +1131,20 @@ void wonder_drop() {
 }
 void wonder_fail(const char* why) {
     wc.valid = false;
-    if (renderSize.exchange(0)) logf("vk: Wonder %s fallback to game renderer: %s", wc.quality == 5 ? "DLAA" : "DLSS", why);
+    wc.edgeValid = false;
+    resumeSize = 0;
+    if (renderSize.exchange(0)) logf("vk: Wonder %s fallback to game renderer: %s", wonder_name(), why);
+}
+void wonder_missing_scene(const char* why) {
+    wc.edgeValid = wc.valid = false;
+    if (++wc.missing < 8) return;
+    if (!wu::is_fsr(wc.renderer)) return wonder_fail(why);
+    // A loading screen or an unusual scene can have no usable 3D camera. Restore the
+    // native guest size and stop jittering it. Observe the tone pass at native size;
+    // an actual matched camera there resumes FSR, not a timer or a settings toggle.
+    const auto size = renderSize.exchange(0);
+    resumeSize = size;
+    if (size) logf("vk: Wonder %s suspended (%s); waiting at native resolution for a gameplay camera", wonder_name(), why);
 }
 } // namespace
 
@@ -1120,8 +1155,15 @@ void wonder_settings() {
 void wonder_camera_cut() { ++cuts; }
 int wonder_render_size() { return (int)renderSize.load(); }
 bool wonder_active() { return renderSize.load() != 0; }
-bool wonder_smaa_locked() { return (requested.load() & 3u) && wonder_available(-1); }
-bool wonder_available(int q) { return (supported.load() & (q == -1 ? 63u : 1u << q)) != 0; }
+bool wonder_waiting_for_scene() { return resumeSize.load(std::memory_order_relaxed) != 0; }
+bool wonder_smaa_locked() { return wonder_active(); }
+bool wonder_available(int q) { return wu::quality_enabled(supported.load(), q); }
+bool wonder_upscaler_available(int renderer, int q) {
+    if (wu::is_dlss(renderer)) return wonder_available(q);
+    if (renderer == wu::Fsr3) return wu::quality_enabled(supported3.load(), q);
+    if (renderer == wu::Fsr4) return wu::quality_enabled(supported4.load(), q);
+    return renderer == wu::Off && q == -1;
+}
 int wonder_effective_model() { return modelOverride.load(); }
 
 void wonder_present(uint32_t w, uint32_t h) {
@@ -1140,35 +1182,50 @@ void wonder_present(uint32_t w, uint32_t h) {
             }
         }
         supported = mask;
+        // On the replay thread with the actual Vulkan device; never treat a compiled
+        // backend or an installed loader as proof of a compatible FSR 4 provider.
+        const unsigned fsr_modes = wu::fsr_mask(w, h);
+        supported3 = dev.device && env_switch("RX_VK_FSR") != 0 && fsr3::supported() ? fsr_modes : 0;
+        if (dev.device) fsr4_probe();
+        supported4 = dev.device && fsr4_confirmed() ? fsr_modes : 0;
+        logf("vk: Wonder FSR controls: FSR 3.1 %s, FSR 4 %s",
+             supported3.load() ? "available" : "unavailable", supported4.load() ? "available" : "unavailable");
         logf("vk: Wonder DLSS/DLAA controls %s, SMAA %s", mask ? "available" : "hidden",
              wonder_smaa_locked()  ? "locked off"
              : menu_smaa_enabled() ? "on"
                                    : "off");
     }
     wc.missing = 0;
+    resumeSize = 0;
     wc.settings = next;
     wc.ow = w;
     wc.oh = h;
     wc.valid = false;
     modelOverride = -1;
-    const unsigned renderer = next & 3;
-    wc.quality = (next >> 4) & 7;
+    wc.edgeValid = false;
+    wc.renderer = wu::renderer(next);
+    wc.quality = wu::quality(wc.renderer, (next >> 4) & 7u);
     wc.model = (next >> 8) & 3;
     wc.debug = next & 4096;
-    if (!renderer || wc.quality > 5 || !wonder_available(wc.quality)) {
+    if (wc.renderer == wu::Off || !wonder_upscaler_available(wc.renderer, wc.quality)) {
         renderSize = 0;
-        if (renderer)
-            logf("vk: Wonder %s fallback to game renderer: NGX or requested quality unavailable at %ux%u",
-                 wc.quality == 5 ? "DLAA" : "DLSS", w, h);
+        if (wc.renderer != wu::Off) logf("vk: Wonder requested upscaler %u quality %d unavailable at %ux%u; using game renderer",
+                                         wc.renderer, wc.quality, w, h);
         return;
     }
-    auto& m = wc.modes[wc.quality];
+    if (wu::is_fsr(wc.renderer)) {
+        const auto size = wu::fsr_size(w, h, wc.quality);
+        wc.selected = {size.w, size.h, wc.quality, 0};
+    } else wc.selected = wc.modes[wc.quality];
+    auto& m = wc.selected;
     phases = dlss_jitter_phases(m.width, m.height, w, h);
     coverageJitter = wonder_coverage_jitter::pattern(m.width,m.height,w,h,phases.load());
-    if(coverageJitter.load()) logf("vk: Wonder DLSS exact coverage phases active (plan %u)",coverageJitter.load());
     renderSize = m.width | (m.height << 16);
-    logf("vk: Wonder %s requested, %s, %ux%u -> %ux%u, preset %c", wc.quality == 5 ? "DLAA" : "DLSS", wc.quality == 5 ? "Native" : qualities[wc.quality],
-         m.width, m.height, w, h, 'A' + presets[wc.model] - 1);
+    if (wu::is_dlss(wc.renderer))
+        logf("vk: Wonder %s requested, %s, %ux%u -> %ux%u, preset %c", wonder_name(), wc.quality == 5 ? "Native" : qualities[wc.quality],
+             m.width, m.height, w, h, 'A' + presets[wc.model] - 1);
+    else logf("vk: Wonder %s requested, %s, %ux%u -> %ux%u", wonder_name(),
+              wc.quality == 5 ? "Native AA" : qualities[wc.quality], m.width, m.height, w, h);
 }
 
 void wonder_jitter(VkViewport& vp, uint32_t w, uint32_t h) {
@@ -1184,16 +1241,40 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     auto& s = st();
     std::lock_guard lock(s.mu);
     const auto now = texture_frame_no();
-    if (!wonder_active()) return {};
+    if (!wonder_active()) {
+        const auto size = resumeSize.load();
+        wonder_fsr::Depth d{};
+        if (size && color && depth && depth->width == w && depth->height == h &&
+            depth->format == VK_FORMAT_D24_UNORM_S8_UINT && depth->samples == VK_SAMPLE_COUNT_1_BIT &&
+            camera && wonder_fsr::from_camera(*camera, d)) {
+            wc.edgeValid = wc.valid = false;
+            wc.missing = 0;
+            resumeSize = 0;
+            renderSize = size;
+            logf("vk: Wonder %s resumed on a verified scene camera", wonder_name());
+        }
+        return {}; // native scene is already recorded; do not feed it to a scaled engine
+    }
     if (!depth || !color || depth->width != w || depth->height != h || depth->samples != VK_SAMPLE_COUNT_1_BIT ||
         depth->format != VK_FORMAT_D24_UNORM_S8_UINT || (w | (h << 16)) != renderSize.load()) {
         if (wc.valid || !wc.last || now - wc.last > 120)
-            logf("vk: Wonder %s fallback: scene %ux%u, depth %s, requested %ux%u", wc.quality == 5 ? "DLAA" : "DLSS", w, h,
+            logf("vk: Wonder %s fallback: scene %ux%u, depth %s, requested %ux%u", wonder_name(), w, h,
                  depth ? "present" : "missing", renderSize.load() & 65535, renderSize.load() >> 16);
         wc.last = now;
-        wc.valid = false;
-        if (++wc.missing >= 8) wonder_fail("scene inputs unavailable for eight resolves");
+        wonder_missing_scene("scene inputs unavailable for eight resolves");
         return {};
+    }
+    const bool ngx = wu::is_dlss(wc.renderer);
+    const wonder_camera::Sample current_cam = camera ? *camera : wonder_camera::Sample{};
+    TemporalFrame f{};
+    if (!ngx) {
+        // FSR reconstructs view distances. Wonder's projection is orthographic, not
+        // the perspective matrix used by the OoT chain. Never pass a made-up camera.
+        if (!wonder_fsr::from_camera(current_cam, f.wonder_depth)) {
+            wonder_missing_scene("scene projection unavailable for eight resolves");
+            return {};
+        }
+        f.depth_reversed = wc.renderer == wu::Fsr3; // SDK shaders: inverted; FSR 4 context: conventional
     }
     wc.missing = 0;
     end_pass(cmd);
@@ -1201,7 +1282,7 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     free_dead(false);
     s.holding = true;
     s.asked = now;
-    const auto* engine = dlss_engine();
+    const auto* engine = wonder_engine(wc.renderer);
     const auto dv = depth_view(depth);
     if (!engine || !dv || !make_pipelines()) {
         wonder_fail("missing temporal resources");
@@ -1214,25 +1295,27 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
         float dx, dy;
         uint32_t debug, camera_flags;
         float reproject[16], jitter[2];
+        float fsr_near_over_span;
     };
-    static_assert(sizeof(Push)==104);
+    static_assert(offsetof(Push, fsr_near_over_span) == 104 && sizeof(Push) == 108);
     if (!wc.pipeline &&
         !make_pipeline(BUILTIN_SPV_ARGS(WONDER_FLOW_COMP_SPV), types, 9, sizeof(Push), wc.set, wc.layout, wc.pipeline)) {
         wonder_fail("motion pipeline");
         return {};
     }
-    auto m = wc.modes[wc.quality];
+    wonder_use_engine(engine);
+    auto m = wc.selected;
     m.preset = presets[wc.model];
     uint32_t iw = 0, ih = 0;
     const char* why = nullptr;
     auto prepare = [&] {
-        wonder_feature(&m);
+        if (ngx) wonder_feature(&m);
         int result = engine->prepare(cmd, w, h, wc.ow, wc.oh, wc.quality == 5, &iw, &ih, &why);
-        wonder_feature(nullptr);
+        if (ngx) wonder_feature(nullptr);
         return result;
     };
     int ready = prepare();
-    if (ready <= 0 && wc.model != 1) {
+    if (ngx && ready <= 0 && wc.model != 1) {
         logf("vk: Wonder DLSS preset %c refused, trying K", 'A' + m.preset - 1);
         wc.model = 1;
         m.preset = presets[1];
@@ -1247,22 +1330,22 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
         static bool first = true;
         if (first) {
             first = false;
-            logf("vk: Wonder %s: the first gameplay upscale, %ux%u -> %ux%u: %s", wc.quality == 5 ? "DLAA" : "DLSS", w, h, wc.ow,
+            logf("vk: Wonder %s: the first gameplay upscale, %ux%u -> %ux%u: %s", wonder_name(), w, h, wc.ow,
                  wc.oh, ready == 1 ? "the feature made ahead took it" : "its feature made in this frame");
         }
     }
-    const int actual = wonder_reported_preset();
+    const int actual = ngx ? wonder_reported_preset() : 0;
     if (actual)
         modelOverride = actual;
-    else if (modelOverride < 0)
+    else if (ngx && modelOverride < 0)
         modelOverride = 0;
-    if (ready == 2)
+    if (ngx && ready == 2)
         logf("vk: Wonder NGX requested preset %c, %s %c", 'A' + m.preset - 1,
              actual ? "runtime reported preset" : "no runtime report, hint", 'A' + (actual ? actual : int(m.preset)) - 1);
-    s.drawing = engine;
+
     constexpr auto rgba = VK_FORMAT_R16G16B16A16_SFLOAT, rg = VK_FORMAT_R16G16_SFLOAT;
     if (!make_wonder_target(cmd, s.color, rgba, w, h, true) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, w, h) ||
-        !make_wonder_target(cmd, s.motion, rg, w, h, true) || !make_image(cmd, s.output, rgba, wc.ow, wc.oh) ||
+        !make_wonder_target(cmd, s.motion, rg, w, h, true) || !make_wonder_target(cmd, s.output, rgba, wc.ow, wc.oh, false, VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
         !make_image(cmd, wc.bias, VK_FORMAT_R8_UNORM, w, h) || !make_image(cmd, wc.previous, rgba, w, h) ||
         !make_image(cmd, wc.history, rgba, w, h) || !make_image(cmd, wc.tiles[0], rg, (w + 1) / 2, (h + 1) / 2) ||
         !make_image(cmd, wc.tiles[1], rg, (w + 1) / 2, (h + 1) / 2)) {
@@ -1279,7 +1362,6 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
             scale *= 2;
         }
     }
-    TemporalFrame f{};
     f.bias = wc.bias.shown();
     f.color = s.color.shown();
     f.depth = s.depth.shown();
@@ -1289,9 +1371,9 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     f.render_h = h;
     unsigned generation = cuts.load();
     f.reset = !wc.valid || ready == 2 || wc.last + 1 != now || generation != wc.generation;
+    if (!ngx && !wonder_fsr::same_projection(current_cam, wc.previous_camera)) f.reset = true;
     f.jitter_phases = dlss_jitter_phases(w, h, wc.ow, wc.oh);
     wonder_coverage_jitter::sample((unsigned)now,f.jitter_phases,coverageJitter.load(),f.jitter);
-    const wonder_camera::Sample current_cam = camera ? *camera : wonder_camera::Sample{};
     float project[16]{};
     const bool consecutive = !f.reset;
     const bool have_cam = consecutive && wonder_camera::reprojection(current_cam, wc.previous_camera, project);
@@ -1303,7 +1385,8 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     auto dispatch = [&](unsigned stride, unsigned scale, VkImageView input, VkImageView before, VkImageView target,
                         unsigned reset) {
         Push pc{w, h, stride, reset, wc.jitter[0] - f.jitter[0], wc.jitter[1] - f.jitter[1],
-                unsigned(wc.debug), (have_cam ? 1u : 0u) | (current_cam.minus_w ? 2u : 0u), {}, {}};
+                unsigned(wc.debug), (have_cam ? 1u : 0u) | (current_cam.minus_w ? 2u : 0u) |
+                f.wonder_depth.flags(f.depth_reversed), {}, {}, f.wonder_depth.near_over_span};
         std::memcpy(pc.reproject,project,sizeof project);
         std::memcpy(pc.jitter,f.jitter,sizeof f.jitter);
         const VkImageView views[] = {input,
@@ -1366,16 +1449,17 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
         make_image(cmd,wc.edgeRayPhases,VK_FORMAT_R16G16B16A16_SFLOAT,tx*cols,ty*rows) &&
         make_image(cmd,wc.edgeRayProof,VK_FORMAT_R32_SFLOAT,wc.ow,h+wc.oh);
     if(!wc.edgeValid || !phaseOK)std::fill_n(wc.phaseSeen,128,false);
+    const bool raw_near_one = f.wonder_depth.valid ? f.wonder_depth.raw_near_one : f.depth_reversed;
     auto edgePass=[&](uint32_t code,unsigned ew,unsigned eh,VkImageView destination){
             GprofSpan timing(cmd,"Wonder static edge stabilization");
             Push pc{w,h,code,unsigned(!wc.edgeValid),wc.referenceJitter[0]-f.jitter[0],wc.referenceJitter[1]-f.jitter[1],
-                    0u,12u|((phaseOK && oldTile)?64u:0u)|(pointOK?32u:0u)|(rayOK?256u|1024u:0u)|(f.depth_reversed?512u:0u)|((rayOK && (int32_t)code==-17)?128u:0u)|((phaseOK && wc.phaseSeen[phase])?16u:0u),{},{}};
+                    0u,12u|((phaseOK && oldTile)?64u:0u)|(pointOK?32u:0u)|(rayOK?256u|1024u:0u)|(raw_near_one?512u:0u)|((rayOK && (int32_t)code==-17)?128u:0u)|((phaseOK && wc.phaseSeen[phase])?16u:0u),{},{},0.f};
             pc.jitter[0]=float((phase%cols)*tx);pc.jitter[1]=float((phase/cols)*ty);
             if((int32_t)code==-11){
                 pc.reproject[0]=float(phase);
                 pc.jitter[0]=f.jitter[0];pc.jitter[1]=f.jitter[1];
             }
-            const VkImageView views[]={wc.history.view,((int32_t)code==-11)?wc.edgeProof.view:((int32_t)code==-16)?wc.edgeRayPhases.view:((int32_t)code==-13 && phaseOK)?wc.edgePhases.view:s.depth.view,wc.edgeReference.view,
+            const VkImageView views[]={wc.history.view,((int32_t)code==-11)?wc.edgeProof.view:((int32_t)code==-16)?wc.edgeRayPhases.view:((int32_t)code==-13 && phaseOK)?wc.edgePhases.view:dv,wc.edgeReference.view,
                                        s.motion.view,
                                        s.output.view,((int32_t)code==-15 && oldTile)?wc.edgePhases.view:((int32_t)code==-16 || ((int32_t)code==-11 && rayOK))?wc.edgeRayProof.view:s.depth.view,wc.tiles[0].view,destination,
                                        ((int32_t)code==-13)?wc.edgeProof.view:wc.bias.view};
@@ -1405,7 +1489,9 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     wonder_shape_overlay(cmd, depth, object_scene, dv, w, h, current_cam, wc.previous_camera, f.jitter, have_cam && !f.reset, wc.debug);
     if (!wc.debug && !engine->evaluate(cmd, f)) {
         full_barrier(cmd);
-        wonder_fail("NGX evaluation");
+        if (!ngx && engine->retry) {
+            wc.edgeValid = wc.valid = false; // transient allocation/dispatch failure; next frame resets
+        } else wonder_fail("temporal evaluation");
         return {};
     }
     full_barrier(cmd);
@@ -1419,9 +1505,13 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
         }
     }
     wc.edgeValid=apply;
-    if (f.reset || now % 300 == 0)
+    if (!ngx && (f.reset || now % 300 == 0))
+        logf("vk: Wonder %s %s %ux%u -> %ux%u, jitter %.3f %.3f, reset %d, %s",
+             wonder_name(), wc.quality == 5 ? "Native AA" : qualities[wc.quality], w, h, wc.ow, wc.oh,
+             f.jitter[0], f.jitter[1], f.reset, wc.debug ? "motion visualization" : "evaluated");
+    if (ngx && (f.reset || now % 300 == 0))
         logf("vk: Wonder %s %s %ux%u -> %ux%u, preset %c (%s), jitter %.3f %.3f, reset %d, SMAA %s, %s",
-             wc.quality == 5 ? "DLAA" : "DLSS", wc.quality == 5 ? "Native" : qualities[wc.quality], w, h, wc.ow, wc.oh,
+             wonder_name(), wc.quality == 5 ? "Native" : qualities[wc.quality], w, h, wc.ow, wc.oh,
              'A' + (actual ? actual : int(m.preset)) - 1, actual ? "NGX reported" : "hint only", f.jitter[0], f.jitter[1],
              f.reset, menu_smaa_enabled() ? "enabled" : "off", wc.debug ? "motion visualization" : "evaluated");
     std::swap(wc.previous, wc.history);
@@ -1497,6 +1587,7 @@ void wonder_prewarm(VkCommandBuffer cmd) {
     static uint64_t seen_since = 0;
     static int warmed_n = 0;
     if (done) return;
+    if (!wu::is_dlss(wu::renderer(requested.load()))) return; // synthetic warm-up has no gameplay projection
     const unsigned size = renderSize.load();
     if (!size) return;   // (Wonder's DLSS off, or not available at this output)
     const int ngx = dlss_ngx_ready();
@@ -1512,6 +1603,7 @@ void wonder_prewarm(VkCommandBuffer cmd) {
     if (frame - seen_since < 30 || key == warmed || wc.quality < 0 || wc.quality > 5) return;
     const auto* engine = dlss_engine();
     if (!engine) return void(done = true);
+    wonder_use_engine(engine);
     warmed = key;
     if (++warmed_n >= 4) done = true;
     const auto t0 = std::chrono::steady_clock::now();

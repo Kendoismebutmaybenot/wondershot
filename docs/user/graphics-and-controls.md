@@ -34,35 +34,11 @@ them, the DLSS rows where DLSS doesn't run, the HDR rows while HDR is off.
 
 ## Good starting points
 
-A first start uses the **Auto (this PC)** quality preset. It picks settings from your graphics card and its video memory,
-then adjusts the render resolution during the first minute of play. If you change nothing, that is what you get. The
-Output resolution starts at the game's own 2560x1440, or at your screen's size where that is smaller (a Steam Deck's
-1280x800, a 1080p monitor), in your screen's shape: a 2560x1080 ultrawide starts at 2560x1080 and a 2256x1504 laptop at
-2256x1504, pixel for pixel. 2048x1152, marked "(reduced)", is the game's own smaller picture, lighter on the GPU.
-
-On supported Windows Vulkan setups, switching from 1280x720 to 1024x576 at 16:9 can preview the new Output resolution
-in play. Set **V-Sync** to **On**, enable **Threaded rendering** (its change takes effect at the next launch), and set
-**Upscaler** to **Game's own**. Turn off HDR,
-frame generation, and NVIDIA Reflex. If 1024x576 is missing from the list, type it in **Custom output size**.
-Choose **Yes** within ten seconds to keep the change. **No**, Back, or letting the countdown finish restores the
-previous resolution. Other mode changes apply after a restart.
-
-| Your PC | Quality preset | Upscaler and render resolution | Frame rate cap | Frame generation |
-|---|---|---|---|---|
-| **Steam Deck, handheld, integrated GPU or a 4 to 6 GB card** | Auto (this PC) picks Minimum (4GB); Low (6GB) on a 6 GB card | Game's own, as the preset sets it, or AMD FSR 3.1 at Performance | 60 | Off |
-| **Most PCs (8 GB card)** | Auto (this PC) | What Auto chooses: NVIDIA DLSS on an RTX card, AMD FSR 4 on an AMD RDNA 4 card (RX 9000) where the build has it, otherwise the game's own | 60 | Off |
-| **A fast PC with a high-refresh monitor** | High (12GB) or Ultra (16GB+) | DLSS or FSR 4 at Quality, or Native (DLAA or FSR 4 Native AA) for the sharpest picture | 60 | 2x or Auto, up to your monitor's refresh rate |
-
-- **Keep the frame rate cap at 60.** Caps from 90 to 240 and Uncapped are experimental: some bosses and cutscenes
-  still count frames and can misbehave. For smoother motion, use frame generation instead.
-- **Frame generation** adds frames between the game's own. Motion is smoother, but the game itself doesn't run any
-  faster and input delay goes up a little. **Auto** matches your display's refresh rate. **NVIDIA Reflex** and **AMD
-  Anti-Lag 2** cut the added delay.
-- **DLSS and DLAA look softer** than the game's own upscaler: set **Sharpness** to around 80% with them.
-- **Ultrawide and 4:3:** leave **Aspect ratio** on your monitor's shape (the default). The 3D fills the screen while the
-  HUD keeps its 16:9 size with its corners at the screen's edges (or in the middle, with **HUD layout**); movies stay in
-  the middle.
-- **HDR:** turn on **HDR**, restart the game, then set **HDR peak brightness** to your monitor's.
+- For upscaling, start with **Quality** under **Graphics → Upscaling**. **AMD FSR 3.1** is built in; **AMD FSR 4** requires the [optional Windows runtime](../../README.md#amd-fsr-upscaling) and a supported GPU and driver. **NVIDIA DLSS** requires the [optional SDK](../../README.md#optional-nvidia-dlss).
+- **Native AA** (FSR) and **DLAA** (NVIDIA) run at full resolution for anti-aliasing; they do not upscale or generate frames. **Off** gets you the game's original rendering and restores your saved SMAA choice.
+- **Frame rate cap**: Try 60 FPS if you encounter problems with a level, boss or cutscene at higher FPS.
+- **Ultrawide and 4:3**: Use your monitor's shape for a filled 3D view without stretching it. The HUD can stay at its original size.
+- **HDR**: Turn on **HDR** and set **HDR peak brightness** to match your display.
 
 ## Every setting
 
@@ -75,8 +51,8 @@ Main settings are listed in menu order, followed by selected Debug and Cheats op
 |  | Custom output size | A size of your own, typed as `<width>x<height>` (most changes apply after a restart) | None |
 |  | Profile | Docked or Handheld (after a restart) | Docked |
 |  | Anti-aliasing | Off or SMAA | Off |
-|  | Upscaling | Off or NVIDIA DLSS (shown only where DLSS runs) | Off |
-|  | DLSS Quality | Ultra Quality, Quality, Balanced, Performance, Ultra Performance, DLAA (with DLSS on) | Quality |
+|  | Upscaling | Off, NVIDIA DLSS, AMD FSR 3.1 or AMD FSR 4; available choices depend on the GPU, driver and installed runtime | Off |
+|  | Upscaling quality | Quality, Balanced, Performance or Ultra Performance. Native AA for AMD FSR; Ultra Quality and DLAA for NVIDIA DLSS when supported | Quality |
 |  | DLSS Model | Preset M, K, L or J; when the NVIDIA driver forces another, that preset is shown with your choice beside it (with DLSS on) | Preset M |
 |  | Sharpness | 0% to 100%, in steps of 10 (when supported by the scaler) | 0% |
 |  | Game frame rate cap | 30, 60 (the console's), 90, 120, 144, 165, 240, Uncapped (changes at once) | 60 |
@@ -152,35 +128,13 @@ helper asks you to.
   It shifts colour differences while preserving brightness. The three modes are fixed presets and their
   usefulness varies by player and scene.
 
-- **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile and
-  Shadow resolution for a card with that much memory. It leaves the Upscaler and Frame generation as you chose them:
-  with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
-  sets it to Custom.
-- **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
-  integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)
-  where the build has them. In the first minute of play it lowers the Render resolution a step while frames are missed
-  with the GPU busy, or raises it while the cap holds with the GPU under half busy: at most two steps. It chooses again
-  when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say what it chose and why.
-- **The scaling rows**, in the picture's order: **Output resolution** is the size of the whole frame, HUD included. The
-  **Upscaler** fills it from the 3D, whose share is the **Render resolution**. **Off** is no upscaler at all, not even
-  the game's own: the fastest choice, with jagged edges. The **Window scaling filter** then scales the frame to your
-  window, and **Sharpness** sharpens it. For the sharpest picture, set the Output resolution to your screen's size: the
-  filter row then shows "Not needed (window = output)". NVIDIA DLSS, AMD FSR 4 and Intel XeSS need files of their
-  makers' ([optional upscalers](advanced.md#optional-upscalers)); AMD FSR 3.1 is in every build.
+- **Upscaling:** **Output resolution** is the size of the whole frame. With a temporal upscaler active, its quality mode chooses how much smaller the scene renders before it is scaled to that output size. **Off** keeps the game's original rendering. **Window scaling filter** is a separate way to scale the finished frame to the window, if the sizes differ.
 - **Aspect ratio** lists the shapes of your screen's resolutions, your monitor's own marked "(monitor's)", and **Output
   resolution** that shape's sizes, your screen's own marked "(native)". A size larger than your screen is drawn at that
   size and scaled down. For a size the menu doesn't offer, type it in **Custom output size** (`<width>x<height>`, each
   side a multiple of 8, from 640x360 up to 5120x2880's pixels, between 5:4 and 48:9); the menu says why it refuses one.
   For three 16:9 monitors, use `5760x1080` or `7680x1440` with a window that spans all three.
-- **Frame generation by** chooses who makes the extra frames: **DLSS FG** (NVIDIA DLSS Frame Generation, RTX 40 and
-  newer, the default where it runs: up to 6x on an RTX 50, 2x on an RTX 40), **FSR 3.1 FG** (AMD's, on any GPU, the
-  default elsewhere) or **Built-in FG**. **Frame pacing** (Debug tab) shows those frames at an even interval: less
-  stutter, up to a frame of delay. **Present queue** (Debug tab) can make them more even with V-Sync Off on some cards,
-  but lost the GPU on others: if the game then crashes before you reach the menu, put `RX_VK_PRESENT_QUEUE=0` in
-  `longshot_env.txt`, turn the row off and remove the line.
-- **Game frame rate cap** limits the frames the game renders: with a cap of 60 and Frame generation at 2x, the output
-  reaches 120 FPS. A cap above 60 is experimental: the game keeps real time, but some cutscenes and bosses count frames
-  and can misbehave. **Uncapped** renders as fast as the PC can; with V-Sync on, the display's refresh still holds it.
+- **Game frame rate cap** limits the frames the game renders. A cap above 60 is experimental: some cutscenes and bosses count frames and can misbehave. **Uncapped** renders as fast as the PC can; with V-Sync on, the display's refresh still holds it.
 - **V-Sync:** Auto is mailbox where the driver has it (no tearing, no wait), else On, or Off on Windows. With NVIDIA's
   proprietary Linux driver Auto uses FIFO, like On, to avoid intermittent mailbox stutter. Set
   `RX_VK_VSYNC_AUTO_FIFO=0` to restore the previous Auto selection. On waits for each refresh; Off shows each frame at once and can tear.

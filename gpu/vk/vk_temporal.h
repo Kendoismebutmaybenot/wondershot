@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "vk_internal.h"
+#include "wonder_fsr_depth.h"
 
 namespace mkwvk {
 
@@ -159,6 +160,7 @@ struct TemporalFrame {
     /// (longshot) depth holds 1 - d (the engine's fsr_depth, where the projection puts the near plane at 0: FSR 3.1). Anything
     /// else that reads this frame's depth (frame generation, other passes) must look here, not assume the plain depth
     bool depth_reversed = false;
+    wonder_fsr::Depth wonder_depth{}; // only set for a verified Wonder FSR frame; projection remains for perspective games
 };
 /// An engine: plain functions, each called with the chain's lock held, on the recording thread
 struct TemporalEngine {

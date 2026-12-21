@@ -42,6 +42,7 @@ def definition(text, name):
 FIXTURE = r'''
 #define _CRT_SECURE_NO_WARNINGS
 #include "upscaler_rows.h"
+#include "wonder_upscaler_menu.h"
 #include "auto_settings.h"
 #include "monitor_choice.h"
 #include <atomic>
@@ -136,7 +137,9 @@ const char* tx_dlss_model(int) { return ""; }
 const char* hn_dlss_model(int, int) { return ""; }
 const char* tx_preset(int) { return ""; }
 const char* hn_preset(int, int) { return ""; }
-Row rows[] = {/* UPSCALER_ROW */, /* RESOLUTION_ROW */, /* MODEL_ROW */, /* PRESET_ROW */};
+Row rows[] = {/* UPSCALER_ROW */, /* RESOLUTION_ROW */, /* MODEL_ROW */, /* PRESET_ROW */,
+              {TAB_GRAPHICS, "wonder_renderer", &opts.wonder_renderer, 0, wonder_menu::fsr4, 1, nullptr, nullptr},
+              {TAB_GRAPHICS, "wonder_quality", &opts.wonder_quality, 0, wonder_menu::native_aa, 1, nullptr, nullptr}};
 [[maybe_unused]] constexpr int kRows = sizeof rows / sizeof rows[0];   // (#1633: the cut functions take std::size(rows))
 /* OVERRIDES */
 int monitor_pick;
@@ -171,6 +174,7 @@ bool toggle_on(int b) { return ((opts.hold_toggle >> b) & 1) != 0; }
 void toggle_set(int b, bool on) { if (b == HOS_KEY_SPRINT) opts.sprint_toggle = on; else opts.hold_toggle = on ? opts.hold_toggle | (1 << b) : opts.hold_toggle & ~(1 << b); }
 // No hardware profile or measured tuning owns the manual round trips.
 uint64_t auto_for = 0, auto_fp = 0, auto_tuned = 0;
+bool wonder_upscaler_available(int id, int quality) { return id == 3 && (quality == -1 || (quality >= 1 && quality <= 5)); }
 #include "gpu_choice.h"   // (the GPU device row saved as the card itself, which save() writes)
 namespace gpu_choice = mkwvk::gpu_choice;
 std::vector<gpu_choice::Card> gpu_device_cards;
@@ -250,6 +254,30 @@ int main(int argc, char** argv) {
     ini_file = argv[1];
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const int engines[] = {ur::GAME, ur::DLSS, ur::FSR3, ur::FSR4, ur::OFF};
+    // Actual option loading and saving: legacy DLAA was renderer 2, even if a quality row followed it.
+    // A saved FSR choice survives an unavailable GPU without silently switching to another vendor.
+    for (const int id : {0, 1, 2, 3, 4, 19, -1}) {
+        FILE* f = std::fopen(ini_file.c_str(), "w");
+        if (!f) return 1;
+        std::fprintf(f, "wonder_renderer=%d\nwonder_quality=3\n", id);
+        std::fclose(f);
+        restart();
+        CHECK(opts.wonder_renderer == (id == 2 ? 1 : id >= 0 && id <= 4 ? id : 0));
+        CHECK(opts.wonder_quality == (id == 2 ? 5 : 3));
+        save();
+        int renderer = opts.wonder_renderer, quality = opts.wonder_quality;
+        restart();
+        CHECK(opts.wonder_renderer == renderer && opts.wonder_quality == quality);
+    }
+    {
+        MkwVkSetting out{};
+        CHECK(menu_setting_set("wonder_renderer", 2, &out) == -2);
+        CHECK(menu_setting_set("wonder_renderer", 4, &out) == -2);
+        CHECK(menu_setting_set("wonder_renderer", 3, &out) == 1 && out.value == 3);
+        CHECK(menu_setting_set("wonder_quality", 0, &out) == -2);
+        CHECK(menu_setting_set("wonder_quality", 5, &out) == 1 && out.value == 5);
+        CHECK(menu_setting_set("wonder_renderer", 0, &out) == 1 && out.value == 0);
+    }
     // Every saved value, including all named qualities and hand-chosen slider stops.
     for (int engine : engines) for (int value = 0; value < ur::kValues; ++value) {
         fresh(engine, value);

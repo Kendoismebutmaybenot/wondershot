@@ -20,6 +20,7 @@ layout(push_constant,row_major) uniform Args {
     uint cameraFlags;
     mat4 reproject;
     vec2 currentJitter;
+    float fsrNearOverSpan; // offset 104, only read with a verified Wonder FSR camera
 } pc;
 
 vec4 current(vec2 p) {
@@ -518,7 +519,16 @@ void main() {
     float mismatch = pc.reset != 0 ? 1. : distanceTo(center,p+best+pc.delta);
     imageStore(bias,id,vec4(smoothstep(.12,.45,mismatch)));
     imageStore(history,id,center);
-    imageStore(depth,id,vec4(center.a));
+    // Keep raw ortho depth in history/flow/shape tests. Only the upscaler's private depth
+    // copy is encoded here. Distance is n + t*span; perspective z with n/f planes is
+    // (1+r)*t/(r+t), r=n/span. Evaluate reversed directly to retain near/far precision.
+    float engineZ = center.a;
+    if ((pc.cameraFlags & 2048u) != 0u) {
+        float t = (pc.cameraFlags & 4096u) != 0u ? 1.-engineZ : engineZ;
+        float r = pc.fsrNearOverSpan;
+        engineZ = (pc.cameraFlags & 8192u) != 0u ? r*(1.-t)/(r+t) : (1.+r)*t/(r+t);
+    }
+    imageStore(depth,id,vec4(engineZ));
     vec3 rgb = pc.debugView!=0 ? vec3(clamp(.18+best/22.,0.,1.),.18+min(length(best)/10.,.8)) : center.rgb;
     imageStore(color,id,vec4(rgb,1));
 }

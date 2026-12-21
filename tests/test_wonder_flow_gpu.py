@@ -77,3 +77,30 @@ for name,x,y,rw,rh,dx,dy in regions:
     print(f"{name}  {score:.1%} within one pixel of ({dx}, {dy})")
     scores.append(score)
 assert min(scores) > .85
+
+# Run the actual final shader pass with the same input & motion search in each mode.
+# The converted FSR Z alone may differ. Linear HDR, disocclusion mask, raw geometry
+# depth in history and the exact optical flow used by existing DLSS must not change.
+stripe = np.linspace(0, 1, w, dtype=np.float32)
+z.write(np.broadcast_to(stripe, (h, w)).copy().tobytes())
+rgb[:12, :12, :3] = [2., 4., 1.5]
+scene.write(rgb.astype(np.float16).tobytes())
+ref = None
+for flags in (0, 2048, 2048|4096, 2048|8192, 2048|4096|8192):
+    params.write(struct.pack("I", flags), 28)
+    ratio = 1 / 16
+    params.write(struct.pack("f", ratio), 104)
+    shader.run((w+7)//8, (h+7)//8, 1)
+    ctx.memory_barrier()
+    got = np.frombuffer(depth.read(), np.float32).reshape(h,w)
+    state = (color.read(), mv.read(), cur[0].read(), bias.read())
+    if not flags:
+        ref = state
+        assert np.max(np.frombuffer(state[0], np.float16)) >= 4
+        assert np.max(abs(got - stripe)) < 2e-6
+    else:
+        assert state == ref, "FSR depth prep changed colour/motion/raw-history/reactivity"
+        t = 1-stripe if flags & 4096 else stripe
+        expected = ratio*(1-t)/(ratio+t) if flags & 8192 else (1+ratio)*t/(ratio+t)
+        assert np.allclose(got, expected, atol=2e-6)
+print("Ortho ramp: both source depth orders and both FSR depth conventions; other outputs unchanged.")

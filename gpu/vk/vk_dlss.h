@@ -25,8 +25,10 @@ void wonder_settings();
 void wonder_camera_cut();
 void wonder_present(uint32_t w, uint32_t h);
 int wonder_render_size();
-bool wonder_available(int quality);
+bool wonder_available(int quality); // NGX qualities (legacy callers)
+bool wonder_upscaler_available(int renderer, int quality = -1);
 bool wonder_active();
+bool wonder_waiting_for_scene(); // native fallback; observe a matched camera before resuming FSR
 bool wonder_smaa_locked();
 int wonder_effective_model();
 int wonder_reported_preset();

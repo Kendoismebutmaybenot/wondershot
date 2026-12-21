@@ -1,6 +1,7 @@
 // gpu/vk/fsr3_math.h: AMD FSR 3.1's camera from the scene's projection (tests/test_fsr3_math.py)
 #include "../gpu/vk/fsr3_math.h"
 #include "../gpu/vk/dlss_math.h"
+#include "../gpu/vk/wonder_fsr_depth.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +30,60 @@ static void perspective(float p[16], double fovy, double aspect, double n, doubl
 // the depth the renderer stores for a view distance: (ndc z + 1) / 2, as fsr3_prep.comp and dlss_prep.comp read it
 static double stored(const float p[16], double v) { return ((-(double)p[10] + (double)p[11] / v) + 1.0) * 0.5; }
 
+// The actual UBO reader must validate P*V, yet the planes must come from just P.
+static int wonder_ortho_depth() {
+    namespace wc = mkwvk::wonder_camera;
+    namespace wf = mkwvk::wonder_fsr;
+    for (bool gl_clip : {true,false}) for (bool reversed : {true,false}) for (double n : {-200., 2.}) {
+        const double f=824., nh=45., nw=80.;
+        float b[wc::sample_bytes/4]{};
+        float* p=b+0x70/4; float* vp=b+0x30/4;
+        const double near_clip=reversed ? 1. : (gl_clip?-1.:0.);
+        const double far_clip=reversed ? (gl_clip?-1.:0.) : 1.;
+        b[0]=b[5]=b[10]=1; b[3]=17; b[7]=-9; b[11]=123;
+        p[0]=float(1./nw); p[5]=float(1./nh); p[10]=float((near_clip-far_clip)/(f-n));
+        p[11]=float(near_clip+n*p[10]); p[15]=1;
+        for (int i=0;i<4;++i) for (int j=0;j<4;++j) {
+            vp[4*i+j]=j==3?p[4*i+3]:0.f;
+            for(int k=0;k<3;++k) vp[4*i+j]+=p[4*i+k]*b[4*k+j];
+        }
+        b[0x120/4]=1280; b[0x124/4]=720; b[0x128/4]=1.f/1280; b[0x12c/4]=1.f/720;
+        wc::Sample sample{}; wf::Depth d{};
+        CHECK("validated Wonder source", wc::read(b,1280,720,gl_clip,sample) && wf::from_camera(sample,d));
+        CHECK("combined VP is not the projection",sample.vp[11]!=sample.projection[11]);
+        const double shift=n>0?0.:nh-n; const double near_d=n+shift,far_d=f+shift;
+        CHECK("ortho near, far and raw ordering", d.raw_near_one==reversed && near(d.camera.near_plane,near_d,5e-5) &&
+              near(d.camera.far_plane,far_d,5e-5));
+        CHECK("derived width and height at the reference plane",
+              near(d.camera.tan_half_fov_x*(near_d+far_d)*.5,nw,1e-6) &&
+              near(std::tan(d.camera.fov_y*.5)*(near_d+far_d)*.5,nh,1e-6));
+        for (double t : {0., .125, .5, .998, 1.}) {
+            double eye=n+t*(f-n);
+            double ndc=-p[10]*eye+p[11];
+            double raw=gl_clip?.5*(ndc+1.):ndc;
+            double u=d.raw_near_one?1.-raw:raw; double r=d.near_over_span;
+            double e3=r*(1.-u)/(r+u), e4=(1.+r)*u/(r+u);
+            double d4=near_d*far_d/(far_d-e4*(far_d-near_d));
+            CHECK("FSR3 reversed recovers affine distances",near(fm::view_distance(d.camera,float(e3)),eye+shift,5e-5));
+            CHECK("FSR4 conventional recovers affine distances",near(d4,eye+shift,5e-5));
+        }
+        auto next=sample;
+        next.vp[3]+=.01f;
+        CHECK("ordinary view scroll keeps depth history",wf::same_projection(next,sample));
+        next.projection[10]*=1.05f;
+        CHECK("a Z-only change drops depth history",!wf::same_projection(next,sample));
+        next=sample; next.minus_w=!next.minus_w;
+        CHECK("different input clip convention drops history",!wf::same_projection(next,sample));
+        sample.projection[8]=.25f;
+        CHECK("oblique depth cannot be decoded from Z alone",!wf::from_camera(sample,d) && d.flags(true)==0u);
+        sample.projection[8]=0; sample.valid=false;
+        CHECK("absent camera does not invent a perspective",!wf::from_camera(sample,d));
+    }
+    return 0;
+}
+
 int main() {
+    if (wonder_ortho_depth()) return 1;
     const double fov = 2.0 * std::atan(0.41421356), aspect = 16.0 / 9.0;
     for (int reversed = 0; reversed < 2; reversed++)
         for (double far_plane : {20000.0, (double)INFINITY}) {

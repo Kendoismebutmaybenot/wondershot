@@ -12,6 +12,7 @@
 - **Local multiplayer** for up to four players.
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
 - **[NVIDIA DLSS Super Resolution and DLAA](#optional-nvidia-dlss)** on supported GeForce RTX GPUs. Upscale from a lower resolution or use DLAA at native resolution. Requires the optional NVIDIA SDK at build time.
+- **[AMD FSR upscaling](#amd-fsr-upscaling)**: FSR 3.1 is built in on Windows and Linux. FSR 4 is an optional Windows download for supported GPUs.
 - **PC Settings in the game's own Options menu**: display, graphics, performance, audio, controls, system and cheats, drawn in Wonder's style, from the world map's menu or the pause menu. Changes apply and save at once, and settings that need a restart ask for one when you leave.
 - **F1 / Insert or start and select** opens recomp settings in game.
 - **You can give each Yoshi a unique colour**, under Cheats in PC Settings or the Insert / F1 menu.
@@ -40,9 +41,22 @@ The first enabled build downloads the required files from NVIDIA on GitHub and c
 
 Linux DLSS gameplay has not been verified.
 
-Open **F1 / Insert → Graphics → Upscaling** on supported hardware. **Off** keeps the original renderer. **NVIDIA DLSS** lists the supported modes under **DLSS Quality**, including **DLAA** at native output size. **DLSS Model** applies to all of them. Both modes lock SMAA off. Turning upscaling off restores your saved SMAA choice.
+Open **Graphics → Upscaling** in **PC Settings** or the **F1 / Insert** menu. **Off** keeps the game's original rendering. **NVIDIA DLSS** lists its supported modes under **Upscaling quality**, including **DLAA** at native output size. **DLSS Model** applies only to DLSS and DLAA. The temporal upscalers use their own anti-aliasing; turning upscaling off restores your saved SMAA choice.
 
 DLSS starts with Preset M. When NVIDIA reports an override, the model row shows the applied preset with the requested one in parentheses. A question mark means NGX did not confirm the hint. Motion vectors run automatically with DLSS and DLAA. **Debug → Show motion vectors** replaces the scene with a diagnostic view for the current session. Neutral grey represents little motion. Switch it off to resume normal rendering. The `Wonder DLSS` and `Wonder DLAA` lines in `logs/wondershot.log` record resolution, model, evaluation and fallback.
+
+### AMD FSR upscaling
+
+**FSR 3.1** is built in on both Windows and Linux, with no licence prompt or download. In the game's **PC Settings** or **F1 / Insert** menu, go to **Graphics → Upscaling** and choose **AMD FSR 3.1** when your GPU supports it.
+
+**FSR 4** requires a supported GPU and driver as well as the optional Windows runtime. Review the [AMD FSR SDK licence](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md) before checking the box:
+
+- **Standalone Windows Builder:** In **Build Tools**, check **AMD FSR 4 Super Resolution**, then build or rebuild Wondershot.
+- **RecompLauncher on Windows:** In **Easy Setup**, check **AMD FSR 4 upscaling** and run setup again if Wondershot is already installed.
+
+The first build with the box checked downloads AMD's verified runtime and keeps it for future builds. Wondershot offers **AMD FSR 4** in its **Upscaling** menu only when the runtime supports your GPU. If it doesn't appear, try **AMD FSR 3.1** instead; that works on supported GPUs from AMD, NVIDIA and Intel. No AMD FSR 4 runtime is installed by the Linux Builder or Linux Easy Setup.
+
+**Upscaling quality** offers **Quality**, **Balanced**, **Performance**, **Ultra Performance** and **Native AA** for FSR, as supported on your hardware. Start with **Quality** to upscale from a lower resolution; **Native AA** keeps the full render resolution and uses FSR for anti-aliasing. These are upscaling and anti-aliasing options, not frame generation.
 
 ### Amiibo
 Choose the folder containing your own .bin or .nfc tag dumps in **Insert / F1 → NFC** or **PC Settings → System**. Select a tag, then choose **Tap tag**. Longshot Launcher isn't required. If a Linux desktop has no Zenity or KDialog folder picker, put the files in the active user profile's nfc folder (normally user/nfc), or set WONDERSHOT_NFC_DIR to the folder before launching.
