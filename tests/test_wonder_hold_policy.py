@@ -80,7 +80,7 @@ static uint32_t bits_of(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
 static uint32_t step_bits(void) { return __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED); }
 static float step_seconds(void) { float f = 0; const uint32_t b = step_bits(); memcpy(&f, &b, 4); return f; }
 static int near(float a, double b) { return a > b * 0.999 && a < b * 1.001; }
-static void present(int64_t at) { if (fake_frame) { ++fake_frame; fake_draws += 200; } now = at; realtime_step(now); }
+static void present(int64_t at) { if (fake_frame) { ++fake_frame; fake_draws += 200; } now = at; fps_refresh(), realtime_step(now, now, fps_max()); }
 static void frames(int n, double seconds) {
     for (int i = 0; i < n; i++) present(now + (int64_t)(seconds * 1e9));
 }
@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
     const char *mode = argv[2];
     int *limit = (int *)GP(MOD + 0xfc), *rate = (int *)GP(MOD + 0x2c8);
     *limit = 60; *rate = 60;
-    realtime_step(now);
+    fps_refresh(), realtime_step(now, now, fps_max());
     frames(30, 1.0 / 144.0);
     CHECK(fps_max() == chosen);
     if (!strncmp(mode, "exit_", 5)) {

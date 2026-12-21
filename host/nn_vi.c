@@ -1586,8 +1586,8 @@ static int wonder_transition_render_ready(int64_t now) {
     return 1;
 }
 
-static void realtime_step(int64_t now) {
-    fps_refresh();   /* (the menu's Game frame rate cap, in play: this present and the pacing after it run at it) */
+static void realtime_step(int64_t now, int64_t step_at, int frame_cap) {
+    /* Keep all load/pause/watchdog checks on wall time. Only the simulation's delta uses the paced display timeline. */
     if (__atomic_exchange_n(&wonder_pause_armed, 0, __ATOMIC_RELAXED))
         __atomic_store_n(&wonder_pause_at, now, __ATOMIC_RELAXED);   /* (its hold starts at the first present after the press) */
     /* (Resolution 100% from the start: the fixed path skipped the dynamic block from the first frame, its fields stayed
@@ -1639,8 +1639,8 @@ static void realtime_step(int64_t now) {
         static int64_t wlast;
         static double ws[5];
         static unsigned wc, wn;
-        const double dt = (now - wlast) / 1e9;
-        wlast = now;
+        const double dt = (step_at - wlast) / 1e9;
+        wlast = step_at;
         /* The governor (f_801dbee0, its object the framework + 0x258: the frame function's x0 + 0x258) picks 1 or 2 vsyncs a
            frame from the main thread's time, between a least ([+0]) and a most ([+4]), and the game steps by that choice past
            the divide above. Real time: the most is 1, so the game never takes itself for a 30 fps game; Per frame: the game's own. */
@@ -1659,7 +1659,7 @@ static void realtime_step(int64_t now) {
             __atomic_store_n(&wonder_load_recover_fps, 180, __ATOMIC_RELAXED);
             __atomic_store_n(&wonder_load_recover_until, now + 3000000000LL, __ATOMIC_RELAXED);
         }
-        if (!load_hold && !rx_option(0, 1) && fps_max() == 60) {
+        if (!load_hold && !rx_option(0, 1) && frame_cap == 60) {
             if (saved_most && *most == 1) *most = saved_most, saved_most = 0;
             __atomic_store_n(&hos_frame_seconds_bits, 0, __ATOMIC_RELAXED);
             return;
@@ -1696,7 +1696,7 @@ static void realtime_step(int64_t now) {
         double secs = 0;
         for (unsigned i = 0; i < wc; i++) secs += ws[i];
         secs /= wc;
-        const double target = 1.0 / fps_max(), shortest = 1.0 / (fps_max() > 240 ? fps_max() : 240);
+        const double target = 1.0 / frame_cap, shortest = 1.0 / (frame_cap > 240 ? frame_cap : 240);
         if (secs > target * 0.94 && secs < target * 1.06) secs = target;
         secs = secs > 1.0 / 15.0 ? 1.0 / 15.0 : secs < shortest ? shortest : secs;
         const float f = (float)secs;
@@ -1704,7 +1704,7 @@ static void realtime_step(int64_t now) {
         memcpy(&bits, &f, 4);
         __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
         static int told;
-        if (!told++) hos_log("vi: Wonder real-time step on (cap %d): the game steps by the frames' own time", fps_max());
+        if (!told++) hos_log("vi: Wonder real-time step on (cap %d): the game steps by the frames' own time", frame_cap);
         return;
     }
     const uint64_t mod = hos_gfx_module;
@@ -1736,18 +1736,18 @@ static void realtime_step(int64_t now) {
         /* (longshot) HOS_FPS_MAX=30 lowers the limiter; higher caps raise it. On return to 60, restore the game's value
            from before the override, unless the game has written a new one since. */
         static int raised, game_limit;
-        if (fps_max() != 60 && *limit > 0 && (fps_max() == 30 || *limit < fps_max())) {
+        if (frame_cap != 60 && *limit > 0 && (frame_cap == 30 || *limit < frame_cap)) {
             if (*limit != raised) game_limit = *limit;
-            *limit = raised = fps_max();
-        } else if (raised && *limit == raised && fps_max() != raised) {
-            *limit = fps_max() != 60 ? fps_max() : game_limit;
-            raised = fps_max() != 60 ? fps_max() : 0;
+            *limit = raised = frame_cap;
+        } else if (raised && *limit == raised && frame_cap != raised) {
+            *limit = frame_cap != 60 ? frame_cap : game_limit;
+            raised = frame_cap != 60 ? frame_cap : 0;
         }
     }
     /* (longshot) Per frame advances a 60th of game time per frame. 30 (HOS_FPS_MAX=30) always uses wall time to avoid half
        speed; caps above 60 do too, to avoid running fast. Keep the saved preference for when the cap returns to 60. */
     static int slot_set;   /* (the rate this function last wrote: one over the cap is ours from before it came down) */
-    if (!rx_option(0, 1) && fps_max() == 60) {
+    if (!rx_option(0, 1) && frame_cap == 60) {
         int *slot = (int *)GP(mod + 0x2c8);
         __atomic_store_n(&hos_frame_seconds_bits, 0, __ATOMIC_RELAXED);   /* (the cap came down from past 60: the game's own step) */
         if ((*slot >= 15 && *slot <= 60) || (slot_set && *slot == slot_set)) *slot = slot_set = 60;
@@ -1757,8 +1757,8 @@ static void realtime_step(int64_t now) {
     static double samples[5], carry;
     static unsigned count, next;
     static long long steps;
-    const double dt = (now - last) / 1e9;
-    last = now;
+    const double dt = (step_at - last) / 1e9;
+    last = step_at;
     if (dt <= 0 || dt > 0.25) { count = next = 0; carry = 0; return; }   /* (a load: the average starts again) */
     /* (HOS_REALTIME_WINDOW=<1-5>: frames averaged for the step; 1: each step the last frame's own time) */
     static int window = -1;
@@ -1778,9 +1778,9 @@ static void realtime_step(int64_t now) {
        HOS_FPS_STEP=0, or a lift without the hook (hos_step_probe unset): the rate up to the cap, as before */
     static int timed_step = -1;
     if (timed_step < 0) timed_step = env_on_or("HOS_FPS_STEP", 1);
-    const int timed = fps_max() != 60 && timed_step && hos_step_probe;
+    const int timed = frame_cap != 60 && timed_step && hos_step_probe;
     if (timed) {
-        const double secs = sum / count, shortest = 1.0 / (fps_max() > 240 ? fps_max() : 240);
+        const double secs = sum / count, shortest = 1.0 / (frame_cap > 240 ? frame_cap : 240);
         const float f = (float)(secs > 4.0 / 60.0 ? 4.0 / 60.0 : secs < shortest ? shortest : secs);
         uint32_t bits;
         memcpy(&bits, &f, 4);
@@ -1788,10 +1788,10 @@ static void realtime_step(int64_t now) {
     } else {
         __atomic_store_n(&hos_frame_seconds_bits, 0, __ATOMIC_RELAXED);
     }
-    const int top = timed ? 60 : fps_max();
+    const int top = timed ? 60 : frame_cap;
     const double ratio = sum / count * 60.0;
     int *slot = (int *)GP(mod + 0x2c8);
-    if (*slot < 15 || (*slot > (fps_max() < 60 ? 60 : fps_max()) && *slot != slot_set)) {
+    if (*slot < 15 || (*slot > (frame_cap < 60 ? 60 : frame_cap) && *slot != slot_set)) {
         static int logged;
         if (!logged++) hos_log("vi: the graphics module's frame rate reads %d: no real-time step", *slot);
         return;
@@ -1841,6 +1841,17 @@ static void present_trace(int64_t frame, int64_t now, const int64_t phases[4]) {
         flushed = now;
     }
 }
+/* The renderer snapshots this on the same thread, before it queues or defers the job.
+   A menu change or movie beginning mid-present can only change the budget of the next one. */
+static _Thread_local struct ViPresentTiming { int cap, interval; } present_timing;
+void hos_vi_native_present_begin(void) {
+    fps_refresh();
+    present_timing.cap = fps_max(), present_timing.interval = present_interval;
+}
+int64_t hos_vi_native_present_period_ns(void) {
+    if (present_timing.cap <= 0 || present_timing.cap >= FPS_UNCAPPED) return 0;
+    return 1000000000LL / present_timing.cap * present_timing.interval;
+}
 void hos_vi_native_presented(const int64_t phases[4]) {
     static long long scan_n;
     scan_dt(++scan_n);
@@ -1850,15 +1861,23 @@ void hos_vi_native_presented(const int64_t phases[4]) {
         if (ms) hos_sleep_ns(ms * 1000000LL);
     }
     const int64_t now = hos_now_ns();
-    realtime_step(now);   /* (first: it reads the menu's cap, fps_refresh) */
-    const int64_t period = 1000000000LL / fps_max() * present_interval;
-    /* (behind by more than a frame: the next one is paced from now, with no burst to catch up) */
-    next_frame_at = next_frame_at && now - next_frame_at < period ? next_frame_at + period : now + period;
-    {   /* (the display queue: this frame is shown one interval after the last, or now when the display waits) */
-        const int64_t n = shown_count, last = n ? shown_at[(n - 1) & 15] : 0;
-        shown_at[n & 15] = last + period > now ? last + period : now;
-        shown_count = n + 1;
-    }
+    const int cap = present_timing.cap, interval = present_timing.interval;
+    present_timing.cap = present_timing.interval = 0;
+    const int64_t period = 1000000000LL / cap * interval;
+    const int64_t count = shown_count, last_show = count ? shown_at[(count - 1) & 15] : 0;
+    const int64_t shown = last_show + period > now ? last_show + period : now;
+    /* Fixed-rate game time follows the frame's place in the host display queue. Uncapped, loading
+       and cinematic handoffs retain Wonder's existing wall-time/guard logic. */
+    static int step_shown = -1;
+    if (step_shown < 0) step_shown = !env_on("HOS_NO_PACING") && env_on_or("HOS_STEP_SHOWN", 1);
+    realtime_step(now, step_shown && cap < FPS_UNCAPPED ? shown : now, cap);
+    /* A course/map handoff can change the guard in realtime_step; allow it to alter the next
+       acquire immediately and discard this frame's old paced interval, as before. */
+    const int next_cap = fps_max();
+    const int64_t next_period = 1000000000LL / next_cap * interval;
+    next_frame_at = next_frame_at && now - next_frame_at < next_period ? next_frame_at + next_period : now + next_period;
+    shown_at[count & 15] = shown;
+    shown_count = count + 1;
     const int64_t n = InterlockedIncrement64(&presents);
     present_trace(n, now, phases);
     {   /* (hookshot) the mods' cheats that are on, once a presented frame (host/cheats.c) */

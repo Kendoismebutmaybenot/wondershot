@@ -1971,7 +1971,8 @@ int fps_cap_now() {
 }
 double fps_target_ms() {
     const int cap = fps_cap_now();
-    const bool fifo = menu_vsync() == 1 && opts.framegen == 0;
+    const int vsync = menu_vsync();
+    const bool fifo = (vsync == 1 || (vsync == 0 && dev.policy.vsync_auto_fifo)) && opts.framegen == 0;
     return fps_stats::target_ms_for(cap, fifo, fifo ? (display_refresh_mhz() + 500) / 1000 : 0);
 }
 menu_hit::Map hits;      // (the menu's controls as last drawn: the mouse's, menu_tick)

@@ -94,7 +94,8 @@ struct VkSwapchainCreateInfoKHR {
     uint32_t minImageCount = 0;
 };
 enum { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
-struct { int surface = 1; } dev;
+enum class Sw { vsync_auto_fifo };
+struct { int surface = 1; struct { bool vsync_auto_fifo = false; bool set(Sw) const { return false; } } policy; } dev;
 '''
 
 CHECKS = r'''
@@ -127,7 +128,7 @@ void host_row(char** args) {
     auto& limit = *reinterpret_cast<int*>(GP(MODULE + 0xfc));
     auto& rate = *reinterpret_cast<int*>(GP(MODULE + 0x2c8));
     limit = rate = 60;
-    realtime_step(clock_ns);
+    fps_refresh(), realtime_step(clock_ns, clock_ns, fps_max());
     expect(fps_max() == host_cap && limit == host_cap, name, "host cap and guest limiter");
     const int64_t tick = 1000000000LL / host_cap;
     try { vsync_main(nullptr); } catch (TickerStop) {}
@@ -140,12 +141,12 @@ void host_row(char** args) {
 
     // 1 ms between presents exercises the capped fractional step's lower bound.
     clock_ns += 1000000;
-    realtime_step(clock_ns);
+    fps_refresh(), realtime_step(clock_ns, clock_ns, fps_max());
     expect(std::abs(game_step() - seconds) < 1e-7, name, "game-time hook");
     expect(rate == nominal_rate, name, "nominal game step slot");
     if (seconds > 0) {
         clock_ns += 200000000;
-        realtime_step(clock_ns);
+        fps_refresh(), realtime_step(clock_ns, clock_ns, fps_max());
         expect(std::abs(game_step() - 1.0 / 15) < 1e-7, name, "upper bound of the fractional step");
     }
 
@@ -160,10 +161,10 @@ void host_row(char** args) {
 
     if (host_cap == 240 && overlay_cap == 60) {
         clock_ns = (int64_t)movie_seen_at + 249999999LL;
-        realtime_step(clock_ns);
+        fps_refresh(), realtime_step(clock_ns, clock_ns, fps_max());
         expect(fps_max() == 240 && limit == 240, name, "last ns of movie override");
         ++clock_ns;
-        realtime_step(clock_ns);
+        fps_refresh(), realtime_step(clock_ns, clock_ns, fps_max());
         expect(fps_max() == 60 && limit == 60, name, "movie expiry restores the limiter");
     }
 }
@@ -210,6 +211,14 @@ void mode_rows() {
     expect(std::abs(fps_target_ms() - 1000.0 / 60) < 1e-7, "On, FG off", "overlay can use display refresh");
     refresh_mhz = 0;
     expect(std::abs(fps_target_ms() - 1000.0 / 120) < 1e-7, "On, refresh unknown", "overlay uses the cap");
+    refresh_mhz = 59940;
+    opts.vsync = 0;
+    dev.policy.vsync_auto_fifo = true;
+    expect(std::abs(fps_target_ms() - 1000.0 / 60) < 1e-7, "Auto as FIFO", "overlay uses the display refresh");
+    opts.framegen = 2;
+    expect(std::abs(fps_target_ms() - 1000.0 / 120) < 1e-7, "Auto as FIFO + FG", "overlay ignores refresh with FG");
+    opts.framegen = 0;
+    dev.policy.vsync_auto_fifo = false;
 }
 
 void fg_rows(bool timeline_off) {
@@ -269,8 +278,10 @@ def source_cuts():
         block(host, "int hos_vi_native_interval("),
         between(host, "static int64_t shown_at", "/* (mkw-recomp) MKW's frame pacer"),
         "void schedule_show(int64_t now) {",
-        between(host, "    const int64_t period = 1000000000LL / fps_max() * present_interval;",
-                "    const int64_t n = InterlockedIncrement64(&presents);"),
+        "    const int cap = fps_max(), interval = present_interval;",
+        between(host, "    const int64_t period = 1000000000LL / cap * interval;",
+                "    /* Fixed-rate game time"),
+        between(host, "    const int next_cap = fps_max();", "    const int64_t n = InterlockedIncrement64(&presents);"),
         "}",
         block(host, "static float text_scale("),
         block(host, "static float camera_scale("),

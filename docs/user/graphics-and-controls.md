@@ -181,8 +181,9 @@ helper asks you to.
 - **Game frame rate cap** limits the frames the game renders: with a cap of 60 and Frame generation at 2x, the output
   reaches 120 FPS. A cap above 60 is experimental: the game keeps real time, but some cutscenes and bosses count frames
   and can misbehave. **Uncapped** renders as fast as the PC can; with V-Sync on, the display's refresh still holds it.
-- **V-Sync:** Auto is mailbox where the driver has it (no tearing, no wait), else On, or Off on Windows. On waits for
-  each refresh; Off shows each frame at once and can tear.
+- **V-Sync:** Auto is mailbox where the driver has it (no tearing, no wait), else On, or Off on Windows. With NVIDIA's
+  proprietary Linux driver Auto uses FIFO, like On, to avoid intermittent mailbox stutter. Set
+  `RX_VK_VSYNC_AUTO_FIFO=0` to restore the previous Auto selection. On waits for each refresh; Off shows each frame at once and can tear.
 - **HDR:** Expanded expands the game's SDR picture; Native is the game's own HDR, with the **HDR tone mapper** row.
   On Windows, if the game stays SDR, the HDR row's help says why ([HDR stays SDR](common-issues.md#windows-hdr-is-on-but-the-game-stays-sdr)).
 - **CRT filter** adds scanlines and a phosphor mask to the finished SDR picture, HUD included; **CRT lines** is its

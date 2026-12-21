@@ -69,12 +69,15 @@
 #include "vk_programs.h"
 #include "readback_late.h"
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
+#include "present_pace.h"
+#include "present_depth.h"
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
 bool wonder_live_drawn_crop(uint64_t gpu, uint32_t tw, uint32_t th, const int crop[4], int out[4]);   // (vk_draw.cpp: private live-size spike)
 extern std::recursive_mutex menu_mu;
+int display_refresh_mhz();
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
 /// (longshot) The last present confirmed *shown* by VK_KHR_present_wait, in microseconds from vkQueuePresentKHR to the
@@ -5431,7 +5434,20 @@ static bool acknowledge_output_trial_frame(OutputTrialFrame frame) {
 
 void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb, bool allow_scale, OutputTrialSource trial);
 
-void do_present(const nvn_tex* t, const int crop_in[4], uint64_t native_generation = 0) {
+// One game's present, carried through the replay queue (including a deferred replay) into the presenter.
+thread_local int64_t present_game_at = 0, present_queue_wait = 0, present_drain_wait = 0, present_budget = 0;
+int64_t pace_clock() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void do_present(const nvn_tex* t, const int crop_in[4], uint64_t native_generation = 0,
+                int64_t game_at = 0, int64_t queue_wait = 0, int64_t budget = 0) {
+    present_game_at = game_at;
+    present_queue_wait = queue_wait;
+    present_drain_wait = 0;
+    present_budget = budget;
+    struct PresentPaceScope {
+        ~PresentPaceScope() { present_game_at = present_queue_wait = present_drain_wait = present_budget = 0; }
+    } pace_scope;
     int live_crop[4];   // (private live-size spike: the part drawn while the size changes)
     const int* crop = t && wonder_live_drawn_crop(t->gpu, t->d.width, t->d.height, crop_in, live_crop) ? live_crop : crop_in;
     OutputTrialSource trial;
@@ -6559,7 +6575,9 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // thread's at a time: vkAcquireNextImageKHR below ran beside the presenter's vkQueuePresentKHR and vkWaitForPresentKHR of
     // the frame before, which waited for it only at this frame's hand-over, after the acquire. One present out at most, as
     // before; with the presenter off or idle, nothing)
+    const int64_t drain_t0 = present_game_at && !async_on() ? pace_clock() : 0;
     present_thread_drain();
+    present_drain_wait = drain_t0 ? pace_clock() - drain_t0 : 0;
     const int64_t fence_t0 = fps_breakdown_on() ? fps_clock() : 0;   // (the FPS counter's Breakdown: this frame slot's last copy)
     if (vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST) device_lost();
     framelog_collect(log_slot);
@@ -7011,6 +7029,8 @@ struct Presenter {
     VkFence done = VK_NULL_HANDLE;   // (the copy's fence)
     uint64_t reflex_id = 0;          // (NVIDIA Reflex's present id for it, 0 none: present_out)
     uint64_t generation = 0;         // (dev.swapchain_generation of swapchain)
+    int64_t game_at = 0, game_wait = 0, pace_period = 0;
+    int wait_back = 0;
     bool ahead = false;              // (acquire ahead after it: present_image's present_acquire_ahead; a drain that gave up clears it)
     OutputTrialFrame trial;
     int64_t copy_done_at = 0;        // (fps_clock() when the presenter's wait for it ended: the FPS counter's Breakdown)
@@ -7036,6 +7056,32 @@ bool presenter_wait_copy(VkFence done) {
     if (told++ < 4) logf("vk: presenter thread: a frame's copy not done in 4 s: its present not made");
     return false;
 }
+// The cap/refresh decision is made on the replay thread, not read from live options by the presenter.
+struct PresentPacer {
+    present_pace::Line line;
+#ifdef _WIN32
+    HANDLE timer = nullptr;
+    ~PresentPacer() { if (timer) CloseHandle(timer); }
+#endif
+    void wait(int64_t game_at, int64_t game_wait, int64_t period) {
+        const int64_t now = pace_clock();
+        const int64_t at = present_pace::due(line, now, game_at, game_wait, period);
+        if (at <= now) return;
+        const int64_t sleep_ns = at - now - 1000000;
+        if (sleep_ns > 0) {
+#ifdef _WIN32
+            if (!timer) timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+            LARGE_INTEGER relative;
+            relative.QuadPart = -std::max<int64_t>(1, sleep_ns / 100);
+            if (timer && SetWaitableTimerEx(timer, &relative, 0, nullptr, nullptr, nullptr, 0))
+                WaitForSingleObject(timer, INFINITE);
+            else
+#endif
+                std::this_thread::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(at - 1000000)));
+        }
+        while (pace_clock() < at) std::this_thread::yield();
+    }
+};
 void presenter_loop() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk presenter");
     // (RX_VK_RECORDER_PARTS: its fence is the copy's, submitted before the hand-off, and its present needs no part: it never waits
@@ -7048,7 +7094,9 @@ void presenter_loop() {
         ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev.device, "vkWaitForPresentKHR") : nullptr;
     static const bool frame_trace_on = getenv("RX_VK_FRAME_TRACE") && atoi(getenv("RX_VK_FRAME_TRACE"));
     VkSwapchainKHR ids_of = VK_NULL_HANDLE;   // (the swapchain the present ids count on: they start again on a new one)
-    uint64_t next_id = 0;
+    uint64_t ids_generation = 0, next_id = 0, prev_id = 0;
+    std::chrono::steady_clock::time_point prev_at{};
+    PresentPacer pacer;
     std::unique_lock lk(presenter.mu);
     for (;;) {
         presenter.cv.wait(lk, [] { return presenter.stop || presenter.busy; });
@@ -7059,6 +7107,8 @@ void presenter_loop() {
         const VkFence done = presenter.done;
         const uint64_t reflex_id = presenter.reflex_id;
         const uint64_t generation = presenter.generation;
+        const int64_t game_at = presenter.game_at, game_wait = presenter.game_wait, pace_period = presenter.pace_period;
+        const int wait_back = presenter.wait_back;
         const OutputTrialFrame trial = presenter.trial;
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
@@ -7069,12 +7119,17 @@ void presenter_loop() {
             std::lock_guard g(presenter.mu);
             presenter.copy_done_at = at;
         }
+        if (sc != ids_of || generation != ids_generation) {
+            ids_of = sc, ids_generation = generation, next_id = 0, prev_id = 0;
+            pacer.line = {};
+        }
+        if (copied) pacer.wait(game_at, game_wait, pace_period);
+        else pacer.line = {};
+        const auto paced_at = std::chrono::steady_clock::now();
         VkResult res = VK_NOT_READY;
-        double shown_ms = -1;
+        double shown_ms = -1, waited_ms = 0;
         if (copied) {
-            if (sc != ids_of) ids_of = sc, next_id = 0;
-            // (under FIFO the present is waited for until shown: the next frame is not handed over before, as the game's own
-            // present held it at the swapchain before. Mailbox and immediate: as before, the present's return)
+            // One bounded shown wait under FIFO, for this present or the prior one on this generation.
             const bool wait_shown = wait_for_present && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR;
             // (NVIDIA Reflex's id when it gave one that goes up from the last: its markers name it; else the next of our own)
             const bool reflex = reflex_id > next_id;
@@ -7100,14 +7155,23 @@ void presenter_loop() {
             }
             if (reflex) reflex_present_end(id);
             if (res == VK_ERROR_DEVICE_LOST) device_lost();
-            if (wait_shown && (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)) {
-                const auto ts = std::chrono::steady_clock::now();
+            const auto ts = std::chrono::steady_clock::now();
+            const bool made = res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR;
+            const uint64_t target = present_depth::wait_target(id, wait_back, prev_id);
+            const auto target_at = target == id ? ts : prev_at;
+            if (made) prev_id = id, prev_at = ts;
+            else prev_id = 0;
+            if (wait_shown && made && target) {
                 VkResult w = VK_TIMEOUT;
-                for (int step = 0; step < 5 && w == VK_TIMEOUT; step++) w = wait_for_present(dev.device, sc, id, 20000000ull);
+                for (int step = 0; step < 5 && w == VK_TIMEOUT; step++)
+                    w = wait_for_present(dev.device, sc, target, 20000000ull);
                 if (w == VK_ERROR_DEVICE_LOST) device_lost();
-                if (w == VK_SUCCESS) {
-                    if (res == VK_SUCCESS) acknowledge_output_trial_frame(trial);
-                    shown_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
+                const auto tw = std::chrono::steady_clock::now();
+                waited_ms = std::chrono::duration<double, std::milli>(tw - ts).count();
+                if (w == VK_SUCCESS && res == VK_SUCCESS && target == id) acknowledge_output_trial_frame(trial);
+                // A short wait for an earlier present only means it was already shown, not when.
+                if (w == VK_SUCCESS && (target == id || waited_ms > 0.2)) {
+                    shown_ms = std::chrono::duration<double, std::milli>(tw - target_at).count();
                     const int64_t wait_us = (int64_t)(shown_ms * 1000);
                     // (no bookkeeping at all when neither consumer is on: the perf tick or the frame trace)
                     if (perf_measure.load(std::memory_order_relaxed) || frame_trace_on) {
@@ -7123,9 +7187,14 @@ void presenter_loop() {
             static int n, shown_n;
             const auto t2 = std::chrono::steady_clock::now();
             fence_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
-            present_ms += std::chrono::duration<double, std::milli>(t2 - t1).count() - std::max(shown_ms, 0.0);
+            present_ms += std::chrono::duration<double, std::milli>(t2 - paced_at).count() - waited_ms;
             if (shown_ms >= 0) shown_sum += shown_ms, shown_n++;
             if (++n % 600 == 0) {
+                auto& line = pacer.line;
+                if (line.period)
+                    logf("vk: present pacer: %d paced, %d waited, %d late, %d backed off (last 600 presents)",
+                         line.paced, line.waited, line.came_late, line.let_go);
+                line.paced = line.waited = line.came_late = line.let_go = 0;
                 if (shown_n)
                     logf("vk: presenter thread: the copy's fence %.2f ms, the present %.2f ms, shown %.2f ms after it (%d of 600)",
                          fence_ms / 600, present_ms / 600, shown_sum / shown_n, shown_n);
@@ -7196,6 +7265,23 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, OutputTr
     presenter.generation = dev.swapchain_generation, presenter.ahead = present_acquire_ahead;
     presenter.trial = trial;
     presenter.copy_done_at = 0;
+    presenter.game_at = present_game_at;
+    static const bool no_host_pacing = env_on("HOS_NO_PACING");
+    static const bool enabled = env_on_or("RX_VK_PRESENT_PACE", true);
+    static const auto depth_switch = present_depth::switch_of(getenv("RX_VK_PRESENT_SHOWN_WAIT"));
+    const bool fifo = dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR;
+    const int refresh = fifo ? display_refresh_mhz() : 0;
+    const int64_t period = present_pace::use_period(present_budget, fifo, refresh, framegen_on());
+    const bool on = enabled && !no_host_pacing && opts.pace && !trial.generation;
+    presenter.pace_period = on && present_game_at ? period : 0;
+    static int64_t last_game_at = 0;
+    presenter.game_wait = async_on() ? present_queue_wait
+        : present_pace::own_thread_wait(present_drain_wait, present_game_at, last_game_at, presenter.pace_period);
+    last_game_at = present_game_at;
+    // Wondershot lacks Longshot's Skip Upscaler Wait. Use the extra FIFO slot only when capped below
+    // refresh and the chain has enough images; keep the old wait at refresh, uncapped, and for output trials.
+    presenter.wait_back = present_depth::capped_wait_back(depth_switch, fifo, dev.present_wait, no_host_pacing ? 0 : period,
+                                                          dev.swap_images.size(), trial.generation != 0);
     presenter.cv.notify_all();
 }
 }  // namespace
@@ -7323,6 +7409,7 @@ struct Job {
     int crop[4] = {0, 0, 0, 0};
     bool has_crop = false;
     uint64_t output_generation = 0;
+    int64_t present_at = 0, present_wait = 0, present_period = 0;
     nvn_prog prog;
     WindowHdrEvent window_hdr;
     std::chrono::steady_clock::time_point queued;
@@ -7736,7 +7823,7 @@ void replay_thread_main() {
         present_value = held_present.value;
         fo_present.store(held_present.value, std::memory_order_release);   // (frame overlap: its recording ends the frame)
         do_present(held_present.has_tex ? &held_present.tex : nullptr, held_present.has_crop ? held_present.crop : nullptr,
-                   held_present.output_generation);
+                   held_present.output_generation, held_present.present_at, held_present.present_wait, held_present.present_period);
         bh_shown(held_present.queued);
         update_blocked();
         bh_st.job_ns[1] += bh_now() - t0;
@@ -7810,7 +7897,8 @@ void replay_thread_main() {
             drain(0);
             present_value = j.value;
             fo_present.store(j.value, std::memory_order_release);   // (frame overlap: its recording ends the frame)
-            do_present(j.has_tex ? &j.tex : nullptr, j.has_crop ? j.crop : nullptr, j.output_generation);
+            do_present(j.has_tex ? &j.tex : nullptr, j.has_crop ? j.crop : nullptr, j.output_generation,
+                       j.present_at, j.present_wait, j.present_period);
             bh_shown(j.queued);
             break;
         case JOB_TEXTURE_RELEASED:   // (after the stopped work that may use it)
@@ -7940,7 +8028,8 @@ void enqueue(Job&& j) {
             const int64_t t0 = bh_now();
             q_space.wait(lk, [] { return q_stop || q_presents < presents_ahead(); });
             if (q_stop) return;
-            bh_st.room_ns += bh_now() - t0, bh_st.room_n++;
+            j.present_wait = bh_now() - t0;
+            bh_st.room_ns += j.present_wait, bh_st.room_n++;
         }
         q_presents++;
     }
@@ -8124,6 +8213,8 @@ void submit(const uint64_t* handles, int n) {
 }
 void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     fps_presented();   // (the FPS counter: the game's frame ends here, on its presenting thread)
+    const int64_t game_at = pace_clock();
+    const int64_t period = host && host->version >= 53 && host->native_present_period_ns ? host->native_present_period_ns() : 0;
 #ifdef TRACY_ENABLE
     HT_SCOPE("rx present (game thread)");
 #endif
@@ -8137,9 +8228,9 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
             drain(0);   // (the frame's work whole before it is shown)
             update_blocked();
             present_value = ++q_values;
-            return do_present(t, crop, generation);
+            return do_present(t, crop, generation, game_at, 0, period);
         }
-        return do_present(t, crop, generation);
+        return do_present(t, crop, generation, game_at, 0, period);
     }
     {   // (the render thread) The present is handed over after the CPU's signal its frame's work waits for: the main
         // thread makes that signal when it has written the frame's data, and the presenting thread, its poll answered
@@ -8168,6 +8259,7 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     }
     Job j{JOB_PRESENT};
     j.output_generation = generation;
+    j.present_at = game_at, j.present_period = period;
     if (t) j.tex = *t, j.has_tex = true;
     if (crop) std::memcpy(j.crop, crop, sizeof j.crop), j.has_crop = true;
     enqueue(std::move(j));

@@ -202,3 +202,25 @@ Vulkan calls by kind, a frame and a draw. `RX_VK_GPU_TIMELINE=1` writes each rec
 the jobs, the game's fence waits and the presents to `longshot_gpu_timeline.csv`. In a Tracy capture
 ([profiling.md](profiling.md#tracy)) the render thread is `mkw_vk replay` and the presenter is `mkw_vk presenter`. Runs
 and their write-up follow the measure skill (`.claude/skills/measure/SKILL.md`).
+
+### Wondershot native frame pacing
+
+Wondershot ports Longshot [#3099](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/3099) and
+[#3431](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/3431) for issue #75. With Frame pacing
+on, a game present carries its original timestamp and render-queue wait through to the presenter.
+The render job also carries a cap and interval snapshot captured on the game thread, following
+Longshot [#3465](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/3465). If the cap changes
+while the renderer is working, the current simulation step and display-queue slot still use the
+same snapshot. The new policy can take effect at the next native present.
+The timing wait happens after the copy fence and before taking the queue locks. Uncapped, frame
+generation, and FIFO at the display's refresh keep their existing native paths. Real-time game
+deltas use the host display queue at a fixed cap; load and pause guards still use wall time.
+
+Wondershot does not have Longshot's Skip Upscaler Wait. Its previous-present FIFO wait is instead
+conservative: a known refresh above the finite cap, a chain with at least three images and driver
+present-wait support. Output-resolution previews always wait for their own frame to show. Use
+`RX_VK_PRESENT_SHOWN_WAIT=1` to compare the old FIFO wait, `RX_VK_PRESENT_PACE=0` to isolate the
+native pacer, or `HOS_STEP_SHOWN=0` to compare simulation clocks. These switches are independent.
+
+At 60 FPS on a fixed 120 Hz display, verify actual display intervals, not the FPS average. Compare
+the same camera pan with V-Sync On and Off separately (VRR off for a fixed-refresh comparison).

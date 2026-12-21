@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 52
+#define MKWVK_API_VERSION 53
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -449,6 +449,9 @@ typedef struct MkwVkHost {
        the change keeps its restart prompt (Window mode from a booted wide/tall UI layout, or a 4:3, 16:10, 21:9 or 32:9 shape the
        boot did not load). On 1 the host applies it at the game's next frame boundary. */
     int (*wonder_aspect_set)(int mode, double ratio);
+    /* Version 53: the finite budget of this native present, captured on the game's thread.
+       Zero means uncapped or not a game present. Read before handing work to another thread. */
+    int64_t (*native_present_period_ns)(void);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

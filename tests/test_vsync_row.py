@@ -92,6 +92,8 @@ bool temporal = true;       // (a temporal Upscaler chosen: DLSS-G's inputs, vk_
 bool temporal_wanted() { return temporal; }
 DlssWhy dlss_why() { return why; }
 void logf(const char*, ...) {}
+enum class Sw { vsync_auto_fifo };
+struct { struct { bool vsync_auto_fifo = false; bool set(Sw) const { return false; } } policy; } dev;
 /* RUNS */
 /* MOST */
 /* CAPPED */
@@ -190,6 +192,21 @@ int main() {
         return std::fprintf(stderr, "FAIL: 4x without a temporal Upscaler runs at %dx, DLSS-G's swapchain %d\n", framegen_now(),
                             (int)swapchain_dlssg()), 1;
     temporal = true;
+    dev.policy.vsync_auto_fifo = true;
+    asked = false;
+    for (int f : {0, 1, 3}) {
+        opts.framegen = f;
+        for (const Case& c : cases) {
+            row = c.row;
+            const VkPresentModeKHR wanted = c.row == 0 ? F : c.want;
+            if (choose(*c.modes) != wanted)
+                return std::fprintf(stderr, "FAIL: Auto FIFO policy on, V-Sync %d, FG %d: wanted %d\n", row, f, (int)wanted), 1;
+        }
+    }
+    dev.policy.vsync_auto_fifo = false;
+    opts.framegen = 0;
+    row = 0;
+    if (choose(all) != M) return std::fprintf(stderr, "FAIL: Auto FIFO policy off did not restore mailbox\n"), 1;
     std::puts(windows ? "PASS: the present mode for each V-Sync choice (Windows)" : "PASS: the present mode for each V-Sync choice (Linux)");
 }
 """

@@ -123,7 +123,7 @@ static float lifted_step(float base, float nominal) {
 static float frames(int n, double seconds) {   /* (n presents that far apart: the seconds the hook is given, 0 when off) */
     float f;
     uint32_t bits;
-    for (int i = 0; i < n; i++) now += (int64_t)(seconds * 1e9), realtime_step(now);
+    for (int i = 0; i < n; i++) now += (int64_t)(seconds * 1e9), fps_refresh(), realtime_step(now, now, fps_max());
     bits = hos_frame_seconds_bits;
     memcpy(&f, &bits, 4);
     return bits ? f : 0.0f;
@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "";
     *limit = 60, *rate = 60;
     hos_step_probe = strcmp(mode, "no hook") ? 0x2000 : 0;   /* (the lifted code sets it when the hook is in the build) */
-    realtime_step(now);
+    fps_refresh(), realtime_step(now, now, fps_max());
     if (!strcmp(mode, "clock log")) {
         CHECK(clock_logs == 0);
         frames(299, 1.0 / 60);

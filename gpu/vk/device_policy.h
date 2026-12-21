@@ -253,6 +253,7 @@ enum class Sw : unsigned {
     occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
     mesh_fallback_strict_fmul, a2c_in_pipeline, bc_copy_per_layer,
     fetch_bounds, nan_bits, gather_offset,   // (device_policy_fixes_env's three)
+    vsync_auto_fifo,
     count
 };
 
@@ -500,6 +501,8 @@ struct DevicePolicy {
     // Every large ASTC texture kept as BC3: allowed under 8.5 GB, or an integrated GPU (astc_bc_policy.h).
     // RX_VK_ASTC_BC_ALL. Site (vk_texture.cpp), step 3
     bool astc_bc_all = false;
+    // Linux NVIDIA mailbox can cause recurring replay stalls (Longshot issue #3372).
+    bool vsync_auto_fifo = false;
     // The texture cache's budget at the first look (policy_rule::texture_budget). RX_VK_VRAM_MB. Site (texture_frame), step 3
     uint64_t texture_budget = 0;
     // The mirrors' budget (policy_rule::mirror_budget). The study doubts the third on cards of 6.5 GB or less: a 4 GB card
@@ -648,6 +651,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.fsr4_tune = f.amd();
     p.gpu_clock_peak = f.amd() && f.deck_apu();
     p.readback_late_newest = f.handheld();
+    p.vsync_auto_fifo = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
     p.acquire_ahead = true;   // (every driver; not under frame generation or FIFO: vk_replay.cpp acquire_ahead_wanted)
     p.pcache_small_pc = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && (f.ram >> 20) && (f.ram >> 20) <= 20480;
     p.bc_small_runs = f.radv() || f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY || f.amd_win();
@@ -744,6 +748,7 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
     flag(Sw::split_before_draw, "RX_VK_SPLIT_BEFORE_DRAW", p.split_before_draw);
     flag(Sw::occ_copy, "RX_VK_OCC_COPY", p.occ_copy);
     flag(Sw::acquire_ahead, "RX_VK_ACQUIRE_AHEAD", p.acquire_ahead);
+    flag(Sw::vsync_auto_fifo, "RX_VK_VSYNC_AUTO_FIFO", p.vsync_auto_fifo);
     flag(Sw::mesh_fallback_strict_fmul, "RX_VK_MESH_STRICT_FMUL", p.mesh_fallback_strict_fmul);
     flag(Sw::a2c_in_pipeline, "RX_VK_A2C_IN_PIPELINE", p.a2c_in_pipeline);
     flag(Sw::bc_copy_per_layer, "RX_VK_BC_COPY_PER_LAYER", p.bc_copy_per_layer);
@@ -880,6 +885,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("gpu_clock_peak", p.gpu_clock_peak);
         l.flag("readback_late_newest", p.readback_late_newest);
         l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead));
+        l.flag("vsync_auto_fifo", p.vsync_auto_fifo, p.set(Sw::vsync_auto_fifo));
         l.flag("pcache_small_pc", p.pcache_small_pc);
         l.flag("bc_small_runs", p.bc_small_runs);
         line(l.text);

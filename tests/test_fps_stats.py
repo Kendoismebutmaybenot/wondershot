@@ -59,7 +59,7 @@ def main():
     target = body(menu, "double fps_target_ms()")
     cap = body(menu, "int fps_cap_now()")   # (the cap in effect: the target's, and the performance summary's label)
     need("fps_stats::cap_rate(opts.fps_cap" in cap and "HOS_FPS_MAX" in cap and "fps_cap_now()" in target
-         and "menu_vsync() == 1" in target,
+         and "vsync == 1 || (vsync == 0 && dev.policy.vsync_auto_fifo)" in target,
          "the target is not the Game frame rate cap row's (HOS_FPS_MAX over it), or the display's with V-Sync On")
     draw = body(menu, "void draw_fps(")
     for use in ("fps_graph(", "fps_target_ms()", "fs::graph_top(", "fs::rate_grade(", "fps_part_text", "fps_ms_text"):

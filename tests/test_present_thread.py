@@ -91,8 +91,15 @@ def main():
          "the presenter takes the queue's lock before the copy is done (the replay's submits would wait for the GPU)")
     need(loop.index("std::unique_lock q(own") < loop.index("std::lock_guard pq(dev.presenter_queue_mu);"),
          "the presenter takes the swapchain's lock before the queue's (device_wait_idle_locked's order is the queue's first)")
-    need("wait_for_present(dev.device, sc, id, 20000000ull)" in loop and "dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR" in loop,
+    need("wait_for_present(dev.device, sc, target, 20000000ull)" in loop and "dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR" in loop,
          "under FIFO the presenter does not wait (with a limit) for its present to be shown")
+    need("present_depth::wait_target(id, wait_back, prev_id)" in loop and "generation != ids_generation" in loop,
+         "FIFO previous-present tracking crosses a swapchain replacement")
+    need("target == id) acknowledge_output_trial_frame(trial)" in loop and
+         "trial.generation != 0);" in give,
+         "FIFO preview can acknowledge a different frame")
+    need(loop.index("presenter_wait_copy(done)") < loop.index("pacer.wait(") < loop.index("vkQueuePresentKHR"),
+         "native pacing isn't between copy completion and present submission")
     need("UINT64_MAX" not in loop, "a wait without end on the presenter")
     wait_idle = block(main_cpp, "") if False else replay[replay.index("void device_wait_idle_locked() {"):]
     wait_idle = wait_idle[:wait_idle.index("\n}") + 2]

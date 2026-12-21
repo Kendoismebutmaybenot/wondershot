@@ -47,7 +47,7 @@ pcache_fetch_lock split_before_draw astc_on_cpu inline_deku_web_loads networks_l
 maxwell_bc4_pass_split
 allowance_at_count_rule
 mirrors ub_snapshot split_ub_flush native_float_add warp64 batch_submits mma_unroll_try global_table_loop occ_copy
-intel_side_by_side_auto fsr4_tune gpu_clock_peak readback_late_newest acquire_ahead pcache_small_pc small_vram_textures astc_bc_all
+intel_side_by_side_auto fsr4_tune gpu_clock_peak readback_late_newest acquire_ahead vsync_auto_fifo pcache_small_pc small_vram_textures astc_bc_all
 room_in_blocks_rule squeeze_damped linux_hold_caps_budget dlss_cnn auto_render_third rtx rdna4 threaded_auto_render
 threaded_auto_recorder drop_modules_small_ram native_zstd_keep_core""".split()
 # The numbers: the field and how the fixture prints it (sizes in whole MB; -1: no limit)
@@ -96,7 +96,7 @@ PCS = [
     dict(name="RTX 3090 (24 GB), NVIDIA's Linux driver, 24 threads",
          facts=(0x10DE, 0x2204, "NVIDIA_PROPRIETARY", 0, "DISCRETE_GPU", "580.105.08", "NVIDIA GeForce RTX 3090", 0, 0,
                 24576, 24000, 32768, 24, 24, 12, 1, 1, 1, 1, 1, 1, 1, 32, 32, 0),
-         on="bc_small_runs acquire_ahead inline_deku_web_loads nv_checkpoints allowance_at_count_rule mirrors split_ub_flush native_float_add "
+         on="bc_small_runs acquire_ahead vsync_auto_fifo inline_deku_web_loads nv_checkpoints allowance_at_count_rule mirrors split_ub_flush native_float_add "
             "room_in_blocks_rule rtx threaded_auto_render threaded_auto_recorder",
          num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 512, 3000, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4)),
     # (an 8 GB card: every large ASTC texture as BC3, the squeeze damped, 12 blocks at the start and the 32 MB blocks)
@@ -303,7 +303,7 @@ PCS = [
 # else the cases look at: the import chunk (which follows the mirrors) and the texture budget (which follows astc_on_cpu)
 SW = ["astc_on_cpu", "batch_submits", "compute_builds_serial", "pcache_fetch_lock", "split_before_draw", "ub_snapshot",
       "split_ub_flush", "occ_copy", "mirrors", "fsr4_tune", "position_invariant", "equal_depth_bias", "cap_spare_max",
-      "staging_keep", "workers", "acquire_ahead", "mesh_fallback_strict_fmul", "a2c_in_pipeline", "bc_copy_per_layer"]
+      "staging_keep", "workers", "acquire_ahead", "mesh_fallback_strict_fmul", "a2c_in_pipeline", "bc_copy_per_layer", "vsync_auto_fifo"]
 ENV_FIELDS = SW + ["import_chunk_mb", "texture_budget"]
 NVIDIA, RADV, B580, UHD, AMD_WIN, RAPHAEL, SMALL = (
     "RTX 3090 (24 GB), NVIDIA's Linux driver, 24 threads", "RX 6800 XT, RADV", "Arc B580, Intel's Windows driver 101.9154",
@@ -400,6 +400,10 @@ ENV = [
     (UHD, {"RX_VK_ACQUIRE_AHEAD": "0"}, {"acquire_ahead": 0}, ["acquire_ahead"], []),
     # a switch of a rule that still decides at its site is not read here
     (NVIDIA, {"RX_VK_MESH_OPT": "1", "RX_VK_NATIVE_FADD": "0", "RX_VK_VRAM_MB": "1"}, {}, [], []),
+    (NVIDIA, {"RX_VK_VSYNC_AUTO_FIFO": "0"}, {"vsync_auto_fifo": 0}, ["vsync_auto_fifo"], []),
+    (NVIDIA, {"RX_VK_VSYNC_AUTO_FIFO": ""}, {}, [], []),
+    (RADV, {"RX_VK_VSYNC_AUTO_FIFO": "1"}, {"vsync_auto_fifo": 1}, ["vsync_auto_fifo"], []),
+    (AMD_WIN, {"RX_VK_VSYNC_AUTO_FIFO": "on"}, {"vsync_auto_fifo": 1}, ["vsync_auto_fifo"], []),
 ]
 
 # The rules at their edges: the fixture's expression, and its value (sizes in whole MB; -1: no limit)
@@ -560,12 +564,11 @@ static void env_case(int i, const D& d) {
     device_policy_env(p, f, get);
     std::printf("ENV %d astc_on_cpu=%d batch_submits=%d compute_builds_serial=%d pcache_fetch_lock=%d split_before_draw=%d "
                 "ub_snapshot=%d split_ub_flush=%d occ_copy=%d mirrors=%d fsr4_tune=%d position_invariant=%d equal_depth_bias=%g "
-                "cap_spare_max=%lld staging_keep=%lld workers=%u acquire_ahead=%d mesh_fallback_strict_fmul=%d a2c_in_pipeline=%d bc_copy_per_layer=%d import_chunk_mb=%u texture_budget=%lld set=%u notes=%s\n",
+                "cap_spare_max=%lld staging_keep=%lld workers=%u acquire_ahead=%d mesh_fallback_strict_fmul=%d a2c_in_pipeline=%d bc_copy_per_layer=%d vsync_auto_fifo=%d import_chunk_mb=%u texture_budget=%lld set=%u notes=%s\n",
                 i, (int)p.astc_on_cpu, (int)p.batch_submits, (int)p.compute_builds_serial, (int)p.pcache_fetch_lock,
                 (int)p.split_before_draw, (int)p.ub_snapshot, (int)p.split_ub_flush, (int)p.occ_copy, (int)p.mirrors, (int)p.fsr4_tune,
                 (int)p.position_invariant, (double)p.equal_depth_bias, mbs(p.cap_spare_max), mbs(p.staging_keep), p.workers, (int)p.acquire_ahead,
-                (int)p.mesh_fallback_strict_fmul, (int)p.a2c_in_pipeline, (int)p.bc_copy_per_layer,
-                (unsigned)p.import_chunk_mb, mbs(p.texture_budget), (unsigned)p.set_by_switch, p.switch_notes);
+                (int)p.mesh_fallback_strict_fmul, (int)p.a2c_in_pipeline, (int)p.bc_copy_per_layer, (int)p.vsync_auto_fifo, (unsigned)p.import_chunk_mb, mbs(p.texture_budget), (unsigned)p.set_by_switch, p.switch_notes);
     if (i == 0 || p.set_by_switch) log_block(1000 + i, p, f);   // (the block with switches set: still six lines under their length)
 }
 int main() {
@@ -906,7 +909,7 @@ def main():
             want = str(changed[name]) if name in changed else ("1" if name in on else "0") if name in BOOLS else str(nums[name])
             if got.get(name) != want:
                 failures.append("%s: %s is %s, expected %s" % (what, name, got.get(name), want))
-        mask = sum(1 << SW.index(name) for name in marked)
+        mask = sum(1 << (SW.index(name) + (3 if name == "vsync_auto_fifo" else 0)) for name in marked)
         if got.get("set") != str(mask):
             failures.append("%s: set by a switch %s, expected %d (%s)" % (what, got.get("set"), mask, ", ".join(marked) or "none"))
         for name in ignored:

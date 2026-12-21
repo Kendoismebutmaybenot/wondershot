@@ -35,7 +35,10 @@ static int64_t next_frame_at, window_start, frames_in_window, shown_at[16];
 static volatile LONG64 presents, shown_count;
 static volatile uint64_t hos_mkw_pacer;
 static uint32_t guest32;
-static int scans, steps, sleeps, reads;
+static int scans, steps, sleeps, reads, cap_reads;
+static int selected_cap = 60, active_cap = 60, stepped_cap, switch_mid_frame;
+static int64_t renderer_budget;
+int64_t hos_vi_native_present_period_ns(void);
 static int64_t clock_now;
 typedef struct { uint64_t gpu; struct { unsigned width, height; } d; } nvn_tex;
 typedef struct { int ntex, crop[4], presents, active; } nvn_win;
@@ -54,7 +57,10 @@ static void held_flush(void) { clock_now += 2000000; }
 static int hos_vcore_away(void) { clock_now += 1000000; return has_vcore; }
 static const nvn_tex *win_tex(const nvn_win *o, int i) { (void)o; (void)i; return &texture; }
 static void rx_nvn_present(const nvn_tex *t, const int crop[4]) {
-    (void)t; (void)crop; clock_now += renderer_work;
+    (void)t; (void)crop;
+    renderer_budget = hos_vi_native_present_period_ns();
+    if (switch_mid_frame) { active_cap = 120; present_interval = 2; }
+    clock_now += renderer_work;
 }
 // The trace fixture uses an ordinary native window with the output preview idle.
 struct detached_window { nvn_win window; };
@@ -73,11 +79,14 @@ static int64_t InterlockedIncrement64(volatile LONG64 *p) { return ++*p; }
 static int64_t hos_now_ns(void) { ++reads; return clock_now; }
 static void hos_sleep_ns(int64_t ns) { (void)ns; ++sleeps; }
 static void scan_dt(long long frame) { (void)frame; ++scans; }
-static void realtime_step(int64_t now) { (void)now; ++steps; }
+static void realtime_step(int64_t now, int64_t step_at, int cap) { (void)now; (void)step_at; stepped_cap = cap; ++steps; }
+static void fps_refresh(void) { ++cap_reads; active_cap = selected_cap; }
+enum { FPS_UNCAPPED = 1000 };
+static int env_on_or(const char *, int def) { return def; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 void hos_cheats_frame(void) {}   /* (host/cheats.c: the mods' cheats, at each present) */
 static uint64_t hos_ticks(void) { return 0; }
-static int fps_max(void) { return 60; }   /* (nn_vi.c's Frame rate cap: the console's 60 here) */
+static int fps_max(void) { return active_cap; }
 '''
 
 SUFFIX = r'''
@@ -91,6 +100,8 @@ int main(int argc, char **argv) {
         back_work = i == 2 ? 40000000 : 3000000;
         clock_now = times[i] - 3000000 - renderer_work - (has_vcore ? back_work : 0);
         nvnQueuePresentTexture();
+        if (renderer_budget != 1000000000LL / 60 || stepped_cap != 60 ||
+            cap_reads != i + 1 || hos_vi_native_present_period_ns()) return 5;
         if (enabled && i == 3) {
             FILE *probe = fopen(argv[2], "rb");
             if (!probe) return 1; /* old source is red: no trace */
@@ -107,6 +118,19 @@ int main(int argc, char **argv) {
     if (!enabled) {
         FILE *probe = fopen(argv[2], "rb");
         if (probe) { fclose(probe); return 4; }
+    }
+    if (!enabled) {
+        switch_mid_frame = 1;
+        clock_now = shown_at[(shown_count - 1) & 15] + 1000000;
+        const int64_t old_show = shown_at[(shown_count - 1) & 15];
+        nvnQueuePresentTexture();
+        if (renderer_budget != 1000000000LL / 60 || stepped_cap != 60 || cap_reads != 6 ||
+            shown_at[(shown_count - 1) & 15] != old_show + 1000000000LL / 60 ||
+            hos_vi_native_present_period_ns()) return 6;
+        switch_mid_frame = 0;
+        selected_cap = FPS_UNCAPPED;
+        nvnQueuePresentTexture();
+        if (renderer_budget != 0 || stepped_cap != FPS_UNCAPPED || cap_reads != 7) return 7;
     }
     return 0; /* normal CRT exit flushes the remaining buffered row */
 }
@@ -140,7 +164,9 @@ def main():
     native = (args.source / "host/nvn_native.c").read_text(encoding="utf-8")
     enable = block(source, "int hos_vi_present_trace_enabled(") if "int hos_vi_present_trace_enabled(" in source else ""
     helper = block(source, "static void present_trace(") if "static void present_trace(" in source else ""
-    actual = block(source, "void hos_vi_native_presented(")
+    timing = source[source.index("static _Thread_local struct ViPresentTiming"):
+                    source.index("void hos_vi_native_presented(")].replace("_Thread_local", "thread_local")
+    actual = timing + block(source, "void hos_vi_native_presented(")
     present = block(native, "NV(nvnQueuePresentTexture) {")
     states = []
     with tempfile.TemporaryDirectory(prefix="present-trace-") as tmp:
@@ -184,7 +210,7 @@ def main():
             pass
         else:
             raise SystemExit("the phase check accepted a missing renderer-end timestamp")
-    print("PASS: native present phases distinguish renderer/core waits;8s stall kept; unset/empty add no clocks; bad phase rejected")
+    print("PASS: native present phases distinguish renderer/core waits;8s stall kept; unset/empty add no clocks; cap and interval stay pinned through renderer; bad phase rejected")
 
 
 if __name__ == "__main__":

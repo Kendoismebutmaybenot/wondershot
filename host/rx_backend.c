@@ -517,6 +517,7 @@ void hos_cheat_set(int i, int on);
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 uint32_t hos_wonder_bandages(void);
+int64_t hos_vi_native_present_period_ns(void);
 
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
@@ -545,6 +546,7 @@ static const MkwVkHost vk_host = {
     hos_wonder_bandages,   /* (version 48, Wondershot) */
     hos_nfc_choose_folder,   /* (version 50, Wondershot) */
     host_wonder_aspect_set,   /* (version 52, Wondershot live aspect) */
+    hos_vi_native_present_period_ns,   /* (version 53, clock budget of the current native present) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

@@ -108,6 +108,8 @@ struct Policy {   // (device_policy.h's acquire_ahead: the PC's default, RX_VK_A
 };
 struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain_generation = 0; Extent swap_extent;
     std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; QueueLock present_mu, presenter_queue_mu;
+    std::vector<int> swap_images{1, 2, 3, 4};
+    bool present_wait = true;
     VkPresentModeKHR swap_mode = VK_PRESENT_MODE_IMMEDIATE_KHR; Policy policy; } dev;
 struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; };
 namespace fps_stats { enum { kGpuWait, kPace }; }
@@ -117,6 +119,15 @@ bool fps_breakdown_on() { return false; }
 void framelog_collect(int) {}
 int64_t now_ns = 0;   // (the model's clock: only the waits move it, and the frames' work)
 int64_t fps_clock() { return now_ns; }
+int64_t pace_clock() { return now_ns; }
+bool async_on() { return false; }
+bool env_on(const char*) { return false; }
+bool env_on_or(const char*, bool def) { return def; }
+int display_refresh_mhz() { return 120000; }
+struct Opts { int pace = 1; } opts;
+thread_local int64_t present_game_at = 0, present_queue_wait = 0, present_drain_wait = 0, present_budget = 0;
+namespace present_pace = mkwvk::present_pace;
+namespace present_depth = mkwvk::present_depth;
 std::vector<std::string> logs;
 template<class... T> void logf(const char* f, T... a) {
     char b[1024];
@@ -586,7 +597,7 @@ BROKEN = [
      "    presenter.ahead = false;   // (acquire ahead: none after a present the caller goes on without)",
      "    // (the ahead acquire left on)"),
     ("present_image's drain of the presenter before its acquire removed",
-     "    present_thread_drain();\n    const int64_t fence_t0 = fps_breakdown_on()",
+     "    present_thread_drain();\n    present_drain_wait = drain_t0 ? pace_clock() - drain_t0 : 0;\n    const int64_t fence_t0 = fps_breakdown_on()",
      "    const int64_t fence_t0 = fps_breakdown_on()"),
     ("the wait at the present removed",
      "else image_waits.ahead_waited++, ready = image_free(kImageFreeNs);",
@@ -678,6 +689,8 @@ def fixture(replay, windows, mode):
             .replace("@@TAIL@@", platform_side(tail, windows)))
     presenter = "\n".join(no_tracy(t) for t in (state, idle, hand, drain))
     return ('#define PLATFORM "%s"\n#define MODE "%s"\n' % ("Windows" if windows else "Linux", mode)
+            + '#include "%s"\n#include "%s"\n' % ((ROOT / "gpu/vk/present_pace.h").as_posix(),
+                                                    (ROOT / "gpu/vk/present_depth.h").as_posix())
             + FIXTURE_HEAD + platform_side(helpers, windows)
             + "static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation);\n"
             + platform_side(ahead, windows) + presenter + "\n" + body)

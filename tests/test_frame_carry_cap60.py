@@ -110,16 +110,16 @@ static Second second(int fps, int count) {
         while (s.loop >= 1.0f) s.loop -= 1.0f;
         s.pose_start &= hos_loop_pose(bits(s.loop), bits(0.0f), bits(1.0f)) == bits(0.0f);
         now += (int64_t)(1e9 / fps);
-        realtime_step(now);
+        fps_refresh(), realtime_step(now, now, fps_max());
     }
     return s;
 }
-static void warm(int fps) { for (int i = 0; i < 30; i++) now += (int64_t)(1e9 / fps), realtime_step(now); }
+static void warm(int fps) { for (int i = 0; i < 30; i++) now += (int64_t)(1e9 / fps), fps_refresh(), realtime_step(now, now, fps_max()); }
 int main(int argc, char **argv) {
     int *limit = (int *)GP(MOD + 0xfc), *rate = (int *)GP(MOD + 0x2c8);
     const char *mode = argc > 1 ? argv[1] : "";
     *limit = 60, *rate = 60;
-    realtime_step(now);
+    fps_refresh(), realtime_step(now, now, fps_max());
     if (!strcmp(mode, "carry")) {   /* (cap 60, Real time, the switch's default) */
         warm(46);
         CHECK(*rate == 46 && hos_frame_seconds_bits == 0);

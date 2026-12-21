@@ -2826,6 +2826,7 @@ static const nvn_tex *win_tex(const nvn_win *o, int i) {
 }
 void hos_vi_native_acquire(int active);
 int hos_vi_present_trace_enabled(void);
+void hos_vi_native_present_begin(void);
 void hos_vi_native_presented(const int64_t phases[4]);
 NV(nvnWindowBuilderSetDefaults) {
     nvn_win_builder *b = WB(P(0));
@@ -3474,6 +3475,7 @@ NV(nvnQueuePresentTexture) {
             hos_log("wonder-window: present n=%lld idx=%d active=%d count=%d gpu=%#llx %ux%u crop=%dx%d", (long long)hos_present_count,
                     i, o->active, o->ntex, (unsigned long long)t->gpu, t->d.width, t->d.height, o->crop[2], o->crop[3]);
         }
+        hos_vi_native_present_begin();
         if (preview)
             rx_nvn_present_trial(win_tex(o, i), o->crop, preview);
         else
