@@ -6,7 +6,6 @@ nup_dump built "alpha.94", without alpha.94's add-on fix. These checks make the 
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
