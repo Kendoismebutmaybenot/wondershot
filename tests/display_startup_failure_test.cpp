@@ -24,7 +24,7 @@ static char** game_argv;
 static int hos_posix_window[4];
 [[maybe_unused]] static HANDLE renderer_up;
 static void* window;
-static uint64_t wonder_window_pixels;
+[[maybe_unused]] static uint64_t wonder_window_pixels;
 static volatile uint64_t wonder_live_pixels;
 constexpr int HOS_WONDER_WINDOW_ASPECT = 99;
 int hos_ini_option(const char*, int fallback) { return fallback; }
@@ -37,6 +37,9 @@ static std::string mode;
 static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares;
 static std::vector<std::string> logs;
 void hos_discord_start() {} // Inert optional IPC startup; the fixture exercises display startup only.
+int wonder_avatar_helper_main(int argc, char** argv) {
+    return argc == 2 && !std::strcmp(argv[1], "--wonder-controller-picture") ? 17 : -1;
+}
 int hos_crash_helper_main(int, char**) { return -1; } // (host/hos_crash_dialog.c: not a crash window's helper, the game itself)
 
 static void require(bool condition, const char* message) {
@@ -150,6 +153,15 @@ int main(int argc, char** argv) {
         const bool path_value = mode == "flag_as_romfs" || mode == "flag_as_user";
         const int app_argc = preparing || path_value ? 3 : argc;
         char** app_argv = preparing ? prepare_argv : path_value ? path_argv : argv;
+        if (mode == "portrait_helper") {
+            char flag[] = "--wonder-controller-picture";
+            char* helper_argv[] = {argv[0], flag, nullptr};
+            require(app_main(2, helper_argv) == 17, "portrait helper result was not returned");
+            require(!game_argc && !loads && !inits && !windows && !threads && !offscreen,
+                    "portrait helper command caused game or display startup");
+            std::printf("PASS %s\n", mode.c_str());
+            return 0;
+        }
         int status;
         try { status = app_main(app_argc, app_argv); }
         catch (const ProcessExit& exit) { status = exit.code; }
