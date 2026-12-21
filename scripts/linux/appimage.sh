@@ -61,7 +61,7 @@ mkdir -p "$T/third_party/renhdrum/include"
 cp third_party/renhdrum/include/renhdrum.h "$T/third_party/renhdrum/include/"
 # (Wondershot) the host portrait decoder must also be available to a build from the AppImage.
 mkdir -p "$T/third_party/stb-portrait"
-cp third_party/stb-portrait/{stb_image.h,stb_image_write.h,LICENSE,README.md} "$T/third_party/stb-portrait/"
+cp third_party/stb-portrait/{stb_image.h,stb_image_write.h,LICENSE,README.md,PROVENANCE.md} "$T/third_party/stb-portrait/"
 cp -a third_party/opus "$T/third_party/"
 # (RenHDrum, which some controllers' vibration plays through (host/rumble_renhdrum.c): renhdrum.so, built by the workflow
 # (scripts/renhdrum.py build --target linux) and named by RENHDRUM_SO; a player's build puts it beside the game. Without it
