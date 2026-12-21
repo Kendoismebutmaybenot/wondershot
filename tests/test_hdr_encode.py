@@ -179,11 +179,11 @@ def check_paths():
 
 
 def check_fsr4():
-    # (AMD FSR 4 the same way: while the game presents PQ its context is made HDR, linear, with AMD's auto exposure, and again
-    # when that changes; the dispatch then says linear colour, not sRGB, and the engine tells the chain it takes HDR colour)
+    # The generic context follows PQ, with AMD auto exposure. Wonder samples linear scene colour before tone mapping,
+    # independently of whether the display presents SDR or PQ. Neither linear path should be marked sRGB.
     fsr4 = (VK / "vk_fsr4.cpp").read_text(encoding="utf-8")
     prepare = function(fsr4, "int prepare(")
-    if "const bool hdr = hdr_allowed && present_native_pq.load(std::memory_order_relaxed);" not in prepare or \
+    if "const bool hdr = wonder_linear || (hdr_allowed && present_native_pq.load(std::memory_order_relaxed));" not in prepare or \
             'env_switch("RX_VK_FSR4_HDR")' not in prepare or "opts.hdr" in prepare or \
             "s.context->hdr != hdr" not in prepare or "make_context(ow, oh, hdr)" not in prepare:
         sys.exit("FAIL: FSR 4's context is not made for HDR colour while the game presents PQ (and again when that changes)")
@@ -194,8 +194,12 @@ def check_fsr4():
     evaluate = function(fsr4, "bool evaluate(")
     if "d.flags = s.context->hdr ? 0u : (uint32_t)FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;" not in evaluate:
         sys.exit("FAIL: FSR 4's dispatch calls HDR colour sRGB (it is linear light there)")
-    if "start, prepare, evaluate, release, memory, hdr}" not in fsr4:
-        sys.exit("FAIL: vk_fsr4.cpp's engine does not tell the chain it takes HDR colour")
+    if "start, prepare<false>, evaluate<false>, release, memory, hdr}" not in fsr4 or \
+            "start, prepare<true>, evaluate<true>, release, memory, hdr}" not in fsr4 or \
+            "wonder_fsr4_engine() { return &kWonderEngine; }" not in fsr4:
+        sys.exit("FAIL: generic FSR 4 must follow PQ and Wonder FSR 4 must always accept linear scene colour")
+    if "if constexpr (wonder_linear)" not in evaluate or "!s.context->hdr" not in evaluate:
+        sys.exit("FAIL: Wonder FSR 4 must reject dispatch on a non-HDR context")
 
 
 def check_dlss():
