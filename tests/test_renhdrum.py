@@ -349,7 +349,7 @@ class Ships(unittest.TestCase):
                   "LICENSE-MIT", "LICENSE-APACHE"):
             self.assertTrue((here / f).is_file(), f)
         note = (here / "PROVENANCE.md").read_text(encoding="utf-8")
-        self.assertIn("upstream: https://github.com/trzz1214/RenHDrum/archive/refs/tags/v0.8.0.tar.gz", note)
+        self.assertIn("upstream: https://github.com/trzz1214/RenHDrum/archive/refs/tags/v0.8.1.tar.gz", note)
         self.assertRegex(note, r"\nupstream-sha256: [0-9a-f]{64}\n")
         lock = (here / "Cargo.lock").read_text(encoding="utf-8")
         toml = (here / "Cargo.toml").read_text(encoding="utf-8").replace("\r", "")
@@ -361,7 +361,7 @@ class Ships(unittest.TestCase):
         self.assertIn(r'\"1.5.2\"', (here / "build.rs").read_text(encoding="utf-8"))
         self.assertIn("libopus 1.5.2", (ROOT / "third_party" / "opus" / "PROVENANCE.md").read_text(encoding="utf-8"))
         header = (here / "include" / "renhdrum.h").read_text(encoding="utf-8")
-        self.assertIn("#define RENHDRUM_VERSION 0x000800", header)
+        self.assertIn("#define RENHDRUM_VERSION 0x000801", header)
         module = (ROOT / "host" / "rumble_renhdrum.c").read_text(encoding="utf-8")
         self.assertIn('#include "../third_party/renhdrum/include/renhdrum.h"', module)
         # (every function the module binds is one the check wants, and is in the header)

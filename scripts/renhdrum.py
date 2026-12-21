@@ -5,7 +5,7 @@ with, built from its source in third_party/renhdrum.
                                         [--cache <folder>] [--out <file>]
     python -I scripts/renhdrum.py check <file>
 
-`build` compiles third_party/renhdrum (RenHDrum v0.8.0, MIT OR Apache-2.0) with a pinned Rust (RUST below: each part's
+`build` compiles third_party/renhdrum (RenHDrum v0.8.1, MIT OR Apache-2.0) with a pinned Rust (RUST below: each part's
 SHA-256 checked, kept in --cache). Its one build dependency, the cc crate (and the two crates cc needs), is downloaded from
 crates.io and checked by the SHA-256 its Cargo.lock records; nothing else is asked of the network. Its build.rs compiles
 libopus 1.5.2 into the library, from third_party/opus (the same release as RenHDrum's own vendor/opus, which
