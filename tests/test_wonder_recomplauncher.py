@@ -83,6 +83,21 @@ class LauncherSetupTests(LauncherFixture):
             self.assertNotIn(fetch.FSR.flag, other["args"])
         self.assertFalse(any(opt["id"] == "fsr3" for opt in setup["options"]))  # Built in, no AMD download.
 
+    def test_linux_fsr4_is_optional_and_does_not_accept_the_windows_licence(self):
+        option, = (o for o in self.manifest["prepare"]["options"] if o["id"] == "fsr4_linux")
+        self.assertEqual(option["os"], ["linux"])
+        self.assertIs(option["default"], False)
+        self.assertEqual(option["args"], ["--enable-linux-fsr4"])
+        self.assertNotIn("license", option)
+        with patch.object(wonder, "LINUX", True), patch.object(wonder, "build", side_effect=self.fake_build) as build:
+            self.prepare("v1.0.0", with_input=True)
+            args = ["make_wonder.py", "--prepare", "--out", str(self.data / "Wondershot"),
+                    "--work", str(self.data / "cache/build"), "--tools", str(self.tools), *option["args"]]
+            with patch("sys.argv", args):
+                self.assertEqual(wonder.main(), 0)
+            self.prepare("v1.0.0")  # Deselecting it recompiles without the bridge.
+            self.assertEqual([c.kwargs["fsr4"] for c in build.call_args_list], [False, True, False])
+
     def test_windows_dlss_and_fsr4_toggles_are_independent_at_the_same_version(self):
         with patch.object(wonder, "LINUX", False), patch.object(wonder, "fsr4_installed", return_value=True), \
                 patch.object(wonder, "build", side_effect=self.fake_build) as build:

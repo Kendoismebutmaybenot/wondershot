@@ -284,7 +284,7 @@ class UpdateTests(unittest.TestCase):
         output = self.folder / "Build"
         output.mkdir()
         stamp = output / "wondershot_version.txt"
-        stamp.write_text(f"version={OLD}\ngame={dump}\nfiles=copy\n", encoding="utf-8")
+        stamp.write_text(f"version={OLD}\ngame={dump}\nfiles=copy\nfsr4=1\n", encoding="utf-8")
         self.assertIsNone(app.rebuild_args(output, OLD))
         with patch.object(app.builder, "installed_version", return_value=NEW), patch.object(app, "update_now") as update, \
              patch.object(sys, "argv", ["app", "--play", "--out", str(output)]), \
@@ -294,6 +294,7 @@ class UpdateTests(unittest.TestCase):
             cmd = build.call_args.args[0]
             self.assertEqual(cmd[cmd.index("--game")+1], str(dump.resolve()))
             self.assertEqual(cmd[cmd.index("--game-files")+1], "copy")
+            self.assertIn("--enable-linux-fsr4", cmd)
             play.assert_called_once_with(output.resolve())
             update.assert_not_called()
         dump.rmdir()

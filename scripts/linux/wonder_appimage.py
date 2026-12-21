@@ -54,7 +54,7 @@ def pack_renhdrum(put, deps):
     put(T + "third_party/renhdrum/renhdrum.so", library, 0o755)
 
 
-def pack(tar, deps, version):
+def pack(tar, deps, version, fsr4_bundle=None):
     toolchain = hashlib.sha256(RUNTIME.encode())
     def put(name, data, mode=0o644, link=None):
         if name.startswith(("usr/lib/", "usr/python/", T + "third_party/", T + "shader-tools/", T + "tools.lock")):
@@ -92,6 +92,16 @@ def pack(tar, deps, version):
     put(T + "VERSION", (version + "\n").encode())
     put(T + "version.txt", (version + "\n").encode())
     pack_renhdrum(put, deps)
+    if fsr4_bundle:
+        import sys
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            from wonder_linux_fsr4 import FILES, MANIFEST, Provider
+            Provider(fsr4_bundle).check_source(fsr4_bundle)
+        finally:
+            sys.path.pop(0)
+        for name in (*FILES, MANIFEST):
+            put(T + "fsr4-linux/" + name, (fsr4_bundle / name).read_bytes())
     paths = subprocess.check_output(["git", "ls-files", "-z", "--", "nx2", "gpu", "host", "third_party",
                                      "assets/profiles", "assets/pipeline_states/wondershot", "scripts", "tools.lock", "LICENSE", "README.md",
                                      "requirements.txt", "builder/linux/linux_tools.py"], cwd=ROOT).decode().split("\0")
@@ -189,14 +199,19 @@ def main():
     ap.add_argument("deps", type=Path)
     ap.add_argument("output", type=Path)
     ap.add_argument("--delta-from", type=Path, help="Previous standalone image with sibling .manifest.json")
+    ap.add_argument("--fsr4-bundle", type=Path, help="Verified optional Linux FSR 4 provider bundle")
     ap.add_argument("--version", default="dev")
     ap.add_argument("--zip", type=Path, help="Also package the AppImage as a Linux release ZIP")
     a = ap.parse_args()
+    if a.fsr4_bundle is None and (a.deps / "fsr4-linux").is_dir():
+        a.fsr4_bundle = a.deps / "fsr4-linux"
+    if a.version != "dev" and a.fsr4_bundle is None:
+        ap.error("A release requires DEPS/fsr4-linux or --fsr4-bundle.")
     verify(a.deps / "runtime", RUNTIME)
     verify(a.deps / "python.tar.gz", PYTHON)
     with (a.deps / "payload.tar").open("w+b") as stream:
         with tarfile.open(fileobj=stream, mode="w", format=tarfile.GNU_FORMAT) as tar:
-            toolchain = pack(tar, a.deps, a.version)
+            toolchain = pack(tar, a.deps, a.version, a.fsr4_bundle)
         stream.seek(0)
         subprocess.run(["mksquashfs", "-", "payload.squashfs", "-tar", "-noappend", "-all-root",
                         "-comp", "zstd", "-Xcompression-level", "6", "-processors", "4", "-no-progress"],

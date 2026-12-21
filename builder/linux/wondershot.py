@@ -270,7 +270,7 @@ def relink(folder, game=None, check_only=False):
     return not failed, ""
 
 
-def rebuild_args(folder, have):
+def rebuild_args(folder, have, *, include_fsr4=False):
     try:
         lines = (folder / "wondershot_version.txt").read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
@@ -286,12 +286,12 @@ def rebuild_args(folder, have):
         # (the install lost its .nup: the one inside the folder that is the very one it was built from is taken, and no other)
         found, said = relink(folder)
         if found:
-            return rebuild_args(folder, have)   # (its stamp names the .nup now)
+            return rebuild_args(folder, have, include_fsr4=include_fsr4)   # (its stamp names the .nup now)
         print(said, file=sys.stderr)
     if not game.is_absolute() or not game.exists():
         print("Original dump unavailable. Keeping the existing game build.", file=sys.stderr)
         return None
-    return game, mode
+    return (game, mode, data.get("fsr4") == "1") if include_fsr4 else (game, mode)
 
 
 def play(folder):
@@ -314,6 +314,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="Check the dump without building")
     ap.add_argument("--update", action="store_true", help="Install a newer Builder release first, if there is one")
     ap.add_argument("--no-update", action="store_true", help="Skip the update check and automatic rebuild this time")
+    ap.add_argument("--enable-linux-fsr4", action="store_true", help="Install the optional bundled Linux FSR 4 provider")
     ap.add_argument("--accept-nvidia-license", action="store_true", help="Accept the NVIDIA RTX SDK licence and enable DLSS")
     ap.add_argument("--game-files", choices=["copy", "link", "direct"], default="link",
                     help="link (default): read the dump where it is; copy: copy romfs and dlc into the game folder; "
@@ -350,10 +351,11 @@ def main():
         update_now(have)
     resume = not a.game and (a.play or (folder / "wondershot_version.txt").is_file())
     if resume:
-        rebuild = rebuild_args(folder, have) if updates else None
+        rebuild = rebuild_args(folder, have, include_fsr4=True) if updates else None
         if not rebuild:
             play(folder)
-        a.game, a.game_files = rebuild
+        a.game, a.game_files, had_fsr4 = rebuild
+        a.enable_linux_fsr4 |= had_fsr4
         print(f"Rebuilding your game for {have}…", flush=True)
     if not a.game:
         ap.print_help()
@@ -375,6 +377,8 @@ def main():
                 ap.error("Choose an empty folder or an existing Wondershot build")
     cmd = [sys.executable, "-I", "-B", "-u", str(ROOT / "nx2/make_wonder.py"), "--game", str(game),
            "--out", str(folder), "--jobs", str(a.jobs), "--game-files", a.game_files]
+    if a.enable_linux_fsr4:
+        cmd.append("--enable-linux-fsr4")
     if a.accept_nvidia_license:
         cmd.append("--accept-nvidia-license")
     if a.work:

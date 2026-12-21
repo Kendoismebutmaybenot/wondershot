@@ -145,8 +145,11 @@ jobs:
           "$appdir/AppRun" --cli --help > "$RUNNER_TEMP/wonder-cli-help.txt"
           grep -F -- '--game-files' "$RUNNER_TEMP/wonder-gui-help.txt"
           grep -F -- '--prepare' "$RUNNER_TEMP/wonder-cli-help.txt"
-      - name: Exercise Linux updates and RecompLauncher direct reads
+          grep -F -- '--enable-linux-fsr4' "$RUNNER_TEMP/wonder-gui-help.txt"
+          grep -F -- '--enable-linux-fsr4' "$RUNNER_TEMP/wonder-cli-help.txt"
+      - name: Exercise Linux updates, FSR 4, and RecompLauncher setup
         run: |
           python -m pip install --disable-pip-version-check zstandard==0.25.0
           python -I -B tests/run_all.py --strict --exact \
-            tests/test_wonder_linux_update.py tests/test_wonder_recomplauncher_nup.py
+            tests/test_wonder_linux_update.py tests/test_wonder_recomplauncher_nup.py \
+            tests/test_wonder_fsr_builder.py tests/test_wonder_linux_fsr4_provider.py tests/test_wonder_recomplauncher.py

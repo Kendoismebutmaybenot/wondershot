@@ -42,14 +42,15 @@ def run(tmp):
     page = window.setup["tools"][0]
     terms = next(w for w in page.findChildren(gui.QLabel) if w.openExternalLinks())
     build = next(b for b in page.findChildren(gui.QPushButton) if "Build" in b.text())
-    ring = [window.dlss, terms, window.portable, build, window.home_button]
+    ring = [window.dlss, terms, window.fsr4, window.portable, build, window.home_button]
     for sign, key in ((1, "down"), (-1, "up")):
         for n in range(1, 3 * len(ring) + 1):
             target = ring[(sign * n) % len(ring)]
             assert_focus(send(key), target)
             assert target.property("cues") is True
     assert_focus(send("right"), window.portable)
-    assert_focus(send("left"), window.dlss)
+    assert_focus(send("left"), terms)
+    window.dlss.setFocus()
     assert_focus(send("down"), terms)
     # Intercept Qt's normal external link action, rather than opening a browser.
     terms.setOpenExternalLinks(False)
@@ -59,6 +60,12 @@ def run(tmp):
     app.sendEvent(terms, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
     assert len(links) == 2 and links[0] == links[1] and links[0].endswith("/LICENSE.txt"), links
     assert not window.dlss.isChecked()
+    assert_focus(send("down"), window.fsr4)
+    assert not window.fsr4.isChecked()
+    send("confirm")
+    assert window.fsr4.isChecked() and window.update_plan(window.version)["fsr4"]
+    send("confirm")
+    assert not window.fsr4.isChecked()
     assert_focus(send("down"), window.portable)
     assert_focus(send("down"), build)
     send("confirm")

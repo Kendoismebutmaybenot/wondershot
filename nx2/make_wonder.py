@@ -3,7 +3,7 @@
 
     python -I nx2/make_wonder.py --check --game <.nup or folder>
     python -I nx2/make_wonder.py --game <.nup or folder> --out <folder> [--work <folder>] [--tools <folder>] [--jobs <n>]
-                                 [--game-files link|copy|direct] [--accept-nvidia-license] [--accept-amd-license (Windows)]
+                                 [--game-files link|copy|direct] [--accept-nvidia-license] [--accept-amd-license (Windows) | --enable-linux-fsr4 (Linux)]
     python -I nx2/make_wonder.py --check-update                      (is there a newer Wondershot release on GitHub?)
     python -I nx2/make_wonder.py --update-builder <tag>              (install and report the new Builder app's path)
     ... --update-to <tag> --update-url <url>                         (with a build: the release's sources are installed, then a new
@@ -960,13 +960,36 @@ def fsr4_sdk(tools):
 
 def fsr4_installed(tools, out):
     # Only used for an opted-in Easy Setup. A missing file must not count as a completed install.
+    if LINUX:
+        from pathlib import Path
+        try:
+            sdk, _ = linux_fsr4_sdk(tools)
+            return sdk.complete(Path(out))
+        except (OSError, ValueError):
+            return False
     return fsr4_sdk(tools).complete(out)
 
 
+def linux_fsr4_sdk(tools):
+    from pathlib import Path
+    sys.path.insert(0, os.path.join(tools, "scripts"))
+    from wonder_linux_fsr4 import Provider
+    folder = Path(tools, "fsr4-linux")
+    return Provider(folder), folder
+
+
 def provision_fsr4(tools, out):
-    """Windows opt-in only: pinned Vulkan upscaler, loader and notice. No frame generation."""
+    """Only an opted-in build gets the verified runtime; no frame generation."""
     if LINUX:
-        fail("The optional AMD FSR 4 runtime is Windows-only. FSR 3.1 is already included.")
+        from pathlib import Path
+        stage("tools", "Checking the Linux Vulkan FSR 4 provider")
+        try:
+            sdk, folder = linux_fsr4_sdk(tools)
+            sdk.check_source(folder)
+            sdk.check_destination(Path(out))
+            return sdk, folder
+        except (OSError, ValueError) as exc:
+            fail("Could not prepare Linux FSR 4. Update the Builder or uncheck FSR 4 to build with FSR 3.1. %s" % exc)
     sdk = fsr4_sdk(tools)
     folder = os.path.join(os.environ["LOCALAPPDATA"], "WondershotBuilder", "ffx", sdk.commit)
     stage("tools", "Checking AMD FSR 4 files")
@@ -1033,7 +1056,7 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False):
                     layer_space(os.path.join(out, "romfs"), romfs, dlc, files) if layered else 0)
 
     env = tool_env(tools, work, exefs, romfs)
-    # Ignore an ambient developer flag: only the explicitly selected kit enables this renderer.
+    # Ignore ambient developer flags. The optional provider is selected by the user.
     env["LONGSHOT_FSR"] = "1" if fsr4 else "0"
     if sdk:
         env["LONGSHOT_NGX_SDK"] = sdk
@@ -1067,10 +1090,12 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False):
     assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk)
     if direct:
         direct.nup.f.close()  # The remaining steps open the finished indexes themselves.
+    if LINUX and runtime:
+        install_fsr4(runtime, out)
     make_wide_ui(out)
     make_hdr(out, tools)
     make_shaders(out)
-    if runtime:
+    if not LINUX and runtime:
         install_fsr4(runtime, out)
     write_stamp(out, tools, files, layered, direct, sdk, fsr4)
     if prepare_title is None:
@@ -1925,6 +1950,7 @@ def main():
     ap.add_argument("--accept-nvidia-license", action="store_true", help="Accept the NVIDIA RTX SDK licence and enable DLSS")
     ap.add_argument("--accept-amd-license", action="store_true",
                     help="Accept the pinned AMD FSR SDK licence and enable the Windows FSR 4 upscaler (FSR 3.1 is built in)")
+    ap.add_argument("--enable-linux-fsr4", action="store_true", help="Install the optional bundled Linux FSR 4 provider")
     ap.add_argument("--update-to")
     ap.add_argument("--update-url")
     a = ap.parse_args()
@@ -1953,11 +1979,14 @@ def main():
             os.chdir(out)
             os.execve(exe, [exe], env)
         return subprocess.call([exe], cwd=out, env=env)
+    if a.enable_linux_fsr4 and not LINUX:
+        fail("--enable-linux-fsr4 is for the Linux Builder.")
+    fsr4 = a.accept_amd_license or a.enable_linux_fsr4
     if a.prepare:
         if not a.out:
             fail("--prepare requires --out.")
         prepare(a.game, os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools),
-                a.jobs or min(4, os.cpu_count() or 1), dlss=a.accept_nvidia_license, fsr4=a.accept_amd_license)
+                a.jobs or min(4, os.cpu_count() or 1), dlss=a.accept_nvidia_license, fsr4=fsr4)
         return 0
     if os.environ.get("RECOMPLAUNCHER") == "1" and (a.check_update or a.update_builder or a.update_to):
         fail("RecompLauncher manages updates for this installation.")
@@ -2001,12 +2030,12 @@ def main():
         build_args = ["--game", game, "--out", out, "--work", work, "--tools", tools, "--jobs", str(jobs), "--game-files", a.game_files]
         if a.accept_nvidia_license:
             build_args.append("--accept-nvidia-license")
-        if a.accept_amd_license:
-            build_args.append("--accept-amd-license")
+        if fsr4:
+            build_args.append("--enable-linux-fsr4" if LINUX else "--accept-amd-license")
         if a.portable is not None:
             build_args.append("--portable" if a.portable else "--no-portable")
         return hand_off(tools, a.update_to, build_args)
-    build(game, out, work, tools, jobs, a.game_files, a.accept_nvidia_license, a.accept_amd_license)
+    build(game, out, work, tools, jobs, a.game_files, a.accept_nvidia_license, fsr4)
     keep_alpha62_marker(out, a.portable)
     return 0
 

@@ -95,6 +95,35 @@ class BuilderFsr(unittest.TestCase):
                 wonder.main()
         self.assertEqual(self.requests, [])
 
+    def test_linux_opt_in_installs_without_network_and_opts_out_cleanly(self):
+        import json
+        from wonder_linux_fsr4 import FILES, LIBRARY, checksum
+        kit = self.work.parent / "tools"
+        (kit / "scripts").mkdir(parents=True)
+        bundle = kit / "fsr4-linux"
+        bundle.mkdir()
+        header = bytearray(64)
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        header[16:20] = b"\x03\x00\x3e\x00"
+        for name in FILES:
+            (bundle / name).write_bytes(header if name == LIBRARY else b"fixture notices")
+        (bundle / "manifest.json").write_text(json.dumps({name: checksum(bundle / name) for name in FILES}))
+        with patch.object(wonder, "LINUX", True):
+            for enabled in (False, True, False):
+                self.compile.reset_mock()
+                wonder.build(str(self.game), str(self.out), str(self.work), str(kit), 1, fsr4=enabled)
+                calls = [c for c in self.compile.call_args_list
+                         if any(str(a).endswith("build.py") for a in c.args[0])]
+                self.assertEqual(calls[0].kwargs["env"]["LONGSHOT_FSR"], str(int(enabled)))
+                self.assertEqual("fsr4=1" in (self.out / "wondershot_version.txt").read_text(), enabled)
+            self.assertEqual((self.out / LIBRARY).read_bytes(), header)
+            self.assertTrue(wonder.fsr4_installed(str(kit), self.out))
+            (bundle / LIBRARY).write_bytes(b"MZ tampered")
+            with self.assertRaises(SystemExit):
+                wonder.provision_fsr4(str(kit), self.out)
+            self.assertEqual((self.out / LIBRARY).read_bytes(), header)
+        self.assertEqual(self.requests, [])
+
     def test_bad_download_does_not_install_or_stamp(self):
         first = self.sdk.files[0][0]
         self.contents[first] = b"does not match the pinned checksum"

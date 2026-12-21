@@ -12,7 +12,7 @@
 - **Local multiplayer** for up to four players.
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
 - **[NVIDIA DLSS Super Resolution and DLAA](#optional-nvidia-dlss)** on supported GeForce RTX GPUs. Upscale from a lower resolution or use DLAA at native resolution. Requires the optional NVIDIA SDK at build time.
-- **[AMD FSR upscaling](#amd-fsr-upscaling)**: FSR 3.1 is built in on Windows and Linux. FSR 4 is an optional Windows download for supported GPUs.
+- **[AMD FSR upscaling](#amd-fsr-upscaling)**: FSR 3.1 is built in on Windows and Linux. FSR 4 is optional on supported GPUs: an AMD download on Windows or an included community Vulkan provider on Linux.
 - **PC Settings in the game's own Options menu**: display, graphics, performance, audio, controls, system and cheats, drawn in Wonder's style, from the world map's menu or the pause menu. Changes apply and save at once, and settings that need a restart ask for one when you leave.
 - **F1 / Insert or start and select** opens recomp settings in game.
 - **You can give each Yoshi a unique colour**, under Cheats in PC Settings or the Insert / F1 menu.
@@ -49,12 +49,14 @@ DLSS starts with Preset M. When NVIDIA reports an override, the model row shows 
 
 **FSR 3.1** is built in on both Windows and Linux, with no licence prompt or download. In the game's **PC Settings** or **F1 / Insert** menu, go to **Graphics → Upscaling** and choose **AMD FSR 3.1** when your GPU supports it.
 
-**FSR 4** requires a supported GPU and driver as well as the optional Windows runtime. Review the [AMD FSR SDK licence](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md) before checking the box:
+**FSR 4 on Windows** requires a supported GPU and driver as well as the optional Windows runtime. Review the [AMD FSR SDK licence](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md) before checking the box:
 
 - **Standalone Windows Builder:** In **Build Tools**, check **AMD FSR 4 Super Resolution**, then build or rebuild Wondershot.
 - **RecompLauncher on Windows:** In **Easy Setup**, check **AMD FSR 4 upscaling** and run setup again if Wondershot is already installed.
 
-The first build with the box checked downloads AMD's verified runtime and keeps it for future builds. Wondershot offers **AMD FSR 4** in its **Upscaling** menu only when the runtime supports your GPU. If it doesn't appear, try **AMD FSR 3.1** instead; that works on supported GPUs from AMD, NVIDIA and Intel. No AMD FSR 4 runtime is installed by the Linux Builder or Linux Easy Setup.
+The first build with the box checked downloads AMD's verified runtime and keeps it for future builds. Wondershot offers **AMD FSR 4** in its **Upscaling** menu only when the runtime supports your GPU. If it doesn't appear, try **AMD FSR 3.1** instead; that works on supported GPUs from AMD, NVIDIA and Intel.
+
+**FSR 4 on Linux** uses the community [fsr4-vk](https://github.com/Astyyyyy/fsr4-vk) Vulkan provider rather than AMD's Windows DLLs. In the Linux Builder, check **AMD FSR 4 Super Resolution** under **Build Tools**. In RecompLauncher on Linux, check **AMD FSR 4 upscaling** in **Easy Setup**. Build or rebuild; setup verifies and installs the provider automatically. No additional download or file picker is needed with a Builder that includes the provider. The game only offers FSR 4 if the GPU and provider pass its checks. Leave the box unchecked to keep using FSR 3.1.
 
 **Upscaling quality** offers **Quality**, **Balanced**, **Performance**, **Ultra Performance** and **Native AA** for FSR, as supported on your hardware. Start with **Quality** to upscale from a lower resolution; **Native AA** keeps the full render resolution and uses FSR for anti-aliasing. These are upscaling and anti-aliasing options, not frame generation.
 

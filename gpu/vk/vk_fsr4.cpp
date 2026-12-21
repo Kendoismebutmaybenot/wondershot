@@ -994,6 +994,31 @@ bool load() {
         logf("vk: AMD FSR 4: %s lacks the FSR API's entry points", kLoader);
         return no(FSR_NO_LIBRARY);
     }
+#ifndef _WIN32
+    // The community provider enumerates its models even when this device cannot run them.
+    // Check descriptor-buffer entry points on the *logical* device before asking for versions.
+    constexpr const char* required[] = {
+        "vkGetDescriptorEXT", "vkCmdBindDescriptorBuffersEXT", "vkCmdSetDescriptorBufferOffsetsEXT",
+        "vkGetDescriptorSetLayoutSizeEXT", "vkGetDescriptorSetLayoutBindingOffsetEXT",
+    };
+    for (const char* name : required) {
+        if (!vkGetDeviceProcAddr(dev.device, name)) {
+            logf("vk: AMD FSR 4: Linux Vulkan device lacks %s", name);
+            return no(FSR_NO_MODEL);
+        }
+    }
+    VkPhysicalDeviceDescriptorBufferFeaturesEXT descriptor{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT};
+    VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features.pNext = &features12;
+    features12.pNext = &descriptor;
+    vkGetPhysicalDeviceFeatures2(dev.physical, &features);
+    if (!descriptor.descriptorBuffer || !features12.bufferDeviceAddress ||
+        !features12.shaderInt8 || !features12.shaderFloat16) {
+        logf("vk: AMD FSR 4: Linux Vulkan device lacks descriptor buffers, buffer addresses, or INT8/FP16 shaders");
+        return no(FSR_NO_MODEL);
+    }
+#endif
     l.device_context = VkDeviceContext{dev.device, dev.physical, vkGetDeviceProcAddr};
     if (tune::on()) {
         tune::prepare_device();
@@ -1015,7 +1040,7 @@ bool load() {
     std::vector<const char*> names(count);
     versions.versionIds = ids.data();
     versions.versionNames = names.data();
-    if (l.query(nullptr, &versions.header) != FFX_API_RETURN_OK) {
+    if (l.query(nullptr, &versions.header) != FFX_API_RETURN_OK || count > ids.size()) {
         logf("vk: AMD FSR 4: the upscalers could not be listed");
         return no(FSR_NO_MODEL);
     }
@@ -1026,7 +1051,12 @@ bool load() {
         listed += (listed.empty() ? "" : ", ") + std::string(name);
         unsigned v[3] = {0, 0, 0};
         sscanf(name, "%u.%u.%u", &v[0], &v[1], &v[2]);
-        // (the first of equal versions: a Vulkan FSR 4 build lists its Auto, which picks the GPU's model, before INT8 and FP8)
+#ifndef _WIN32
+        // fsr4-vk Auto can choose FP8 based on physical-device features, but the game
+        // does not enable shaderFloat8 on its logical device. Use the explicit INT8 variant.
+        if (std::strstr(name, " Vulkan Auto") || std::strstr(name, " Vulkan FP8")) continue;
+#endif
+        // Keep the first provider of equal version.
         if (v[0] == 4 && (!l.version_id || v[1] > best[1] || (v[1] == best[1] && v[2] > best[2]))) {
             std::memcpy(best, v, sizeof best);
             l.version_id = ids[i];

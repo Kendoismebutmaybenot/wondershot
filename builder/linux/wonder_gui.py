@@ -451,6 +451,11 @@ class Builder(QWidget):
         terms.setText('Checking this accepts the <a style="color:#98c8ff" '
                       f'href="{terms.url}">'
                       'NVIDIA RTX SDKs licence</a> and downloads the required files on the first build.')
+        self.fsr4 = QCheckBox("AMD FSR 4 Super Resolution")
+        self.fsr4.setChecked(saved.get("fsr4") is True)
+        self.fsr4.clicked.connect(self.set_dlss)
+        compiler.addWidget(self.fsr4)
+        label(compiler, "Installs the included community Vulkan provider. Requires a compatible GPU.", "soft", True)
         workspace = group(columns, margin=(14, 12, 14, 12), gap=5)
         workspace.parentWidget().setObjectName("setupPanel")
         label(workspace, "BUILD WORKSPACE", "section")
@@ -775,7 +780,7 @@ class Builder(QWidget):
 
     def update_plan(self, target):
         return dict(version=target, old=self.read_stamp().get("version"), out=str(self.folder), game=self.game,
-                    mode=self.files_choice(), work=str(self.work()), dlss=self.dlss.isChecked(), jobs=self.args.jobs)
+                    mode=self.files_choice(), work=str(self.work()), dlss=self.dlss.isChecked(), fsr4=self.fsr4.isChecked(), jobs=self.args.jobs)
 
     def refresh_updates(self, installed, version):
         target = self.found[1][0] if self.found else self.version
@@ -819,6 +824,8 @@ class Builder(QWidget):
         self.pages.setEnabled(True)
         self.home_button.setEnabled(True)
         self.setAcceptDrops(True)
+        if plan is not None:
+            plan.setdefault("fsr4", False)  # Tickets from older Builders did not carry this opt-in.
         if plan != self.update_plan(self.version) or not self.valid:
             self.show_setup("game")
             self.verdict("Check the original game, install folder and build options before updating.", 2)
@@ -925,7 +932,8 @@ class Builder(QWidget):
         try:
             self.config.mkdir(mode=0o700, parents=True, exist_ok=True)
             data = dict(game=self.game, out=str(self.folder), copy=self.modes.checkedId() == 1,
-                        files=self.picked, portable=self.portable.isChecked(), dlss310916=self.dlss.isChecked())
+                        files=self.picked, portable=self.portable.isChecked(), dlss310916=self.dlss.isChecked(),
+                        fsr4=self.fsr4.isChecked())
             temp = self.settings.with_suffix(".tmp")
             temp.write_text(json.dumps(data), encoding="utf-8")
             temp.replace(self.settings)
@@ -1000,6 +1008,8 @@ class Builder(QWidget):
         # (a build from source has no release to compare: it can always be built again)
         outdated = not (tagged(version) and tagged(self.version)) or self.launcher.builder.newer(self.version, version)
         changed = bool((stamp.get("dlss") == "1") != self.dlss.isChecked()
+                       or (stamp.get("fsr4") == "1") != self.fsr4.isChecked()
+                       or self.fsr4.isChecked() and not (self.folder / "amd_fidelityfx_upscaler_vk.so").is_file()
                        or files and files != self.files_choice()
                        or self.valid and source and source.resolve() != Path(self.game).resolve())
         self.current = installed and not outdated and not changed
@@ -1157,7 +1167,8 @@ class Builder(QWidget):
             pass
         self.execute(["--game", self.game, "--out", str(self.folder), "--work", str(self.work()),
                       "--jobs", str(self.args.jobs), "--game-files", self.files_choice()] +
-                     (["--accept-nvidia-license"] if self.dlss.isChecked() else []), False)
+                     (["--accept-nvidia-license"] if self.dlss.isChecked() else []) +
+                     (["--enable-linux-fsr4"] if self.fsr4.isChecked() else []), False)
 
     def execute(self, args, checking):
         if self.process:

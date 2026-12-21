@@ -32,7 +32,7 @@ If FUSE is unavailable, use `--appimage-extract-and-run` to start the desktop in
 
 ## Upscaling
 
-**AMD FSR 3.1** is built in. On a supported Vulkan GPU, choose it under **Graphics → Upscaling** in **PC Settings** or the **Insert / F1** menu. It does not need a download. Wondershot's optional **AMD FSR 4** runtime is Windows-only and isn't offered by the Linux Builder or Linux Easy Setup. See [Wondershot's upscaling guide](../../README.md#amd-fsr-upscaling).
+**AMD FSR 3.1** is built in. On a supported Vulkan GPU, choose it under **Graphics → Upscaling** in **PC Settings** or the **Insert / F1** menu. It does not need a download. For optional **AMD FSR 4**, check **AMD FSR 4 Super Resolution** under **Build Tools**, or **AMD FSR 4 upscaling** in **Easy Setup**, then build. A Builder packaged with the community provider verifies and installs it automatically. See [Wondershot's upscaling guide](../../README.md#amd-fsr-upscaling).
 
 ## Experimental online play and HDR
 
@@ -100,3 +100,27 @@ python scripts/linux/wonder_online_archive.py DEPS/netbuild
 ```
 
 For a smoke test, extract with `--appimage-extract` and run `squashfs-root/AppRun --help`. Run `tests/wonder_linux_smoke.sh` under Linux with the extracted root as its argument to exercise offline compilation, assembly and launching with synthetic data.
+
+### Optional Linux FSR 4 provider for releases
+
+Build the pinned [fsr4-vk](https://github.com/Astyyyyy/fsr4-vk) revision named in
+`scripts/wonder_linux_fsr4.py`, including its pinned submodules. Use the upstream
+setup/build commands with the MIT-listed DLL from the official AMD SDK v2.3.0
+archive. That build checks the expected input DLL hash; do not substitute another
+SDK or an unverified binary. Link against the Builder’s glibc 2.35 sysroot
+with static libstdc++ and libgcc; the bundle generator checks the ABI.
+
+Generate the bundle and corresponding source archive:
+```sh
+python3 -I scripts/linux/wonder_fsr4_bundle.py /path/to/fsr4-vk \
+  /path/to/amd_fidelityfx_upscaler_dx12.dll \
+  /path/to/fsr4-vk/build/linux/amd_fidelityfx_upscaler_vk.so \
+  DEPS/fsr4-linux Wondershot-FSR4-Linux-source.tar.gz
+```
+
+The Linux AppImage packer requires this directory for a release version (override
+the location with `--fsr4-bundle`). Offer the
+matching source archive alongside the Linux release downloads. The AppImage
+carries the provider, notices and digests; only builds that opt in install it.
+A development package may omit this bundle. Test both checked and unchecked
+Easy Setup and standalone Builder paths before publishing.

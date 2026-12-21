@@ -88,6 +88,14 @@
           "name": "AMD FSR SDK license",
           "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md"
         }
+      },
+      {
+        "id": "fsr4_linux",
+        "label": "AMD FSR 4 upscaling",
+        "note": "Installs the included community Vulkan provider. A compatible GPU is required; FSR 3.1 does not need this option.",
+        "os": ["linux"],
+        "default": false,
+        "args": ["--enable-linux-fsr4"]
       }
     ],
     "keeps_copy": false

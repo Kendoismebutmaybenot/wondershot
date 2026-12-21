@@ -34,7 +34,7 @@ them, the DLSS rows where DLSS doesn't run, the HDR rows while HDR is off.
 
 ## Good starting points
 
-- For upscaling, start with **Quality** under **Graphics → Upscaling**. **AMD FSR 3.1** is built in; **AMD FSR 4** requires the [optional Windows runtime](../../README.md#amd-fsr-upscaling) and a supported GPU and driver. **NVIDIA DLSS** requires the [optional SDK](../../README.md#optional-nvidia-dlss).
+- For upscaling, start with **Quality** under **Graphics → Upscaling**. **AMD FSR 3.1** is built in; **AMD FSR 4** requires the [optional runtime for your platform](../../README.md#amd-fsr-upscaling) and a supported GPU and driver. **NVIDIA DLSS** requires the [optional SDK](../../README.md#optional-nvidia-dlss).
 - **Native AA** (FSR) and **DLAA** (NVIDIA) run at full resolution for anti-aliasing; they do not upscale or generate frames. **Off** gets you the game's original rendering and restores your saved SMAA choice.
 - **Frame rate cap**: Try 60 FPS if you encounter problems with a level, boss or cutscene at higher FPS.
 - **Ultrawide and 4:3**: Use your monitor's shape for a filled 3D view without stretching it. The HUD can stay at its original size.
