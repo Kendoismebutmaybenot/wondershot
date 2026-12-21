@@ -28,10 +28,10 @@ class Picker(QDialog):
     def browse(self, folder):
         try:
             items = sorted(folder.iterdir(), key=lambda p: p.name.lower())
-            choices = [("â€¹  Parent folder", folder.parent)]
+            choices = [("‹  Parent folder", folder.parent)]
             if not self.files:
                 choices.append(("Select this folder", folder))
-            choices.extend((item.name + "  â€º", item) for item in items if item.is_dir())
+            choices.extend((item.name + "  ›", item) for item in items if item.is_dir())
             if self.files:
                 choices.extend((item.name, item) for item in items if item.is_file() and item.suffix.lower() == ".nup")
         except OSError as error:
