@@ -24,6 +24,54 @@ public partial class MainWindow
         }
     }
 
+    // Public menu behavior under the same direction/confirm/back handler as the SDL controller.
+    void ExerciseSetupDirections()
+    {
+        static void Check(bool pass, string label)
+        {
+            if (!pass) throw new Exception(label + " (focus: " + Keyboard.FocusedElement + ")");
+        }
+        bool FocusedLicense(string name) => Keyboard.FocusedElement is System.Windows.Documents.Hyperlink link &&
+            new System.Windows.Documents.TextRange(link.ContentStart, link.ContentEnd).Text.Contains(name) &&
+            link.Background is SolidColorBrush { Color.A: > 0 };
+        Page("home");
+        Check(ToolsTile.Focus(), "Build Tools tile");
+        Navigate(PadKey.Confirm);
+        Check(Dlss.IsKeyboardFocused, "Build Tools starts at DLSS");
+        for (int cycle = 0; cycle < 3; ++cycle)
+        {
+            Navigate(PadKey.Down);
+            Check(FocusedLicense("NVIDIA"), "NVIDIA link has a visible focus cue");
+            Navigate(PadKey.Down);
+            Check(Fsr4.IsKeyboardFocused, "FSR checkbox reachable");
+            Navigate(PadKey.Down);
+            Check(FocusedLicense("AMD"), "AMD link has a visible focus cue after the third press");
+            Navigate(PadKey.Down);
+            Check(PortableWorkspace.IsKeyboardFocused, "workspace reachable after AMD link");
+            Navigate(PadKey.Down);
+            Check(Keyboard.FocusedElement is Button { Tag: "prepare" }, "Build reachable");
+            Navigate(PadKey.Down);
+            Check(HomeButton.IsKeyboardFocused, "Back reachable");
+            Navigate(PadKey.Down);
+            Check(Dlss.IsKeyboardFocused, "Down wraps instead of bouncing between Build and Back");
+        }
+        Navigate(PadKey.Up);
+        Check(HomeButton.IsKeyboardFocused, "Up wraps in reverse");
+        Navigate(PadKey.Back);
+        Check(view == "home" && ToolsTile.IsKeyboardFocused, "controller Back restores Build Tools tile");
+
+        Page("settings");
+        Check(WorkspaceChoice.IsKeyboardFocused, "Settings focuses workspace");
+        Navigate(PadKey.Confirm);
+        Check(WorkspaceChoice.IsDropDownOpen, "workspace picker opens");
+        Navigate(PadKey.Down);
+        Navigate(PadKey.Back);
+        Check(!WorkspaceChoice.IsDropDownOpen && WorkspaceChoice.IsKeyboardFocused, "Back closes only the picker");
+        Navigate(PadKey.Back);
+        Check(view == "home", "second Back returns to home");
+    }
+
+
     async void Exercise()
     {
         void Check(bool condition, string label)
@@ -42,7 +90,9 @@ public partial class MainWindow
             gate.Accept(PadKey.None, 901);
             Check(gate.Accept(PadKey.Up, 902) && !gate.Accept(PadKey.Up, 1100) && gate.Accept(PadKey.Up, 1300), "repeat");
             Check(PadRepeat.Stick(5000, -4000) == PadKey.None && PadRepeat.Stick(-32768, 0) == PadKey.Left, "axes");
+            ExerciseSetupDirections();
             var log = new List<string> { System.Windows.Automation.AutomationProperties.GetName(PadPrompts) };
+            log.Add("Build Tools direction, links, wrap, and Settings popup");
             foreach (bool ps in new[] { true, false })
             {
                 var hint = new TextBlock();

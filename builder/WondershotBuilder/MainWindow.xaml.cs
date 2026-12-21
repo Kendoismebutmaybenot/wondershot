@@ -536,6 +536,7 @@ public partial class MainWindow : Window
         if (which == "home") history.Clear();
         else UpdateAlert.Visibility = Visibility.Collapsed;
         SettingsButton.Visibility = Visible(which == "home");
+        if (which != "settings") WorkspaceChoice.IsDropDownOpen = false;
         view = which;
         HomeButton.Visibility = which == "home" || building || updatingBuilder ? Visibility.Collapsed : Visibility.Visible;
         HomePage.Visibility = Visible(which == "home");

@@ -220,6 +220,53 @@ public partial class MainWindow
         controller = new Controller(tools?.Root, PadPrompts, Navigate) { Building = building };
     }
 
+    // WPF spatial navigation can put focus on an inline licence link without a cue and then
+    // bounce between two controls at the page edge. Use the visible page's own reading order for
+    // Up/Down, and keep Left/Right spatial when it finds another real action on the same page.
+    bool MoveSetupFocus(IInputElement? focus, PadKey key)
+    {
+        var actions = new List<IInputElement>();
+        void VisitInlines(InlineCollection inlines)
+        {
+            foreach (var inline in inlines)
+                if (inline is Hyperlink link && link.Focusable && link.IsEnabled) actions.Add(link);
+                else if (inline is Span span) VisitInlines(span.Inlines);
+        }
+        void Visit(DependencyObject node)
+        {
+            if (node is UIElement { IsVisible: false } or UIElement { IsEnabled: false }) return;
+            if (node is Control control && node is ButtonBase or ComboBox)
+            {
+                if (control.Focusable && control.IsTabStop) actions.Add(control);
+                return;  // template thumbs, toggle buttons and popup items aren’t page actions
+            }
+            if (node is TextBlock text)
+            {
+                VisitInlines(text.Inlines);
+                return;
+            }
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++) Visit(VisualTreeHelper.GetChild(node, i));
+        }
+        Visit(SetupPage);
+        if (HomeButton is { IsVisible: true, IsEnabled: true }) actions.Add(HomeButton);
+        if (actions.Count == 0) return false;
+
+        int index = focus == null ? -1 : actions.IndexOf(focus);
+        if (index >= 0 && key is PadKey.Left or PadKey.Right && focus is UIElement control &&
+            control.PredictFocus(key == PadKey.Left ? FocusNavigationDirection.Left : FocusNavigationDirection.Right)
+                is IInputElement target && target != focus && actions.Contains(target) &&
+            Keyboard.Focus(target) == target)
+            return true;
+        int step = key is PadKey.Up or PadKey.Left ? -1 : 1;
+        for (int i = 0; i < actions.Count; ++i)
+        {
+            index = index < 0 ? (step > 0 ? 0 : actions.Count - 1) : (index + step + actions.Count) % actions.Count;
+            var next = actions[index];
+            if (Keyboard.Focus(next) == next) return true;
+        }
+        return false;
+    }
+
     void Navigate(PadKey key)
     {
         if (updatingBuilder || launched is { HasExited: false }) return;
@@ -250,7 +297,7 @@ public partial class MainWindow
             else item.MoveFocus(new TraversalRequest(key == PadKey.Up ? FocusNavigationDirection.Up : FocusNavigationDirection.Down));
             return;
         }
-        if (WorkspaceChoice.IsDropDownOpen)
+        if (active == this && WorkspaceChoice.IsVisible && WorkspaceChoice.IsDropDownOpen)
         {
             int i = focus is ComboBoxItem option ? WorkspaceChoice.Items.IndexOf(option) : WorkspaceChoice.SelectedIndex;
             if (key is PadKey.Back or PadKey.Confirm)
@@ -298,6 +345,7 @@ public partial class MainWindow
             }
             return;
         }
+        if (active == this && SetupPage.IsVisible && MoveSetupFocus(focus, key)) return;
         var direction = key switch
         {
             PadKey.Left => FocusNavigationDirection.Left, PadKey.Right => FocusNavigationDirection.Right,
