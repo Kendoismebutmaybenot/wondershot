@@ -6,7 +6,7 @@ import time
 from PySide6.QtCore import QEvent, Qt, QTimer, QRectF
 from PySide6.QtGui import QFontMetrics, QKeyEvent, QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QLabel,
-                               QListWidget, QMenu, QPlainTextEdit, QVBoxLayout)
+                               QListWidget, QMenu, QPlainTextEdit, QVBoxLayout, QWidget)
 
 
 class Picker(QDialog):
@@ -28,10 +28,10 @@ class Picker(QDialog):
     def browse(self, folder):
         try:
             items = sorted(folder.iterdir(), key=lambda p: p.name.lower())
-            choices = [("‹  Parent folder", folder.parent)]
+            choices = [("â€¹  Parent folder", folder.parent)]
             if not self.files:
                 choices.append(("Select this folder", folder))
-            choices.extend((item.name + "  ›", item) for item in items if item.is_dir())
+            choices.extend((item.name + "  â€º", item) for item in items if item.is_dir())
             if self.files:
                 choices.extend((item.name, item) for item in items if item.is_file() and item.suffix.lower() == ".nup")
         except OSError as error:
@@ -236,16 +236,33 @@ class Pads:
                 focus.click()
             finally:
                 self.clicking = False
+        elif key == "confirm" and isinstance(focus, QLabel) and focus.property("padLink"):
+            QApplication.sendEvent(focus, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
         elif key == "confirm" and isinstance(focus, QComboBox):
             focus.showPopup()
         elif key in ("back", "confirm"):
             code = Qt.Key_Escape if key == "back" else Qt.Key_Return
             QApplication.sendEvent(active, QKeyEvent(QEvent.KeyPress, code, Qt.NoModifier))
         else:
-            candidates = [w for w in active.findChildren(QAbstractButton) if w.isVisible() and w.isEnabled()]
-            candidates.extend(w for t in (QComboBox, QPlainTextEdit) for w in active.findChildren(t)
-                              if w.isVisible() and w.isEnabled())
+            section = active is self.owner and self.owner.pages.currentWidget() is not self.owner.home
+            scope = self.owner.pages.currentWidget() if section else active
+            # Use one traversal in layout construction order; grouping by type strands
+            # controls across columns and a pure Y search stops at the last row.
+            controls = scope.findChildren(QWidget)
+            if section:
+                controls.append(self.owner.home_button)
+            candidates = [w for w in controls if w.isVisible() and w.isEnabled() and
+                          w.focusPolicy() != Qt.NoFocus and
+                          (isinstance(w, (QAbstractButton, QComboBox, QPlainTextEdit)) or
+                           isinstance(w, QLabel) and w.property("padLink"))]
             if not candidates:
+                return
+            def ordered():
+                step = 1 if key in ("down", "right") else -1
+                index = (candidates.index(focus) + step) if focus in candidates else (0 if step == 1 else -1)
+                candidates[index % len(candidates)].setFocus(Qt.TabFocusReason if step == 1 else Qt.BacktabFocusReason)
+            if section and key in ("up", "down"):
+                ordered()
                 return
             def center(w):
                 return w.mapToGlobal(w.rect().center())
@@ -258,4 +275,6 @@ class Pads:
             if focus not in candidates:
                 candidates[0].setFocus()
             elif score(best := min(candidates, key=score)) < float("inf"):
-                best.setFocus()
+                best.setFocus(Qt.TabFocusReason if key in ("right", "down") else Qt.BacktabFocusReason)
+            elif section:
+                ordered()

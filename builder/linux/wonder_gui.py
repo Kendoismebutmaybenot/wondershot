@@ -53,6 +53,9 @@ QPushButton:disabled, QPushButton#primary:disabled {color:#a2a6af;background:#39
 QPushButton#chrome {background:transparent;border:none;padding:0;font-size:19px}
 QPushButton#chrome:hover {background:#34373e}
 QCheckBox {spacing:7px}
+QCheckBox[cues="true"]:focus::indicator {border:2px solid #69e5ff}
+QLabel[padLink="true"][cues="true"]:focus, QComboBox[cues="true"]:focus,
+QPlainTextEdit[cues="true"]:focus {border:2px solid #69e5ff}
 QCheckBox::indicator {width:14px;height:14px}
 QCheckBox::indicator:unchecked {border:1px solid #a5adbb;border-radius:3px;background:#20242c}
 QCheckBox::indicator:unchecked:hover {border:1px solid #85b1ff}
@@ -81,8 +84,21 @@ def group(layout, horizontal=False, margin=0, gap=10, panel=False):
     return box(frame, horizontal, margin, gap)
 
 
-def label(layout, text="", style="", wrap=False, center=False):
-    item = QLabel()
+class LicenceLabel(QLabel):
+    """Keep Qt's inline mouse link, but activate that same URL on Enter from pad focus."""
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.isAutoRepeat():
+            if self.openExternalLinks():
+                QDesktopServices.openUrl(QUrl(self.url))
+            else:
+                self.linkActivated.emit(self.url)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+def label(layout, text="", style="", wrap=False, center=False, cls=QLabel):
+    item = cls()
     item.setTextFormat(Qt.PlainText)
     item.setText(text)
     item.setObjectName(style)
@@ -149,9 +165,9 @@ class UpdateWindow(QDialog):
         top = group(layout, True, gap=4)
         brand = group(top, margin=(0, 8, 0, 0), gap=0)
         label(brand, "WONDERSHOT", "brand")
-        label(brand, "Super Mario Bros. Wonder – Builder", "soft")
+        label(brand, "Super Mario Bros. Wonder â€“ Builder", "soft")
         top.addStretch()
-        for text, fn in [("−", self.showMinimized), ("×", self.reject)]:
+        for text, fn in [("âˆ’", self.showMinimized), ("Ã—", self.reject)]:
             control = button(top, text, fn, "chrome")
             control.setFixedSize(36, 32)
             control.setAutoDefault(False)
@@ -163,7 +179,7 @@ class UpdateWindow(QDialog):
         layout.addSpacing(14)
         layout.addWidget(line)
         layout.addSpacing(16)
-        self.status = label(layout, "Preparing…", "dim", True)
+        self.status = label(layout, "Preparingâ€¦", "dim", True)
         layout.addSpacing(12)
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
@@ -183,7 +199,7 @@ class UpdateWindow(QDialog):
     def report(self, percent):
         if not 0 <= percent <= 100:
             return
-        self.status.setText("Downloading the Builder update…" if percent < 100 else "Checking and installing the update…")
+        self.status.setText("Downloading the Builder updateâ€¦" if percent < 100 else "Checking and installing the updateâ€¦")
         self.bar.setValue(percent)
         self.percent.setText(f"{percent}%")
         self.percent.show()
@@ -191,7 +207,7 @@ class UpdateWindow(QDialog):
     def reject(self):
         # The dialog stays until the download thread has stopped and removed its partial file.
         self.worker.cancelled = True
-        self.status.setText("Cancelling…")
+        self.status.setText("Cancellingâ€¦")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -256,7 +272,7 @@ class Builder(QWidget):
         self.alert = button(banner, "", lambda: self.show_setup("update"))
         self.alert.hide()
         self.preferences = button(banner, "Settings", lambda: self.show_setup("settings"))
-        self.home_button = button(banner, "‹  Back", self.go_back)
+        self.home_button = button(banner, "â€¹  Back", self.go_back)
         self.history = []
         self.pages = QStackedWidget()
         outer.addWidget(self.pages, 1)
@@ -289,7 +305,7 @@ class Builder(QWidget):
             self.check(self.game)
         if self.resume:
             self.show_setup("update")
-            self.update_summary.setText(f"Builder {self.version} reopened. Checking your game…")
+            self.update_summary.setText(f"Builder {self.version} reopened. Checking your gameâ€¦")
             self.pages.setEnabled(False)
             self.home_button.setEnabled(False)
             self.setAcceptDrops(False)
@@ -361,8 +377,8 @@ class Builder(QWidget):
         self.source = label(drop, "A folder with exefs and romfs, or a .nup.", "dim")
         self.source.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         choose = group(drop, True, gap=6)
-        self.folder_button = button(choose, "Choose folder…", lambda: self.choose(False))
-        button(choose, "Choose .nup…", lambda: self.choose(True))
+        self.folder_button = button(choose, "Choose folderâ€¦", lambda: self.choose(False))
+        button(choose, "Choose .nupâ€¦", lambda: self.choose(True))
         choose.addStretch()
 
         dest = group(columns, margin=(14, 10, 14, 10), gap=6)
@@ -370,7 +386,7 @@ class Builder(QWidget):
         label(dest, "INSTALL DESTINATION", "section")
         self.path = label(dest, "", "soft")
         self.path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        change = button(dest, "Change folder…", self.change)
+        change = button(dest, "Change folderâ€¦", self.change)
         dest.setAlignment(change, Qt.AlignLeft)
         dest.addStretch()
         columns.setStretch(0, 1)
@@ -378,7 +394,7 @@ class Builder(QWidget):
 
         status = group(game, True, (12, 7, 12, 7))
         status.parentWidget().setObjectName("setupPanel")
-        self.dot = label(status, "−", center=True)
+        self.dot = label(status, "âˆ’", center=True)
         self.dot.setFixedSize(20, 20)
         self.status = label(status, "Waiting for your game", "soft", True)
         status.setStretch(1, 1)
@@ -410,9 +426,9 @@ class Builder(QWidget):
         self.mode_group = choices.parentWidget()
         links = group(game, True)
         links.addStretch()
-        self.source_back = button(links, "‹  Game source", self.go_back)
-        self.files_next = button(links, "Game files  ›", self.show_files)
-        self.tools_next = button(links, "Build Tools  ›", lambda: self.show_setup("tools"))
+        self.source_back = button(links, "â€¹  Game source", self.go_back)
+        self.files_next = button(links, "Game files  â€º", self.show_files)
+        self.tools_next = button(links, "Build Tools  â€º", lambda: self.show_setup("tools"))
         self.layout_game()
 
         tools = self.setup["tools"][1]
@@ -425,18 +441,23 @@ class Builder(QWidget):
         self.dlss.setChecked(saved.get("dlss310916") is True)
         self.dlss.clicked.connect(self.set_dlss)
         compiler.addWidget(self.dlss)
-        terms = label(compiler, "", "soft", True)
+        terms = label(compiler, "", "soft", True, cls=LicenceLabel)
+        terms.url = ("https://github.com/NVIDIA/DLSS/blob/"
+                     "9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt")
         terms.setTextFormat(Qt.RichText)
+        terms.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
+        terms.setProperty("padLink", True)
         terms.setOpenExternalLinks(True)
         terms.setText('Checking this accepts the <a style="color:#98c8ff" '
-                      'href="https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt">'
+                      f'href="{terms.url}">'
                       'NVIDIA RTX SDKs licence</a> and downloads the required files on the first build.')
         workspace = group(columns, margin=(14, 12, 14, 12), gap=5)
         workspace.parentWidget().setObjectName("setupPanel")
         label(workspace, "BUILD WORKSPACE", "section")
         self.workspace_choice = QComboBox()
         self.workspace_choice.addItems(["In the game install", "In the Builder data folder"])
-        self.workspace_choice.setStyleSheet("QComboBox {background:#454649;padding:8px;border-radius:6px}")
+        self.workspace_choice.setStyleSheet("QComboBox {background:#454649;padding:8px;border-radius:6px}"
+                                          'QComboBox[cues="true"]:focus {border:2px solid #69e5ff;padding:6px}')
         workspace.addWidget(self.workspace_choice)
         self.portable = QCheckBox("Keep the workspace in the install folder")
         self.portable.setToolTip("Store the build workspace in the install folder")
@@ -450,7 +471,7 @@ class Builder(QWidget):
         self.workspace.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         columns.setStretch(0, 1)
         columns.setStretch(1, 1)
-        next_button = button(tools, "Build  ›", lambda: self.show_setup("build"))
+        next_button = button(tools, "Build  â€º", lambda: self.show_setup("build"))
         tools.setAlignment(next_button, Qt.AlignRight)
 
         build = self.setup["build"][1]
@@ -526,7 +547,7 @@ class Builder(QWidget):
             widget.setVisible(self.files_page or not compact)
         self.files_next.setVisible(compact and not self.files_page)
         self.source_back.setVisible(self.files_page)
-        self.setup["game"][1].itemAt(0).widget().setText("Your Game · Files" if self.files_page else "Your Game")
+        self.setup["game"][1].itemAt(0).widget().setText("Your Game Â· Files" if self.files_page else "Your Game")
 
     def show_files(self):
         page = self.setup["game"][0]
@@ -688,7 +709,7 @@ class Builder(QWidget):
         progress.addWidget(self.bar)
         # Share the space above the track with the castle at the right.
         heading = box(self.bar, margin=(0, 0, 158, 67), gap=9)
-        self.stage = label(heading, "Starting…", "title", True)
+        self.stage = label(heading, "Startingâ€¦", "title", True)
         self.build_note = label(heading, "", "soft", True)
         self.percent = label(progress, "")
         self.log = QPlainTextEdit()
@@ -744,7 +765,7 @@ class Builder(QWidget):
         seen = self.config / "last-update-alert.txt"
         try:
             if self.pages.currentWidget() is self.home and (not seen.exists() or seen.read_text() != tag):
-                self.alert.setText(f"Update available · {tag}")
+                self.alert.setText(f"Update available Â· {tag}")
                 self.alert.show()
                 self.motion.enter(self.alert, True)
                 self.config.mkdir(exist_ok=True, parents=True)
@@ -925,7 +946,7 @@ class Builder(QWidget):
                 stamp = {}
             version = stamp.get("version", "")
             built = stamp.get("built", "")
-            self.installed_version.setText(" · ".join(filter(None, [version, "Built " + built if built else ""])))
+            self.installed_version.setText(" Â· ".join(filter(None, [version, "Built " + built if built else ""])))
             source = self.stamp_game(stamp)
             if not self.game and source and source.exists():
                 self.game = str(source)
@@ -1022,7 +1043,7 @@ class Builder(QWidget):
 
     def verdict(self, text, state=0):
         self.valid = state == 1
-        self.dot.setText(["−", "✓", "!"][state])
+        self.dot.setText(["âˆ’", "âœ“", "!"][state])
         color = ["#7c8aa0", "#268552", "#b54151"][state]
         self.dot.setStyleSheet(f"background:{color};border-radius:10px;color:white;font-weight:bold")
         self.status.setText(text)
@@ -1100,7 +1121,7 @@ class Builder(QWidget):
         self.choose_files()
         self.drop.setText("Your game")
         short(self.source, self.game, self.source.width())
-        self.verdict("Checking your game…")
+        self.verdict("Checking your gameâ€¦")
         self.save()
         self.execute(["--check", "--game", self.game], True)
 
@@ -1116,8 +1137,8 @@ class Builder(QWidget):
         self.busy = True
         self.cancelled = False
         self.total_files = self.completed_files = 0
-        self.tiles[1].set_caption("Checking…")
-        self.stage.setText(f"Updating game to {self.retry_plan['version']}…" if self.retry_plan else "Starting…")
+        self.tiles[1].set_caption("Checkingâ€¦")
+        self.stage.setText(f"Updating game to {self.retry_plan['version']}â€¦" if self.retry_plan else "Startingâ€¦")
         self.build_note.clear()
         self.bar.begin()
         self.percent.clear()
@@ -1268,7 +1289,7 @@ class Builder(QWidget):
         if self.busy and self.process:
             self.cancelled = True
             p = self.process
-            self.stage.setText("Stopping…")
+            self.stage.setText("Stoppingâ€¦")
             self.cancel_button.setEnabled(False)
             self.bar.stop()
             if sys.platform == "linux" and p.processId():

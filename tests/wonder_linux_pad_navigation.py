@@ -1,0 +1,95 @@
+"""Exercise the Linux Builder's actual controller dispatcher and GUI on an extracted AppImage."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+image = Path(sys.argv[1]).resolve()
+tools = image / "usr/share/longshot"
+sys.path.insert(0, str(tools / "builder/linux"))
+
+import wondershot as launcher  # noqa: E402
+import wonder_gui as gui  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtGui import QKeyEvent  # noqa: E402
+
+app = gui.QApplication([])
+app.setStyle("Fusion")
+
+
+def run(tmp):
+    os.environ["XDG_CONFIG_HOME"] = str(tmp / "config")
+    os.environ["XDG_DATA_HOME"] = str(tmp / "data")
+    window = gui.Builder(launcher, SimpleNamespace(out=tmp / "test-install", jobs=1),
+                         launcher.builder.installed_version(str(tools)), updates=False)
+    window.show()
+    app.processEvents()
+    def send(key):
+        active = app.activePopupWidget() or app.activeModalWidget() or window
+        window.pads.dispatch(active, key)
+        app.processEvents()
+        return app.focusWidget()
+    def assert_focus(widget, expected):
+        assert widget is expected, (type(widget).__name__, getattr(widget, "text", lambda: "")(),
+                                    type(expected).__name__, getattr(expected, "text", lambda: "")())
+    # Open the real section with the pad. Exercise every control, including the link
+    # and footer/header navigation, without manually seeding each focus destination.
+    window.tiles[1].setFocus()
+    send("confirm")
+    assert_focus(app.focusWidget(), window.dlss)
+    page = window.setup["tools"][0]
+    terms = next(w for w in page.findChildren(gui.QLabel) if w.openExternalLinks())
+    build = next(b for b in page.findChildren(gui.QPushButton) if "Build" in b.text())
+    ring = [window.dlss, terms, window.portable, build, window.home_button]
+    for sign, key in ((1, "down"), (-1, "up")):
+        for n in range(1, 3 * len(ring) + 1):
+            target = ring[(sign * n) % len(ring)]
+            assert_focus(send(key), target)
+            assert target.property("cues") is True
+    assert_focus(send("right"), window.portable)
+    assert_focus(send("left"), window.dlss)
+    assert_focus(send("down"), terms)
+    # Intercept Qt's normal external link action, rather than opening a browser.
+    terms.setOpenExternalLinks(False)
+    links = []
+    terms.linkActivated.connect(links.append)
+    send("confirm")
+    app.sendEvent(terms, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
+    assert len(links) == 2 and links[0] == links[1] and links[0].endswith("/LICENSE.txt"), links
+    assert not window.dlss.isChecked()
+    assert_focus(send("down"), window.portable)
+    assert_focus(send("down"), build)
+    send("confirm")
+    assert window.pages.currentWidget() is window.setup["build"][0]
+    assert_focus(send("back"), build)
+    assert_focus(send("back"), window.tiles[1])
+    # Preferences shares the Build Tools page, but only the visible workspace
+    # combo should be in its graph. The popup owns its own arrows and Back.
+    window.preferences.setFocus()
+    send("confirm")
+    assert_focus(app.focusWidget(), window.workspace_choice)
+    assert_focus(send("down"), build)
+    assert_focus(send("up"), window.workspace_choice)
+    send("confirm")
+    assert app.activePopupWidget()
+    send("down")
+    send("back")
+    assert not app.activePopupWidget()
+    assert_focus(send("back"), window.preferences)
+    # Horizontal navigation keeps its spatial target but wraps where none exists.
+    window.show_setup("build")
+    enabled = [b for b in window.setup["build"][0].findChildren(gui.QPushButton) if b.isVisible() and b.isEnabled()]
+    assert len(enabled) == 1
+    enabled[0].setFocus()
+    assert send("right") is not enabled[0]
+    before = app.focusWidget()
+    assert send("left") is not before
+    window.close()
+    print("LINUX_BUILDER_PAD_NAVIGATION_PASS")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        run(Path(tmp))

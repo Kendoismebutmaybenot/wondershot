@@ -9,7 +9,8 @@ import time
 
 from PySide6.QtCore import QRectF, Qt, QTimer, QVariantAnimation, QEvent, QObject
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QWidget, QSizePolicy, QGraphicsEffect, QDialog, QMenu, QFileDialog
+from PySide6.QtWidgets import (QApplication, QAbstractButton, QComboBox, QLabel, QPlainTextEdit, QPushButton,
+                               QStyle, QWidget, QSizePolicy, QGraphicsEffect, QDialog, QMenu, QFileDialog)
 
 ART = Path(__file__).resolve().parent.parent / "art"
 CYAN = QColor("#69e5ff")
@@ -27,13 +28,18 @@ class Cues(QObject):
             cls._filter = cls()
             QApplication.instance().installEventFilter(cls._filter)
 
+    @staticmethod
+    def supported(widget):
+        return (isinstance(widget, (QAbstractButton, QComboBox, QPlainTextEdit)) or
+                isinstance(widget, QLabel) and widget.property("padLink"))
+
     @classmethod
     def show(cls, on):
         if cls.on == on:
             return
         cls.on = on
         for widget in QApplication.allWidgets():
-            if isinstance(widget, QPushButton):
+            if cls.supported(widget):
                 cls.apply(widget)
 
     @classmethod
@@ -45,7 +51,7 @@ class Cues(QObject):
         button.update()
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Show and isinstance(watched, QPushButton):
+        if event.type() == QEvent.Show and Cues.supported(watched):
             Cues.apply(watched)
         elif event.type() == QEvent.KeyPress and event.spontaneous():
             Cues.show(True)
