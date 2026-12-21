@@ -519,10 +519,9 @@ HLE(_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE) {
     G64(ARG(0) + 8) = user_uid[1];
     RET(0);
 }
-/* LoadProfileImage(size_t* size, void* buf, size_t bufSize, Uid const&) -> Result: no picture (size 0). */
+#include "wonder_avatar_account.h"
 HLE(_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE) {
-    if (ARG(0)) G64(ARG(0)) = 0;
-    RET(0);
+    RET(wonder_avatar_account(ARG(0), ARG(1), ARG(2), ARG(3), user_uid));
 }
 HLE(_ZN2nn7account13PushOpenUsersEv) {}/* LoadNetworkServiceAccountIdTokenCache(size_t*, char*, size_t, UserHandle const&) -> Result: no linked account
    (a failure: account module 124). */

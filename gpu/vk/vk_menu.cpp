@@ -135,7 +135,8 @@ enum MenuTab {
     TAB_DEBUG = 6,   // (the OoT debug tools, a tab of their own)
     TAB_ONLINE = 7,
     TAB_CHEATS = 8,  // (Wonder: gpu/vk/menu/cheats.cpp)
-    TAB_COUNT = 9,
+    TAB_PROFILE = 9,
+    TAB_COUNT = 10,
     TAB_MOTION = TAB_COUNT,   // (longshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
     TAB_FPS_DEV = TAB_MOTION + 1,   // (longshot: not a tab either, the FPS counter's Dev lines page, from the Gameplay tab)
@@ -426,9 +427,9 @@ constexpr int kCoreRows = sizeof core::rows / sizeof core::rows[0];
 const char* (ini_key)(const Row& r);   // (spelled apart from its definition: the checks cut that by its text)
 /// The model's page for each MenuTab: the strip's tabs, then the pages a row opens
 const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    "controls",     "nfc",
-                                           "mods",     "debug", "online", "cheats", "motion",      "fps_details",  "controls_page"};
+                                           "mods",     "debug", "online", "cheats", "profile", "motion",      "fps_details",  "controls_page"};
 const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
-                                              "Mods",     "Debug", "Online", "Cheats", "Motion",   "FPS counter details", "Controls"};
+                                              "Mods",     "Debug", "Online", "Cheats", "Profile", "Motion",   "FPS counter details", "Controls"};
 int page_tab(const char* id);   // (a page's MenuTab by its id: below)
 // (rows modules describe, headings included; past it a row is left out, and logged. Every row is a module's: 110 of them
 // when the last moved, so room to grow; tests/test_menu_module_slots.py keeps the menu within it)
@@ -542,7 +543,8 @@ std::vector<Row>& row_table() {
                 if (it.heading && !it.label) continue;   // (a section with no title)
                 const menu::Setting* st = it.setting;
                 if (st && st->kind != menu::Kind::Choice && st->kind != menu::Kind::Toggle && st->kind != menu::Kind::Slider &&
-                    st->kind != menu::Kind::Action && !(st->kind == menu::Kind::Page && page_tab(st->opens) > TAB_COUNT - 1)) {
+                    st->kind != menu::Kind::Action && !(st->kind == menu::Kind::Page &&
+                    (page_tab(st->opens) == TAB_PROFILE || page_tab(st->opens) >= TAB_COUNT))) {
                     logf("menu: %s: a %s row, which the Insert menu doesn't draw yet: left out", it.key ? it.key : "(no key)",
                          st->kind == menu::Kind::Page ? "page (one the menu has no tab for)" : "line or custom");
                     continue;
@@ -958,7 +960,7 @@ int cur_tab = TAB_GRAPHICS;
 int tab_selected[TAB_FPS_DEV + 1] = {};   // (and the pages' a row opens: Motion, the FPS counter's details)
 // (the global row each tab's selection is on, -1 none: tab_selected is a place among the shown rows, so a row shown or
 // hidden above it would leave that place naming another row; sync_tab_selection moves it back onto its own row)
-int tab_selected_row[TAB_FPS_DEV + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+int tab_selected_row[TAB_FPS_DEV + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 bool is_motion_row(const Row& r) {
     return row_opens(r) == TAB_MOTION || (r.tab == TAB_CONTROLS && !r.value && !r.setting && !strcmp(r.name, "Motion"));
 }
@@ -1754,7 +1756,7 @@ struct FieldRow {
     TextField* field;
     const char* (*apply)();
 };
-const FieldRow field_rows[] = {{"Custom output size", &output_field, output_field_apply}, {"Online name", &online_name_field, online_name_apply}};
+const FieldRow field_rows[] = {{"Custom output size", &output_field, output_field_apply}, {"Display name", &online_name_field, online_name_apply}};
 // (the Yoshi colours' hex fields, one a Yoshi: module rows, told apart by their key)
 bool hex_char(char c) { return c == '#' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 const char* hex_pad_chars(const TextField&) { return "0123456789ABCDEF"; }
@@ -2590,7 +2592,7 @@ void bug_report_save() {
 }
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 
-const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Mods", "Debug", "Online", "Cheats"};
+const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Mods", "Debug", "Online", "Cheats", "Profile"};
 inline const char* tab_title(int t) { return t >= 0 && t < TAB_COUNT ? tab_titles[t] : "Settings"; }
 inline bool cheat_is_toggle(int c) { return c == 0 || c == 1 || c == 7; }
 
@@ -2624,7 +2626,9 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
         text_cell(c, va, vb, *f->field, selected, editing == f->field, yoshi >= 0 ? "Default" : "None");
     } else if (!r.value) {
         // (#1633: a module's button with a text of its own, as Test microphone's: Start test, Stop test)
-        if (r.setting && r.setting->kind == menu::Kind::Action && r.setting->text)
+        if (r.setting && r.setting->key && !strcmp(r.setting->key, "wonder_playing_as"))
+            text_cell(c, va, vb, online_name_field, selected, false, "None");   // user text, never translated
+        else if (r.setting && r.setting->kind == menu::Kind::Action && r.setting->text)
             choice_cell(c, va, vb, r.setting->text(0), selected, false, false);
         else if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
         else {
@@ -4786,7 +4790,7 @@ void menu_option_set(int id, int value) {
 // its own thread: menu_mu keeps them apart from menu_tick (the present's thread) and from menu_option_set (the game's)
 bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && row_shown(i); }
 void bridge_fill(int i, MkwVkSetting* out) {
-    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "online", "cheats",
+    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "online", "cheats", "profile",
                                        "motion", "gameplay", "controls"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_PAGE + 1, "a name for each MenuTab");
     const Row& r = rows[i];
@@ -5073,6 +5077,7 @@ bool pcs_default(const Row& r, int* out) {
 int pcs_kind(const Row& r) {
     if (field_row(r)) return MKWVK_PCM_TEXT;
     if (!r.setting) return r.value ? MKWVK_PCM_CHOICE : MKWVK_PCM_ACTION;
+    if (r.setting->key && !strcmp(r.setting->key, "wonder_playing_as")) return MKWVK_PCM_LINE;
     switch (r.setting->kind) {
     case menu::Kind::Toggle: return MKWVK_PCM_TOGGLE;
     case menu::Kind::Slider: return MKWVK_PCM_SLIDER;
@@ -5128,6 +5133,10 @@ void pcs_fill(const PcsLine& l, MkwVkPcItem* out) {
             out->raw = f->field->text[0] != 0;
         }
     }
+    if (r.setting && r.setting->key && !strcmp(r.setting->key, "wonder_playing_as"))
+        pcs_copy(out->value, sizeof out->value, online_name_field.text);   // not an i18n id
+    else if (r.setting && r.setting->key && !strcmp(r.setting->key, "wonder_picture_choose"))
+        pcs_copy(out->value, sizeof out->value, i18n::tr(r.setting->text(0).c_str()));
     std::string note;
     const char* locked = r.setting && r.setting->locked ? r.setting->locked() : nullptr;
     if (pcs_locked(r)) out->flags |= MKWVK_PCM_GREY;
@@ -5238,6 +5247,10 @@ int pc_menu_input(int page, int index, int input, int* open) {
         pipeline_cache_save(true);
         if (r.setting->on_activate) r.setting->on_activate();
         did = MKWVK_PCM_DID_ACT;
+    } else if (input == MKWVK_PCM_ACTIVATE && row_opens(r) == TAB_PROFILE) {
+        for (int i = 0; i < pcs::kCategoryCount; ++i)
+            if (!strcmp(pcs::kCategories[i].id, "profile")) return *open = i, MKWVK_PCM_DID_OPEN;
+        return MKWVK_PCM_DID_REFUSE;
     } else if (input == MKWVK_PCM_ACTIVATE && is_fps_dev_row(r)) {
         return *open = PCS_FPS_DETAILS, MKWVK_PCM_DID_OPEN;
     } else if (input == MKWVK_PCM_ACTIVATE && !r.value) {
@@ -6112,6 +6125,8 @@ void menu_tick() {
                     }
                 }
             } else if (r.cheat >= 0) cheat_press(r.cheat, press, changed);   // (a debug tool: on the Debug tab itself)
+            else if (press[7] && row_opens(r) == TAB_PROFILE)
+                cur_tab = TAB_PROFILE, tab_selected[TAB_PROFILE] = 0, tab_selected_row[TAB_PROFILE] = -1, press[7] = false, changed = true;
             else if (press[7] && is_motion_row(r)) cur_tab = TAB_MOTION, tab_selected[TAB_MOTION] = 0, press[7] = false, changed = true;
             else if (press[7] && is_fps_dev_row(r)) cur_tab = TAB_FPS_DEV, tab_selected[TAB_FPS_DEV] = 0, press[7] = false, changed = true;
             else if (press[7] && r.setting && r.setting->on_activate &&   // (#1633: a module's button, unless locked)

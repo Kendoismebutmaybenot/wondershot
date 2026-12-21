@@ -52,8 +52,14 @@ Choose the folder containing your own .bin or .nfc tag dumps in **Insert / F1 �
 Online play is experimental and uses **Local Wireless game rooms**. You can play main campaign levels online as well as Bellabel Park activities. Online rooms do not use the shared camera from local co-op. No Nintendo account or port forwarding is required.
 
 1. Update Wondershot on every PC. Everyone needs compatible game data with the Bellabel Park add-on.
-2. Open **F1 / Insert → Online**, enable **Online multiplayer**, and set a nickname. Leave **Private relay** on to keep your IP hidden from other players or direct connection for less latency.
+2. Open **F1 / Insert → Online**, and enable **Online multiplayer**. Choose **Edit profile** to set the display name you use online. Leave **Private relay** on to keep your IP hidden from other players or direct connection for less latency.
 3. In Bellabel Park, choose **Play via Local Wireless**. The host creates a room and can set a four-digit code. Everyone else joins from the room list. Once everyone has joined, choose a story level from the world map to play it together.
+
+**Profile picture:** Open **PC Settings → Profile** or **Insert → Profile** to choose a local PNG or JPEG
+(up to 8 MiB, 4096 pixels per side and 8 megapixels). Confirm the center-cropped square preview or cancel to keep the old
+picture. **Reset picture** restores the game's default. Only the new 256 × 256 portrait is saved beside the local profile;
+the original filename and image metadata are not saved. The picture is not sent to other players. On Linux the chooser
+uses GTK 3 on the desktop.
 
 If minigames repeatedly show connection warnings above 60 FPS, try a 60 FPS cap.
 

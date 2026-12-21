@@ -209,7 +209,7 @@ enum { MKWVK_PCM_LIST = -1, MKWVK_PCM_SUBPAGE = 100 };
    the v-th Yoshi's colour row's, a square of its colour as it is now) are drawn with
    (host/wonder_pc_menu.c): the renderer's own images, never textures of the game's pool (its ids are far below) */
 enum { MKWVK_PCM_ICON_TEXTURE = 0xFFFF0, MKWVK_PCM_BLANK_TEXTURE = 0xFFFF1, MKWVK_PCM_CATEGORY_TEXTURE = 0xFFFF2,
-       MKWVK_PCM_CATEGORY_TEXTURES = 7, MKWVK_PCM_SWATCH_TEXTURE = 0xFFFF9 /* + a Yoshi (0..3): its colour now */ };
+       MKWVK_PCM_CATEGORY_TEXTURES = 8, MKWVK_PCM_SWATCH_TEXTURE = MKWVK_PCM_CATEGORY_TEXTURE + MKWVK_PCM_CATEGORY_TEXTURES /* + a Yoshi (0..3): its colour now */ };
 enum { MKWVK_PCM_HEADING, MKWVK_PCM_CHOICE, MKWVK_PCM_TOGGLE, MKWVK_PCM_SLIDER, MKWVK_PCM_ACTION, MKWVK_PCM_PAGE,
        MKWVK_PCM_LINE, MKWVK_PCM_TEXT, MKWVK_PCM_BINDINGS,
        MKWVK_PCM_BIND   /* a control of the Buttons and Keys page: Left and Right its column, confirm waits for its new input */ };

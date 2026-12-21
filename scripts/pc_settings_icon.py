@@ -1,5 +1,5 @@
 """Draws the PC Settings row's icon (an original drawing of a desktop PC: a monitor, a tower and a keyboard) and one for each
-of PC Settings' categories (Display, Graphics, Performance, Audio, Controls, System, Cheats, in the order of
+of PC Settings' categories (Display, Graphics, Performance, Audio, Controls, System, Cheats, Profile, in the order of
 gpu/vk/pc_settings_layout.h), all in the style of the Options list's own icons (one flat shape, its details cut out), and
 writes them as gpu/vk/pc_settings_icon.h: 80x80 coverage bytes, which the renderer gives the rows' icon pictures in place of
 the game's (host/wonder_pc_menu.c, hos_pcm_icon_slot). The game tints them as its own icons.
@@ -176,7 +176,16 @@ def icon_cheats():
     return c.done()
 
 
-CATEGORY_ICONS = (icon_display, icon_graphics, icon_performance, icon_audio, icon_controls, icon_system, icon_cheats)
+def icon_profile():
+    """A head and shoulders silhouette, readable at the smallest menu scale."""
+    c = Canvas()
+    c.disc(40, 25, 13)
+    c.r(13, 43, 67, 74, 17)
+    c.r(9, 65, 71, 79, 0, 0)
+    return c.done()
+
+
+CATEGORY_ICONS = (icon_display, icon_graphics, icon_performance, icon_audio, icon_controls, icon_system, icon_cheats, icon_profile)
 
 
 def main():

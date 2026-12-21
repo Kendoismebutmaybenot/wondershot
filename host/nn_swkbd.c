@@ -56,21 +56,9 @@ HLE(_ZN2nn5swkbd24SetLeftOptionalSymbolKeyEPNS0_14KeyboardConfigEDs) { if (ARG(0
 HLE(_ZN2nn5swkbd25SetRightOptionalSymbolKeyEPNS0_14KeyboardConfigEDs) { if (ARG(0)) { uint16_t value=(uint16_t)ARG(1); memcpy((unsigned char *)GP(ARG(0))+24,&value,2); } RET(0); }
 
 #ifdef _WIN32
-#include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*, HOS_BIND_PAD, HOS_SW_*: the controller's buttons) */
-int hos_sdl_pads_player(int player, uint64_t *buttons, int32_t stick[4]);   /* pad_sdl.c */
-int hos_binding(int set, int button, int slot);                             /* nn_hid.c */
+#include "wonder_modal_pad.h"
+#include "wonder_modal_win.h"
 enum { TEXT_EDIT=101, TEXT_GUIDE=102, TEXT_TITLE=103, KEY_FIRST=200, KEY_BACKSPACE=199, FOCUS_EDIT=WM_APP+42, PAD_TIMER=7 };
-/* (Wondershot) The text window drawn as the game's menus are: a dark grey panel with rounded corners (the grey of the game's
-   menu frames), its title in bold white, the text in a cream field, a grid of keys and pill buttons, the one the cursor is on
-   yellow as the game's selected row. A controller works it as the game's own keyboard: the D-pad or the left stick moves the
-   cursor, the button bound to A presses the key, B deletes (or cancels when the text is empty), Plus accepts. The keyboard
-   types into the field as before; Enter accepts and Esc cancels */
-#define KB_PANEL RGB(40,42,40)
-#define KB_EDGE RGB(16,18,16)
-#define KB_FIELD RGB(252,248,234)
-#define KB_INK RGB(62,52,42)
-#define KB_YELLOW RGB(255,212,38)
-#define KB_GREY RGB(120,124,120)
 typedef struct {
     HWND owner;
     HFONT font, bold, big;
@@ -79,19 +67,10 @@ typedef struct {
     const WCHAR *keys;   /* (the keys of the grid, rows split by '\n') */
     unsigned minimum, maximum;
     int numeric, masked, accepted;
-    int hot;             /* (the control the cursor is on: a key's, KEY_BACKSPACE, IDOK or IDCANCEL) */
-    uint64_t held;       /* (the controller's buttons held at the last look, and when a direction repeats) */
-    int armed, repeat_dir;
-    ULONGLONG repeat_at;
+    int hot;
+    WonderModalPad pad;
 } KeyboardDialog;
 static volatile LONG keyboard_busy;
-static BOOL CALLBACK keyboard_owner(HWND window, LPARAM parameter) {
-    DWORD pid=0; GetWindowThreadProcessId(window,&pid);
-    if (pid==GetCurrentProcessId() && IsWindowVisible(window) && !GetWindow(window,GW_OWNER)) {
-        *(HWND *)parameter=window; return FALSE;
-    }
-    return TRUE;
-}
 static int valid_text(KeyboardDialog *state, HWND window) {
     WCHAR text[1002];
     int count=GetDlgItemTextW(window,TEXT_EDIT,text,1002);
@@ -140,41 +119,22 @@ static void kb_press(HWND window, KeyboardDialog *state, int id) {
     (void)state;
 }
 static void kb_pad(HWND window, KeyboardDialog *state) {
-    uint64_t raw=0; int32_t stick[4]={0};
-    for (int p=0;p<4;p++) hos_sdl_pads_player(p,&raw,stick);
-    if (stick[0]<-20000) raw|=1ull<<HOS_PAD_LEFT;
-    if (stick[0]>20000) raw|=1ull<<HOS_PAD_RIGHT;
-    if (stick[1]>20000) raw|=1ull<<HOS_PAD_UP;
-    if (stick[1]<-20000) raw|=1ull<<HOS_PAD_DOWN;
-    if (!state->armed) { state->armed=(raw & ~(1ull<<HOS_PAD_GUIDE))==0; state->held=raw; return; }   /* (the press that opened it let go first) */
-    const uint64_t press=raw & ~state->held;
-    state->held=raw;
-    int confirm=hos_binding(HOS_BIND_PAD,HOS_SW_A,0), back=hos_binding(HOS_BIND_PAD,HOS_SW_B,0);
-    if (confirm<0 || confirm>=32) confirm=HOS_PAD_EAST;
-    if (back<0 || back>=32) back=HOS_PAD_SOUTH;
-    static const int dirs[4][3]={{HOS_PAD_LEFT,-1,0},{HOS_PAD_RIGHT,1,0},{HOS_PAD_UP,0,-1},{HOS_PAD_DOWN,0,1}};
-    const ULONGLONG now=GetTickCount64();
-    int dir=-1;
-    for (int d=0;d<4;d++) if (raw>>dirs[d][0] & 1) dir=d;
-    if (dir<0) state->repeat_dir=-1;
-    else if (press>>dirs[dir][0] & 1) { kb_move(window,state,dirs[dir][1],dirs[dir][2]); state->repeat_dir=dir; state->repeat_at=now+350; }
-    else if (dir==state->repeat_dir && now>=state->repeat_at) { kb_move(window,state,dirs[dir][1],dirs[dir][2]); state->repeat_at=now+90; }
-    if (press>>confirm & 1) kb_press(window,state,state->hot);
-    if (press>>back & 1) {
+    const unsigned press=wonder_modal_input(&state->pad,GetTickCount64());
+    static const int dirs[4][2]={{-1,0},{1,0},{0,-1},{0,1}};
+    for (int i=0;i<4;i++) if (press>>i & 1u) kb_move(window,state,dirs[i][0],dirs[i][1]);
+    if (press>>WMP_OK & 1u) kb_press(window,state,state->hot);
+    if (press>>WMP_BACK & 1u) {
         if (GetWindowTextLengthW(GetDlgItem(window,TEXT_EDIT))>0) kb_press(window,state,KEY_BACKSPACE);
         else SendMessageW(window,WM_COMMAND,MAKEWPARAM(IDCANCEL,BN_CLICKED),0);
     }
-    if (press>>HOS_PAD_START & 1) SendMessageW(window,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),0);
+    if (press>>WMP_START & 1u) SendMessageW(window,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),0);
 }
 static INT_PTR CALLBACK keyboard_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     KeyboardDialog *state=(KeyboardDialog *)GetWindowLongPtrW(window,DWLP_USER);
     if (message==WM_INITDIALOG) {
         state=(KeyboardDialog *)lparam; SetWindowLongPtrW(window,DWLP_USER,(LONG_PTR)state);
         SetWindowTextW(window,state->title[0] ? state->title : L" ");
-        typedef UINT (WINAPI *WindowDpi)(HWND);
-        HMODULE user32=GetModuleHandleW(L"user32.dll");
-        WindowDpi window_dpi=(WindowDpi)GetProcAddress(user32,"GetDpiForWindow");
-        UINT dpi=window_dpi ? window_dpi(state->owner ? state->owner : window) : 96; if (!dpi) dpi=96;
+        UINT dpi=wonder_modal_dpi(state->owner ? state->owner : window);
         /* (the grid: its rows and the longest one) */
         int rows=0, longest=0;
         for (const WCHAR *k=state->keys;k && *k;) { int n=0; while (k[n] && k[n]!=L'\n') n++; rows++; if (n>longest) longest=n; k+=n; if (*k) k++; }
@@ -355,7 +315,7 @@ static void show_keyboard(Ctx *c) {
         if (state.minimum==state.maximum) swprintf(state.guide,258,L"Enter exactly %u digits (0-9). Letters are not accepted.",state.maximum);
         else swprintf(state.guide,258,L"Use numbers 0-9. Enter %u to %u digits.",state.minimum,state.maximum);
     }
-    EnumWindows(keyboard_owner,(LPARAM)&state.owner);
+    EnumWindows(wonder_modal_find_owner,(LPARAM)&state.owner);
     hos_log("swkbd: PC text input opened (type %u, allowed length %u-%u)",config_read(settings,0),state.minimum,state.maximum);
     int away=hos_vcore_away();
     HANDLE thread=CreateThread(NULL,0,keyboard_thread,&state,0,NULL);
@@ -391,7 +351,7 @@ int hos_text_input(const char *title, const char *guide, const char *initial, un
     if (title) MultiByteToWideChar(CP_UTF8,0,title,-1,state.title,79);
     if (guide) MultiByteToWideChar(CP_UTF8,0,guide,-1,state.guide,257);
     if (initial) MultiByteToWideChar(CP_UTF8,0,initial,-1,state.text,1001);
-    EnumWindows(keyboard_owner,(LPARAM)&state.owner);
+    EnumWindows(wonder_modal_find_owner,(LPARAM)&state.owner);
     int away=hos_vcore_away();
     HANDLE thread=CreateThread(NULL,0,keyboard_thread,&state,0,NULL);
     if (thread) { WaitForSingleObject(thread,INFINITE); CloseHandle(thread); }

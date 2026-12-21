@@ -2956,6 +2956,11 @@ static void driver_env_choose(void) {
     fprintf(stderr, "%s\n", driver_env_said);
 }
 int main(int argc, char **argv) {
+    {
+        int wonder_avatar_helper_main(int, char **);
+        int helper = wonder_avatar_helper_main(argc, argv);
+        if (helper >= 0) return helper;
+    }
     {   /* (longshot) the crash window's helper of this run (host/hos_crash_dialog.c): first, so it starts nothing of the game */
         int hos_crash_helper_main(int argc, char **argv);
         const int helper = hos_crash_helper_main(argc, argv);

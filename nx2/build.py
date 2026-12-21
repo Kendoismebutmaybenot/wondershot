@@ -1945,9 +1945,12 @@ def main():
         host_extras += open(os.path.join(dav1d, "include", "dav1d", "version.h"), "rb").read()
         print("AV1 movies: dav1d (%s)" % dav1d, flush=True)
     zstd_api = b"".join(open(os.path.join(ZSTD, f), "rb").read() for f in sorted(os.listdir(ZSTD)) if f.endswith(".h"))   # (ZSTD_HOST's)
+    portrait_codec = tree_headers(os.path.join(HOST, "..", "third_party", "stb-portrait")) if host_srcs else b""
     for s in host_srcs:
         obj = os.path.join(obj_dir, "host_" + os.path.basename(s)[:-2] + ".o")
         extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"")
+        if os.path.basename(s) == "wonder_avatar.c":
+            extras += portrait_codec   # private decoder headers, tracked only by this object
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
         jobs.append((cc, s, obj,
                      host_fl + ["-MD", "-I" + os.path.join(OPUS, "include")] +
@@ -2350,7 +2353,7 @@ def main():
         # client's C API is exported for the back end's module)
         r = run_link([toolchain.need(toolchain.find("clang++")) if TRACY or online_libs else cc] + target() + ["-fuse-ld=lld", "-o", exe] +
                      linker("-Map=" + exe + ".map") +
-                     ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "@" + rsp] + HOT_ORDER() +
+                     ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "-Wl,--export-dynamic-symbol=wonder_profile_picture_ui", "@" + rsp] + HOT_ORDER() +
                      (["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"] if TRACY else []) +
                      (["-fprofile-instr-generate"] if PGO == "gen" else []) +
                      (FFMPEG_LX[1] if FFMPEG_LX else []) + online_libs + HOST_LIBS, exe)

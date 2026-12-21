@@ -40,7 +40,7 @@ PCS_LINES(kControls, {"controls_player"}, {"keyboard_player"}, {"player_controll
           {"test_vibration"}, {"dualsense_hd_haptics"}, {"menu_shortcut"}, {"controller_menu_button"},
           {"compact_menu_key"});
 PCS_LINES(kSystem, {"game_language"}, {"menu_language"}, {"menu_size"}, {"#pcs_online"},
-          {"wonder_online_enabled"}, {"wonder_online_name"}, {"wonder_online_direct"}, {"wonder_online_status"},
+          {"wonder_online_enabled"}, {"wonder_playing_as"}, {"wonder_edit_profile"}, {"wonder_online_direct"}, {"wonder_online_status"},
           {"#pcs_nfc"}, {"nfc_choose_folder"}, {"nfc_reset_folder"}, {"nfc_tag"}, {"tap_tag"}, {"remove_tag"}, {"scan_tag"}, {"#pcs_session"}, {"show_startup_splash"}, {"restart"}, {"quit"});
 PCS_LINES(kCheats, {"yoshi_nabbit_damage"}, {"#yoshi_green"}, {"yoshi_green_on"}, {"yoshi_green_preset"}, {"yoshi_green_hex"},
           {"yoshi_green_hue"}, {"yoshi_green_saturation"}, {"yoshi_green_brightness"}, {"yoshi_green_reset"},
@@ -49,6 +49,7 @@ PCS_LINES(kCheats, {"yoshi_nabbit_damage"}, {"#yoshi_green"}, {"yoshi_green_on"}
           {"yoshi_yellow_hue"}, {"yoshi_yellow_saturation"}, {"yoshi_yellow_brightness"}, {"yoshi_yellow_reset"},
           {"#yoshi_blue"}, {"yoshi_blue_on"}, {"yoshi_blue_preset"}, {"yoshi_blue_hex"}, {"yoshi_blue_hue"}, {"yoshi_blue_saturation"},
           {"yoshi_blue_brightness"}, {"yoshi_blue_reset"});
+PCS_LINES(kProfile, {"wonder_online_name"}, {"wonder_picture_choose"}, {"wonder_picture_preview"}, {"wonder_picture_reset"});
 #undef PCS_LINES
 
 /// Headings of PC Settings' own (the Insert menu has these rows on a tab of their own or under no heading): id, text id
@@ -66,6 +67,7 @@ inline constexpr Category kCategories[] = {
     {PCS_ID("controls"), "Controls", kControls, count_of(kControls)},
     {PCS_ID("system"), "System", kSystem, count_of(kSystem)},
     {PCS_ID("cheats"), "Cheats", kCheats, count_of(kCheats)},
+    {PCS_ID("profile"), "Profile", kProfile, count_of(kProfile)},
 };
 inline constexpr int kCategoryCount = (int)(sizeof kCategories / sizeof kCategories[0]);
 

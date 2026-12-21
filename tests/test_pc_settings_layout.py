@@ -55,9 +55,9 @@ def main():
         for it in items:
             (sections.add(it.key) if it.heading else keys.setdefault(it.key, page))
     online = set(re.findall(r'\.key = "(\w+)"', ONLINE.read_text(encoding="utf-8")))
-    if len(order) != 7 or [c for c, _ in order] != ["display", "graphics", "performance", "audio", "controls", "system",
-                                                    "cheats"]:
-        failures.append("the categories, in order, are Display, Graphics, Performance, Audio, Controls, System and Cheats: "
+    if len(order) != 8 or [c for c, _ in order] != ["display", "graphics", "performance", "audio", "controls", "system",
+                                                    "cheats", "profile"]:
+        failures.append("the categories, in order, are Display, Graphics, Performance, Audio, Controls, System, Cheats and Profile: "
                         "found %s" % [c for c, _ in order])
     placed = {}
     for cat, name in order:

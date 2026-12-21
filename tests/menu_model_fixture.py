@@ -54,7 +54,7 @@ def menu_sources(root=None):
 
 
 TAB_OF_PAGE = {"graphics": "TAB_GRAPHICS", "audio": "TAB_AUDIO", "gameplay": "TAB_GAMEPLAY", "controls": "TAB_CONTROLS",
-               "nfc": "TAB_NFC", "mods": "TAB_MODS", "debug": "TAB_DEBUG", "online": "TAB_ONLINE", "cheats": "TAB_CHEATS",
+               "nfc": "TAB_NFC", "mods": "TAB_MODS", "debug": "TAB_DEBUG", "online": "TAB_ONLINE", "cheats": "TAB_CHEATS", "profile": "TAB_PROFILE",
                "motion": "TAB_MOTION", "fps_details": "TAB_FPS_DEV",
                "controls_page": "TAB_PAGE"}
 

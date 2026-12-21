@@ -404,7 +404,8 @@ static int pcm_fill(Ctx *c, uint64_t part, int index) {
     if (!rx_pc_menu_item(pcm_page, index, &it)) it.kind = MKWVK_PCM_LINE;
     pcm_fill_tex = pcm_row_tex(&it);
     const int has_value = (it.kind == MKWVK_PCM_CHOICE || it.kind == MKWVK_PCM_TOGGLE || it.kind == MKWVK_PCM_SLIDER ||
-                           it.kind == MKWVK_PCM_TEXT || it.kind == MKWVK_PCM_BIND) && it.value[0];
+                           it.kind == MKWVK_PCM_TEXT || it.kind == MKWVK_PCM_BIND || it.kind == MKWVK_PCM_LINE ||
+                           it.kind == MKWVK_PCM_ACTION) && it.value[0];
     pcm_label_colour(c, part, it.kind == MKWVK_PCM_HEADING);
     for (size_t i = 0; i < sizeof pcm_label_panes / sizeof *pcm_label_panes; i++) pcm_set_text(c, part, pcm_label_panes[i], it.label);
     for (size_t i = 0; i < sizeof pcm_value_texts / sizeof *pcm_value_texts; i++)
@@ -820,7 +821,8 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
         pcm_sound(c, screen, PCM_SND_DECIDE);
         char typed[256];
         const int hex = !strncmp(item.key, "yoshi_", 6);
-        if (hos_text_input(item.label, item.note, item.raw ? item.value : "", hex ? 7 : 64, hex, typed, sizeof typed)) {
+        const int max_chars = hex ? 7 : !strcmp(item.key, "wonder_online_name") ? 32 : 64;
+        if (hos_text_input(item.label, item.note, item.raw ? item.value : "", max_chars, hex, typed, sizeof typed)) {
             const int did = rx_pc_menu_text(pcm_page, at, typed);
             pcm_sound(c, screen, did & MKWVK_PCM_DID_CHANGE ? PCM_SND_DECIDE : PCM_SND_REFUSE);
             if (pcm_page_count(pcm_page) != pcm_count) pcm_queue(pcm_page, at);
@@ -832,6 +834,9 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
     MkwVkPcItem before;   /* (the row's own setting: found again by its key once rows above it are shown or hidden) */
     const int had = rx_pc_menu_item(pcm_page, at, &before);
     const int did = rx_pc_menu_input(pcm_page, at, input, &open);
+    if (had && (did & MKWVK_PCM_DID_ACT) &&
+        (!strcmp(before.key, "wonder_picture_choose") || !strcmp(before.key, "wonder_picture_preview")))
+        pcm_input_quiet = 20;   /* The click/Enter that dismissed the native picture dialog belongs to it. */
     if (did & MKWVK_PCM_DID_OPEN) {
         if (open != pcm_page && pcm_page_count(open) > 0) {
             pcm_sound(c, screen, PCM_SND_DECIDE);
