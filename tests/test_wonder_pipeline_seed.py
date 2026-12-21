@@ -34,7 +34,7 @@ def record(i):
 class SeedTests(unittest.TestCase):
     def test_seed_is_whole_version_2_and_unique(self):
         recs = ps.wonder_records(ps.wonder_seed_path())
-        self.assertGreaterEqual(len(recs), 16261)  # Keep the alpha.8 coverage floor as new states are added.
+        self.assertGreaterEqual(len(recs), 16301)  # Keep the alpha.9 coverage floor as new states are added.
         self.assertTrue(all(len(r) == ps.SIZE2 for r in recs))
         self.assertEqual(len(ps.compute_keys(recs)), 33)
         self.assertLessEqual(len(ps.compute_keys(recs)), ps.COMPUTE_MOST)

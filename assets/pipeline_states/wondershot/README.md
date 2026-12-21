@@ -24,8 +24,8 @@ and plays as it did without one.
 
 | | |
 |---|---|
-| Records | 16,133 (16,100 graphics, 33 compute) of 4,159 programs |
-| Made from | eight lists from play on Windows, NVIDIA RTX 5070 Ti, driver 621.47, Wondershot v0.1.1 alpha builds, in this order: two long play sessions (11,486 and 10,584 records), a high-frame-rate test session (1,518; 227 in neither before it), two online play instances (6,870 and 7,023; 2,378 new), an online test instance (45; none new) and two runs of a new game through the intro (305 and 229; 6 new). Then, added to that list of 14,357 with its records kept as they were, a ninth: a long play list from the same PC and driver, last written by v0.1.1-alpha.100 (13,263 records; 1,776 graphics records new, of 989 programs, 517 of them new to the list; no compute record new) |
+| Records | 16,301 (16,268 graphics, 33 compute) of 4,212 programs |
+| Made from | eight lists from play on Windows, NVIDIA RTX 5070 Ti, driver 621.47, Wondershot v0.1.1 alpha builds, in this order: two long play sessions (11,486 and 10,584 records), a high-frame-rate test session (1,518; 227 in neither before it), two online play instances (6,870 and 7,023; 2,378 new), an online test instance (45; none new) and two runs of a new game through the intro (305 and 229; 6 new). Then, added to that list of 14,357 with its records kept as they were, a ninth: a long play list from the same PC and driver, last written by v0.1.1-alpha.100 (13,263 records; 1,776 graphics records new, of 989 programs, 517 of them new to the list; no compute record new). Alpha.8 added 128 graphics states and 53 newly represented programs. Alpha.9 adds 40 graphics states from the RenHDrum playtest. |
 | Format | version 2: what the game asked for, the same on every GPU (each GPU maps the NVN formats through its own rules) |
 
 ## Making it again
