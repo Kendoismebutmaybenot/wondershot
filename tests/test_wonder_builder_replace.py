@@ -121,6 +121,62 @@ class BuilderReplaceTests(unittest.TestCase):
         self.assertFalse(stale.exists() or done.exists())
         self.assertTrue(all(f.exists() for f in (self.target, self.source, active, personal, foreign, waiting, newer)))
 
+    def test_prunes_failed_updates_and_ones_holding_python_bytecode(self):
+        import shutil
+        def fixture(tag, suffix, *extra):
+            item = self.source.parent / f'{tag}-{suffix}'
+            shutil.copytree(self.source, item)
+            for file in ('builder_version.txt', 'tools/version.txt'):
+                (item / file).write_text(tag, encoding='utf-8')
+            (item / 'tools/host').mkdir()
+            (item / 'tools/host/only_in_this_release.c').write_text('gone from later releases')
+            updater.manifest.generate(item, tag)
+            for name in extra:
+                (item / name).parent.mkdir(parents=True, exist_ok=True)
+                (item / name).write_text('later', encoding='utf-8')
+            os.utime(item, (10, 10))
+            return item
+
+        cache = 'tools/python/Lib/__pycache__/argparse.cpython-314.pyc'
+        bytecode = fixture(OLD, 'abcdef01', cache)
+        (bytecode / 'builder_update_target.txt').write_text(str(self.target), encoding='utf-8')
+        failed = fixture(OLD, 'abcdef02', 'builder-update.log')
+        retried = fixture(NEW, 'abcdef03', 'builder-update.log')
+        kept = [fixture(OLD, 'abcdef04', cache, 'tools/python/Lib/mine.py'), fixture(OLD, 'abcdef05', 'notes.pyc'),
+                fixture(OLD, 'abcdef06', 'tools/host/only_in_this_release.c')]
+        (kept[2] / 'tools/host/only_in_this_release.c').write_text('edited by hand')
+        folder = fixture(OLD, 'abcdef07')
+        (folder / 'My files').mkdir()
+        os.utime(folder, (10, 10))
+        updater.prune_old_downloads(self.source, self.target, now=1000)
+        self.assertEqual([f.name for f in (bytecode, failed, retried) if f.exists()], [])
+        self.assertTrue(all(f.exists() for f in (*kept, folder, self.source, self.target)))
+
+    def test_an_update_clears_leftovers_after_restarting_the_builder(self):
+        calls = []
+
+        class Started:
+            def __init__(self, args, **kwargs):
+                calls.append(args[1])
+                self.stdin = open(os.devnull, 'w')
+            def __enter__(self):
+                return self
+            def __exit__(self, *error):
+                return False
+
+        def prune(source, target, in_use):
+            calls.append((source, target, in_use(self.source / 'x'), in_use(self.source.parent / 'idle')))
+            raise OSError('a leftover is locked')
+
+        script = self.source / 'tools/nx2/builder_update.py'
+        with (patch.object(updater, '__file__', str(script)), patch.object(updater, 'wait_for_exit'),
+              patch.object(updater.subprocess, 'Popen', Started), patch.object(updater, 'prune_old_downloads', prune),
+              patch.object(updater, '_builder_processes', return_value=[self.source / 'x/tools/python/python.exe']),
+              patch.object(sys, 'argv', ['builder_update.py', '--target', str(self.target), '--wait-pid', '1'])):
+            self.assertEqual(updater.main(), 0)
+        self.assertEqual(calls, ['--update-progress', '--cleanup-builder-update', (self.source, self.target, True, False)])
+        self.assertFalse((self.source / 'builder-update.log').exists())
+
     @unittest.skipUnless(os.name == 'nt', 'Windows process handles')
     def test_waits_for_specific_process_to_exit(self):
         with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(0.2)']) as child:

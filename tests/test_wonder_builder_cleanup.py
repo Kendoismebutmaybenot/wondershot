@@ -43,8 +43,30 @@ try
     Need(Directory.Exists(other), "attempted to delete the running installation");
     BuilderUpdate.RemoveStagedDownload(install, root, install);
     Need(File.Exists(exe), "deleted an unrelated folder");
+
+    // A real download: its file list, and the bytecode an older Builder let its Python write
+    Directory.Delete(root, recursive: true);
+    Download();
+    BuilderUpdate.RemoveStagedDownload(source, root, install);
+    Need(!Directory.Exists(root), "Python's own bytecode kept the finished download");
+    Download();
+    File.WriteAllText(Path.Combine(source, "tools", "python", "mine.py"), "a user's file");
+    BuilderUpdate.RemoveStagedDownload(source, root, install);
+    Need(File.Exists(Path.Combine(source, "tools", "python", "mine.py")) && File.Exists(Path.Combine(source, "stock.dll")),
+         "a download with somebody's file was cleaned");
 }
 finally { Directory.Delete(workspace, recursive: true); }
+
+void Download()
+{
+    var cache = Path.Combine(source, "tools", "python", "Lib", "__pycache__");
+    Directory.CreateDirectory(cache);
+    File.WriteAllText(Path.Combine(cache, "argparse.cpython-314.pyc"), "bytecode");
+    File.WriteAllText(Path.Combine(source, "stock.dll"), "stock");
+    var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(source, "stock.dll"))));
+    File.WriteAllText(Path.Combine(source, "builder-manifest.json"), $"{{\"files\":{{\"stock.dll\":[5,\"{hash.ToLower()}\"]}}}}");
+    File.WriteAllText(marker, install);
+}
 
 static void Need(bool condition, string failure)
 {

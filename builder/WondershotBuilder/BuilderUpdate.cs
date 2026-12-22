@@ -77,6 +77,11 @@ static class BuilderUpdate
         string.Equals(File.ReadAllText(Path.Combine(source, "builder_update_target.txt")), install,
                       StringComparison.OrdinalIgnoreCase);
 
+    // Bytecode the download's own Python wrote: Builders before v0.1.4-alpha.5 start the updater without -B.
+    static bool IsPythonCache(string name) =>
+        name.StartsWith("tools/", StringComparison.Ordinal) && name.EndsWith(".pyc", StringComparison.Ordinal) &&
+        Path.GetFileName(Path.GetDirectoryName(name)) == "__pycache__";
+
     internal static void RemoveStagedDownload(string source, string root, string install)
     {
         // Recheck the temporary paths after the old updater has let go of its files.
@@ -101,7 +106,12 @@ static class BuilderUpdate
                     if (Directory.Exists(path) || path == manifest || path == marker ||
                         path == Path.Combine(source, "builder-base.json")) continue;
                     var relative = Path.GetRelativePath(source, path).Replace('\\', '/');
-                    if (!files.TryGetProperty(relative, out var entry)) return;
+                    if (!files.TryGetProperty(relative, out var entry))
+                    {
+                        if (!IsPythonCache(relative)) return;
+                        remove.Add(path);
+                        continue;
+                    }
                     using var input = File.OpenRead(path);
                     if (!string.Equals(Convert.ToHexString(SHA256.HashData(input)), entry[1].GetString(),
                         StringComparison.OrdinalIgnoreCase)) return;

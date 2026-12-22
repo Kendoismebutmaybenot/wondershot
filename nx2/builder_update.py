@@ -5,7 +5,7 @@ import filecmp
 import os
 import re
 import stat
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
@@ -208,8 +208,31 @@ def _staged_files(folder):
     return files, dirs
 
 
+def _python_cache(name):
+    """Bytecode the package's own Python wrote: Builders before v0.1.4-alpha.5 start it without -B."""
+    return name.startswith('tools/') and name.endswith('.pyc') and name.split('/')[-2] == '__pycache__'
+
+
+def _stock(folder, version, current):
+    """Whether a leftover download holds only package files. Those are its own manifest's, or without one the current release's."""
+    present, dirs = _staged_files(folder)
+    required = {'WondershotBuilder.exe', 'WondershotBuilder.dll', *manifest.STAMPS, 'tools/nx2/make_wonder.py'}
+    if manifest.BASE not in present:   # (a patch uses the installed Builder's Python)
+        required.add('tools/python/python.exe')
+    known = current
+    if manifest.MANIFEST in present:
+        own = manifest.load(folder / manifest.MANIFEST, version)
+        if any((folder / name).stat().st_size != own[name][0] for name in present & own.keys()):
+            return False
+        known = set(own)
+    extras = {'builder_update_target.txt', 'builder-update.log', manifest.MANIFEST, manifest.BASE}
+    known = known | {name for name in present if _python_cache(name)}
+    parents = {parent.as_posix() for name in known for parent in PurePosixPath(name).parents}
+    return required <= present <= known | extras and dirs <= parents
+
+
 def prune_old_downloads(source, target, in_use=lambda folder: False, now=None):
-    """Discard only older, idle stock packages in this Builder's staging directory."""
+    """Discard only idle stock packages, no newer than this update, in this Builder's staging directory."""
     root = source.parent
     expected_root = target.parent
     if expected_root.name.casefold() != 'wondershotbuilder-updates':
@@ -219,15 +242,14 @@ def prune_old_downloads(source, target, in_use=lambda folder: False, now=None):
     current = wonder.builder_release(str(source))
     if not wonder.BUILDER_TAG.fullmatch(current):
         return
-    files, dirs = _staged_files(source)
-    extras = {'builder_update_target.txt', 'builder-update.log'}
+    files, _ = _staged_files(source)
     now = time.time() if now is None else now
     for folder in root.iterdir():
         match = re.fullmatch(r'(.+)-[a-z0-9_]{8}', folder.name)
         if folder in (source, target) or not match:
             continue
         version = match[1]
-        if not wonder.BUILDER_TAG.fullmatch(version) or not wonder.newer(current, version):
+        if not wonder.BUILDER_TAG.fullmatch(version) or wonder.newer(version, current):
             continue
         try:
             if not _plain(folder, directory=True) or in_use(folder):
@@ -239,12 +261,7 @@ def prune_old_downloads(source, target, in_use=lambda folder: False, now=None):
             elif now - folder.stat().st_mtime < 600:
                 # A different old Builder may be between unpacking and starting its installer.
                 continue
-            present, subdirs = _staged_files(folder)
-            required = {'WondershotBuilder.exe', 'WondershotBuilder.dll', 'builder_version.txt', 'tools/version.txt',
-                        'tools/python/python.exe', 'tools/nx2/make_wonder.py'}
-            if not required <= present or not present <= files | extras or not subdirs <= dirs:
-                continue
-            if (wonder.builder_release(str(folder)) == version
+            if (_stock(folder, version, files) and wonder.builder_release(str(folder)) == version
                     and wonder.installed_version(str(folder / 'tools')) == version):
                 shutil.rmtree(folder)
         except (OSError, ValueError):
@@ -264,6 +281,15 @@ def _builder_processes(root):
     values = json.loads(result.stdout) if result.stdout.strip() else []
     return [p for s in (values if isinstance(values, list) else [values])
             if s and root in (p := Path(s).resolve()).parents]
+
+
+def clear_leftovers(source, target):
+    """Earlier downloads that failed or were not removed. A problem here must not turn a finished update into a failed one."""
+    try:
+        active = _builder_processes(source.parent)
+        prune_old_downloads(source, target, lambda folder: any(folder in path.parents for path in active))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
 
 
 def main():
@@ -305,6 +331,7 @@ def main():
                 stream.write(plan)
             env['WONDER_UPDATE_TICKET'] = ticket
         subprocess.Popen([str(exe), '--cleanup-builder-update', str(source), str(os.getpid())], cwd=target, env=env)
+        clear_leftovers(source, target)   # (after the restart, so nobody waits for it; the Builder removes source once this exits)
     except Exception as error:
         log = source / 'builder-update.log'
         log.write_text(traceback.format_exc(), encoding='utf-8')
