@@ -1083,6 +1083,11 @@ bool menu_refresh = false;
 int marquee_pos = 0, marquee_max = 0;
 int64_t marquee_next = 0;
 constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // (ns)
+/// The tab lit under the mouse: the one it moves over, as a row is chosen, until a key or a button. A cursor left resting at the
+/// menu's top kept that tab a lighter red than the others
+int tab_lit(int lit, int under, bool moved, bool key) {
+    return moved ? under : key ? -1 : lit;
+}
 // (longshot) the mouse (menu_tick): the tab strip's part under the cursor (a tab 0 to TAB_COUNT - 1, TAB_COUNT the previous,
 // TAB_COUNT + 1 the next; -1 none); the slider held with the left button (its row in the tab, -1 none)
 int hover_tab = -1;
@@ -5326,6 +5331,18 @@ void pc_menu_save() {
     save();
     menu_refresh = true;
 }
+const char* quit_text(int which) {
+    return i18n::tr_game(which == MKWVK_QUIT_ASK ? "Quit the game?" : which == MKWVK_QUIT_WARN ? "(Unsaved progress will be lost.)" : "Quit Game");
+}
+void quit_game() {   // (confirmed on the game's own question: as the Quit row's second press)
+    {
+        std::lock_guard lk(menu_mu);
+        save();
+        pipeline_cache_save(true);
+    }
+    logf("menu: Quit Game (the pause menu)");
+    menu_quit_game();
+}
 int pc_menu_text(int page, int index, const char* text) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
@@ -6048,7 +6065,9 @@ void menu_tick() {
             const menu_hit::Hit hit = hits.at((float)mx, (float)my);
             const int ht = hit.part == menu_hit::kTab ? hit.index : hit.part == menu_hit::kTabPrev ? TAB_COUNT
                          : hit.part == menu_hit::kTabNext ? TAB_COUNT + 1 : -1;
-            if (ht != hover_tab) hover_tab = ht, changed = true;
+            const bool key = tab_left || tab_right || std::any_of(std::begin(press), std::end(press), [](int p) { return p != 0; });
+            const int lit = tab_lit(hover_tab, ht, moved, key);
+            if (lit != hover_tab) hover_tab = lit, changed = true;
             int& sel = cur_tab == TAB_MODS ? mods_sel : tab_selected[cur_tab];   // (the Mods tab: its line, draw_mods)
             const bool on_row = hit.part == menu_hit::kRow || hit.part == menu_hit::kSlider;
             if (drag_row >= 0) {   // (a slider held: it follows the cursor's x until let go)

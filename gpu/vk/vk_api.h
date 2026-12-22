@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 53
+#define MKWVK_API_VERSION 54
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -237,6 +237,8 @@ enum {
 enum { MKWVK_PCM_LEFT, MKWVK_PCM_RIGHT, MKWVK_PCM_ACTIVATE, MKWVK_PCM_RESET };
 enum { MKWVK_PCM_DID_CHANGE = 1, MKWVK_PCM_DID_OPEN = 2, MKWVK_PCM_DID_ASK = 4, MKWVK_PCM_DID_REFUSE = 8, MKWVK_PCM_DID_ACT = 16,
        MKWVK_PCM_DID_LISTEN = 32   /* waiting for a control's new input: pc_menu_listen each frame until it gives 0 */ };
+/* (Wondershot, version 54) The texts of the pause menus' Quit Game button: its label, its question and what the question warns of */
+enum { MKWVK_QUIT_LABEL, MKWVK_QUIT_ASK, MKWVK_QUIT_WARN };
 typedef struct MkwVkPcItem {
     char key[48], label[160], value[160], note[384];
     int kind, flags, raw, lo, hi;
@@ -580,6 +582,12 @@ typedef struct MkwVkRenderer {
        key is key (-1 when none, or key is null or empty). The host keeps the cursor on its row (by key) when rows above it
        are shown or hidden underneath it (live HDR) */
     int (*pc_menu_locate)(int page, const char *key, int *index);
+    /* Version 54 (Wondershot): the Quit Game button of the game's own pause menus (host/wonder_quit_button.c). quit_text: a
+       text of it (MKWVK_QUIT_*) in the language the game runs in, as the buttons beside it, whatever the Menu language row
+       says (UTF-8, good for the process's life); quit_game: the Insert menu's Quit, confirmed: the options and the pipeline
+       cache saved, then the game's window closed as the player would */
+    const char *(*quit_text)(int which);
+    void (*quit_game)(void);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

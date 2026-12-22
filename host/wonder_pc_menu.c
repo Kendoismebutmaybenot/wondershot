@@ -107,6 +107,25 @@ static void pcm_sound(Ctx *c, uint64_t screen, uint64_t event) {
     if (vt) pcm_call(c, recomp_load64(c, vt + 0x290), screen, event, 0, 0, 0);
 }
 
+/* Something opened or pressed: what the game's own OK button plays here, its two events in their order (the button's own, then
+   any button's). The second alone, asked of the screen, was another sound than a press in the game's menus */
+static void pcm_sound_decide(Ctx *c, uint64_t screen) {
+    static const char own[] = "L_CmnBtn_decide";
+    static uint64_t name;
+    if (!name && (name = hos_sys_alloc(sizeof own, 16)) != 0)
+        for (size_t i = 0; i < sizeof own; i++) recomp_store8(c, name + i, (uint8_t)own[i]);
+    if (name) pcm_sound(c, screen, name);
+    pcm_sound(c, screen, PCM_SND_DECIDE);
+}
+/* (f_80779ce0: a button's animation event as a sound, "_on" the cursor's move to it) 1: not played. The cursor put on a row by
+   the host as it shows a page is no move of the player's: the game's lists open without one */
+static int pcm_quiet;   /* (1 from a page shown until the player's Up or Down) */
+int hos_pcm_quiet(Ctx *c, uint64_t screen, uint64_t event) {
+    if (!pcm_quiet || !event || !pcm_is_options(c, screen)) return 0;
+    return recomp_load8(c, event) == '_' && recomp_load8(c, event + 1) == 'o' && recomp_load8(c, event + 2) == 'n' &&
+           recomp_load8(c, event + 3) == 0;
+}
+
 /* The option of the row the cursor is on, -1 none (the OK button) */
 static int pcm_focused_option(Ctx *c, uint64_t screen) {
     const uint64_t part = recomp_load64(c, screen + 0x698);
@@ -295,6 +314,13 @@ static uint32_t pcm_utf16(const char *utf8, uint16_t *out, uint32_t cap) {
         } else out[n++] = (uint16_t)u;
     }
     return n;
+}
+/* (host/wonder_quit_button.c) A pane under another, and a text box's text */
+uint64_t hos_pcm_pane(Ctx *c, uint64_t pane, const char *name) { return pcm_pane(c, pane, name, 0); }
+int hos_pcm_ptr_ok(uint64_t p) { return pcm_ptr_ok(p); }
+void hos_pcm_box_text(Ctx *c, uint64_t box, const char *utf8) {
+    uint16_t u[512];
+    pcm_box_text16(c, box, u, pcm_utf16(utf8, u, 512));
 }
 static void pcm_set_text(Ctx *c, uint64_t part, const char *name, const char *utf8) {
     const uint64_t box = pcm_part_pane(c, part, name);
@@ -573,6 +599,7 @@ static void pcm_switch(Ctx *c, uint64_t screen) {
     pcm_focus_want = pcm_go_pos > 0 ? pcm_go_pos : 0, pcm_focus_step = 0, pcm_focus_tries = 0, pcm_focus_top = -1, pcm_hold_row = -1;
     pcm_skip_dir = 0, pcm_fresh_page = !again;
     if (leaving) rx_pc_menu_save(), rx_pc_menu_ask_restart();
+    pcm_quiet = 1;
     pcm_title(c, screen, pcm_page);
     pcm_call(c, PCM_F_POPULATE, screen, 0, 0, 0, 0);
     if (again) {
@@ -773,7 +800,7 @@ static void pcm_sync_rows(Ctx *c, uint64_t screen) {
 void hos_pcm_open(Ctx *c, uint64_t screen) {
     if (!pcm_is_options(c, screen)) return;
     pcm_screen = screen;
-    pcm_queued = 0, pcm_focus_want = -1, pcm_skip_dir = 0, pcm_listening = 0, pcm_input_quiet = 0;
+    pcm_queued = 0, pcm_focus_want = -1, pcm_skip_dir = 0, pcm_listening = 0, pcm_input_quiet = 0, pcm_quiet = 0;
     pcm_cursor_at = -1, pcm_cursor_key[0] = 0;
     if (pcm_page != PCM_STOCK) {   /* (closed on a page of PC Settings: opened again on the game's list) */
         rx_pc_menu_save();
@@ -822,13 +849,14 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
     memset(&item, 0, sizeof item);
     if (input == MKWVK_PCM_ACTIVATE && rx_pc_menu_item(pcm_page, at, &item) && item.kind == MKWVK_PCM_TEXT &&
         !(item.flags & MKWVK_PCM_GREY)) {   /* (a text row: typed in the text window the game's own text entry uses) */
-        pcm_sound(c, screen, PCM_SND_DECIDE);
+        pcm_sound_decide(c, screen);
         char typed[256];
         const int hex = !strncmp(item.key, "yoshi_", 6) || !strncmp(item.key, "toad_", 5);
         const int max_chars = hex ? 7 : !strcmp(item.key, "wonder_online_name") ? 32 : 64;
         if (hos_text_input(item.label, item.note, item.raw ? item.value : "", max_chars, hex, typed, sizeof typed)) {
             const int did = rx_pc_menu_text(pcm_page, at, typed);
-            pcm_sound(c, screen, did & MKWVK_PCM_DID_CHANGE ? PCM_SND_DECIDE : PCM_SND_REFUSE);
+            if (did & MKWVK_PCM_DID_CHANGE) pcm_sound_decide(c, screen);
+            else pcm_sound(c, screen, PCM_SND_REFUSE);
             if (pcm_page_count(pcm_page) != pcm_count) pcm_queue(pcm_page, at);
             else pcm_refresh(c, screen);
         }
@@ -843,7 +871,7 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
         pcm_input_quiet = 20;   /* The click/Enter that dismissed the native picture dialog belongs to it. */
     if (did & MKWVK_PCM_DID_OPEN) {
         if (open != pcm_page && pcm_page_count(open) > 0) {
-            pcm_sound(c, screen, PCM_SND_DECIDE);
+            pcm_sound_decide(c, screen);
             pcm_open_page(open, at);
         } else {
             pcm_sound(c, screen, PCM_SND_REFUSE);   /* (a page this screen has no rows for: the Insert menu's) */
@@ -851,7 +879,7 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
         return 1;
     }
     if (did & MKWVK_PCM_DID_LISTEN) {   /* (a control waiting for its new input: every input is its own until then) */
-        pcm_sound(c, screen, PCM_SND_DECIDE);
+        pcm_sound_decide(c, screen);
         pcm_listening = 1;
         pcm_refresh(c, screen);
         return 1;
@@ -860,8 +888,9 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
         pcm_sound(c, screen, PCM_SND_REFUSE);
         return 1;
     }
-    pcm_sound(c, screen, key == PCM_KEY_LEFT ? PCM_SND_LEFT : key == PCM_KEY_RIGHT ? PCM_SND_RIGHT
-                       : key == PCM_KEY_X ? PCM_SND_DEFAULT : PCM_SND_DECIDE);
+    /* (a value changed by A sounds as one changed by Right: the game's list plays that for its own) */
+    if (key == PCM_KEY_A && !(did & MKWVK_PCM_DID_CHANGE)) pcm_sound_decide(c, screen);
+    else pcm_sound(c, screen, key == PCM_KEY_LEFT ? PCM_SND_LEFT : key == PCM_KEY_X ? PCM_SND_DEFAULT : PCM_SND_RIGHT);
     int n = 0;
     const int to = pcm_follow_row(pcm_page, at, pcm_count, had && before.key[0] ? before.key : NULL, &n);
     if (to >= 0) {   /* (rows shown or hidden by the change: the page again, the cursor and the scroll where they were) */
@@ -873,13 +902,16 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
 }
 
 /* (f_808683d0) 1: the key is the host's (the dispatcher returns with w0 1, handled) */
+void hos_quit_ui_key(uint64_t screen);   /* wonder_quit_button.c */
 int hos_pcm_key(Ctx *c, uint64_t screen, uint32_t key) {
+    hos_quit_ui_key(screen);
     if (!pcm_is_options(c, screen)) return 0;
     if (pcm_queued || pcm_listening || pcm_input_quiet) {   /* (a page about to be shown, or an input being set: dropped) */
         c->x[0] = 1;
         return 1;
     }
     pcm_hold_row = -1;
+    if (key == PCM_KEY_UP || key == PCM_KEY_DOWN) pcm_quiet = 0;   /* (the player's move) */
     /* (Up or Down before the host placed the cursor on a page just shown: the game's focus moves it whatever this returns
        (this dispatcher is the prompts'), and the placing would take it back. Left where the player put it) */
     if ((key == PCM_KEY_UP || key == PCM_KEY_DOWN) && pcm_focus_want >= 0) {
@@ -915,7 +947,7 @@ int hos_pcm_key(Ctx *c, uint64_t screen, uint32_t key) {
         return 1;
     }
     if (key == PCM_KEY_A) {
-        pcm_sound(c, screen, PCM_SND_DECIDE);
+        pcm_sound_decide(c, screen);
         pcm_open_page(MKWVK_PCM_LIST, 0);
         c->x[0] = 1;
         return 1;
@@ -971,7 +1003,7 @@ void hos_pcm_frame(Ctx *c, uint64_t screen) {
     if (pcm_listening && !rx_pc_menu_listen()) {
         pcm_listening = 0;
         pcm_input_quiet = 20;
-        pcm_sound(c, screen, PCM_SND_DECIDE);
+        pcm_sound_decide(c, screen);
         pcm_refresh(c, screen);
     } else if (!pcm_listening && pcm_input_quiet) {
         pcm_input_quiet--;

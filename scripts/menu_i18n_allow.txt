@@ -5,6 +5,8 @@
 "Daisy"
 "Rosalina"
 "Catmull-Rom"
+# the name of Window mode in code (gpu/vk/menu/output.cpp aspect_shape): the row shows "Window (experimental)"
+"Window"
 "SMAA"
 "DLSS / DLAA"
 # NVIDIA model identifiers

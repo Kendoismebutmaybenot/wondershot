@@ -366,7 +366,7 @@ const char* tx_output_res(int v) {
 /// The Aspect ratio row (ultrawide=): the shapes of the sizes offered, narrowest first, the monitor's own named so
 const char* tx_ultrawide(int v) {
     static char b[48];
-    if (v >= 0 && v == aspect_window_value()) return "Window";
+    if (v >= 0 && v == aspect_window_value()) return "Window (experimental)";
     if (v == aspect_monitor_value()) return "Monitor's shape";   // (the monitor's own not known: as on main)
     // (printed from a format, so menu_i18n.h's "%s (monitor's)" translates it: vk_menu_i18n.cpp match_format)
     if (aspect_is_monitors(v)) snprintf(b, sizeof b, "%s (monitor's)", aspect_shape(v).c_str());
@@ -382,7 +382,7 @@ const char* hn_ultrawide(int v, int variant) {
         "anchor them to the sides; switching to or from this shape needs a restart."),
         ("Narrower than 16:9: the camera shows less at the sides. Tall UI layouts keep the HUD and menus at their 16:9 size and "
         "anchor them to the top and bottom edges; switching to or from this shape needs a restart."),
-        "Fits the picture when you resize the window. Applies at once."};
+        "Fits the picture when you resize the window. Applies at once. Experimental: it can break the UI at certain sizes."};
     if (variant >= 0) return variant < (int)std::size(t) ? t[variant] : nullptr;
     if (v >= 0 && v == aspect_window_value()) return t[4];
     if (aspect_is_monitors(v)) return t[0];

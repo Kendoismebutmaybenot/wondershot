@@ -219,6 +219,9 @@ int pc_menu_text(int page, int index, const char* text);
 int pc_menu_listen();
 int pc_menu_ask_restart();
 void pc_menu_save();
+// (Wondershot) The Quit Game button of the game's own pause menus (vk_api.h quit_text, quit_game)
+const char* quit_text(int which);
+void quit_game();
 int menu_heart_protection();
 int menu_player_flight();
 int menu_free_camera();

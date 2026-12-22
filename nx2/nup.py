@@ -669,8 +669,8 @@ class IndexedRomfs:
 # stale when the folder or the .nup moves. The .nup an index was made from is known without reading its 25 GB: its size and the
 # SHA-256 of its table of contents (which holds every file's own SHA-256), exactly what the game checks at its start. A .nup
 # is taken for another one only when it has both. host/romfs_index.c (find_in_folder) does the same search with the same limits.
-SCAN_SKIP = frozenset(("romfs", "dlc", "wide_ui", "cache", "cache.hdr-aside", "shader_overrides", "build-workspace",
-                       "logs", "user", "prompts", "mods"))   # (the install's own folders: the top of the install only)
+SCAN_SKIP = frozenset(("romfs", "dlc", "wide_ui", "quit_ui", "cache", "cache.hdr-aside", "shader_overrides",
+                       "build-workspace", "logs", "user", "prompts", "mods"))   # (the install's own folders: the top of the install only)
 SCAN_DEPTH, SCAN_ENTRIES = 8, 50000
 
 

@@ -103,6 +103,7 @@ int main(int argc, char **argv) {
         CHECK(entry_of(t, "Tex/B.bntx") >= 600 * 4);                                             /* (500 -> 2000) */
         CHECK(entry_of(t, "Other/C.byml") == 9000);                                              /* (02-second's own table) */
         CHECK(entry_of(t, "New/D.bgyml") >= 700 * 10 && entry_of(t, "Keep/E.bntx") == 777);      /* (an estimate; untouched) */
+        CHECK(entry_of(t, "Layout/P.blarc") == 1150 && hos_mods_quit_sized());                   /* (the Quit Game button's) */
         CHECK(hos_mod_info(0, &name, &detail, &note, &on) && !strcmp(name, "01-first") && on);
         CHECK(strstr(note, "1 of its files are taken by a mod lower in the list"));
         CHECK(strstr(detail, "RomFS: 2 files (2 replace the game's, 0 added)"));
@@ -128,6 +129,7 @@ int main(int argc, char **argv) {
         CHECK(!hos_mods_romfs("Tex/B.bntx.zs", out, sizeof out));                               /* (01-first is off) */
         CHECK(hos_mods_romfs("Model/A.bfres.zs", out, sizeof out) && strstr(out, "02-second"));
         CHECK(entry_of(t, "Model/A.bfres") >= 5000 && entry_of(t, "Tex/B.bntx") == 600);
+        CHECK(!hos_mods_quit_sized());
         printf("PASS: the order and switches of mods.json at the next start\n");
     }
     return 0;
@@ -193,6 +195,7 @@ static int64_t hos_now_ns(void) { return 0; }
 static DWORD hos_game_path_a(char *buf, DWORD size) { return (DWORD)snprintf(buf, size, "%shookshot", game_root); }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }   /* (host/texts.c: no texts of the build's here) */
+int hos_quit_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }   /* (host/wonder_quit_button.c: no button here) */
 ''' + "\n".join(pieces) + FIXTURE_MAIN
     with tempfile.TemporaryDirectory(prefix="mods-sizes-") as tmp:
         tmp = Path(tmp)
@@ -212,7 +215,8 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
 
         game = tmp / "game"
         romfs = game / "romfs"
-        put(romfs / TABLE, raw_frame(restbl({"Model/A.bfres": 1300, "Tex/B.bntx": 600, "Other/C.byml": 500, "Keep/E.bntx": 777})))
+        put(romfs / TABLE, raw_frame(restbl({"Model/A.bfres": 1300, "Tex/B.bntx": 600, "Other/C.byml": 500, "Keep/E.bntx": 777, "Layout/P.blarc": 900})))
+        put(game / "quit_ui/sizes.txt", b"250 Layout/P.blarc\n")   # (nx2/wonder_quit_button.py's: what its files need more)
         put(romfs / "Model/A.bfres.zs", raw_frame(bytes(1000)))
         put(romfs / "Tex/B.bntx.zs", raw_frame(bytes(500)))
         put(romfs / "Other/C.byml.zs", raw_frame(bytes(400)))
@@ -242,6 +246,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         if state != {"mods": [{"id": "local/01-first", "enabled": False}, {"id": "local/03-added", "enabled": True},
                               {"id": "local/02-second", "enabled": True}], "cheats": {"cheat_0badf00d": True}}:
             raise SystemExit("test_mods_sizes: mods.json is %r" % state)
+        put(game / "quit_ui/sizes.txt", b"250 Layout/P.blarc\n9 Layout/None.blarc\n")   # (an entry the table has not: no button)
         run("next", game)
         bare = tmp / "bare"
         put(bare / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))

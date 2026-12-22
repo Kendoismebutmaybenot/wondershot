@@ -29,6 +29,7 @@ int scrolled_to[TAB_MOTION + 2] = {-1, -1, -1, -1, -1, -1};
 float scroll_want[TAB_MOTION + 2];
 float ease_step = 1;
 %(scroll_rows)s
+%(tab_lit)s
 #define CHECK(name, c) do { if (!(c)) { std::fprintf(stderr, "FAIL %%s at line %%d\n", name, __LINE__); return 1; } } while (0)
 int main() {
     // (30 rows, 10 fit: rows from top 0 to bottom 100, 10 apart. The Upscaler right below the Output resolution)
@@ -50,6 +51,11 @@ int main() {
         if (mark) CHECK("the mouse's choice stays under the cursor", under_cursor == kUpscaler);
         else CHECK("unmarked: the list slides down a row, the Output resolution under the cursor", under_cursor == kOutput);
     }
+    // the tabs: lit by a mouse that moves over them, and not by one that rests there or once a key is used
+    CHECK("a resting cursor lights no tab", tab_lit(-1, 9, false, false) == -1);
+    CHECK("a moving one does", tab_lit(-1, 9, true, false) == 9 && tab_lit(9, 9, false, false) == 9);
+    CHECK("a key ends it", tab_lit(9, 9, false, true) == -1 && tab_lit(-1, 9, false, false) == -1);
+    CHECK("off the tabs", tab_lit(9, -1, true, false) == -1);
     std::puts("PASS: a row chosen by the mouse stays under the cursor");
     return 0;
 }
@@ -73,11 +79,14 @@ def main():
     if "sel = hit.index, scrolled_to[cur_tab] = sel, changed = true;" not in tick:
         raise SystemExit("menu_tick: a row chosen by the mouse is scrolled to as the keys' choice is (the rows slide under "
                          "the cursor, and the next click lands on another row)")
+    if "tab_lit(hover_tab, ht, moved, key)" not in tick:
+        raise SystemExit("menu_tick: a tab is lit by a cursor that only rests there")
     if "scroll_rows(cur_tab, " not in menu:
         raise SystemExit("draw_menu: the options' rows do not scroll by the tab's slot (scrolled_to[cur_tab] would not match)")
     with tempfile.TemporaryDirectory(prefix="menu-mouse-scroll-") as tmp:
         src, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture"
-        src.write_text(FIXTURE % {"scroll_rows": function(menu, "float scroll_rows(")}, encoding="utf-8")
+        src.write_text(FIXTURE % {"scroll_rows": function(menu, "float scroll_rows("),
+                                  "tab_lit": function(menu, "int tab_lit(")}, encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 

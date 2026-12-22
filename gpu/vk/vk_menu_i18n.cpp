@@ -274,9 +274,9 @@ bool set_game_language(int index) {
     return ok;
 }
 
-int lang_now() {
-    if (opts.menu_lang > 0) return std::clamp(opts.menu_lang - 1, 0, menu_i18n::kLangCount - 1);
-    // (Auto: the language the game runs in (not the Game language row's next one), its code, else its first part (fr-CA: fr,
+/// The table of the language the game runs in
+static int game_table() {
+    // (the language the game runs in (not the Game language row's next one), its code, else its first part (fr-CA: fr,
     // en-GB: en), else English)
     static const int started = [] {
         const std::string& code = game_language();
@@ -288,6 +288,10 @@ int lang_now() {
         return 0;
     }();
     return started;
+}
+int lang_now() {
+    if (opts.menu_lang > 0) return std::clamp(opts.menu_lang - 1, 0, menu_i18n::kLangCount - 1);
+    return game_table();   // (Auto)
 }
 const char* lang_code() { return menu_i18n::kLangs[lang_now()].code; }
 int plural(int n) {
@@ -353,6 +357,13 @@ const char* tr(const char* s) {
         it = gen[newer].emplace(s, std::move(text)).first;
     }
     return it->second == s ? s : it->second.c_str();
+}
+const char* tr_game(const char* s) {
+    const int lang = game_table();
+    if (!lang) return s;
+    const Table& t = table(lang);
+    const auto it = t.exact.find(s);
+    return it != t.exact.end() ? it->second : s;
 }
 
 }  // namespace mkwvk::i18n

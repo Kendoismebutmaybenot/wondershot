@@ -82,6 +82,7 @@ uint64_t hos_zs_content_size(const char *path) { (void)path; return 0; }
 int hos_zs_write(const char *path, const uint8_t *data, size_t n) { (void)path; (void)data; (void)n; return 0; }
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
+int hos_quit_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }   /* (host/wonder_quit_button.c: no button here) */
 void hos_mods_init(const char *image_path);
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);
 void hos_mod_edit(int i, int op);

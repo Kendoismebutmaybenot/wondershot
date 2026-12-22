@@ -8656,6 +8656,8 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_program_released = program_released_locked;
     t.nvn_window_hdr = window_hdr_of;
     t.pc_menu_locate = pc_menu_locate;
+    t.quit_text = quit_text;   // (Wondershot: the pause menus' Quit Game button)
+    t.quit_game = quit_game;
     t.nvn_program_created = programs_created;
     programs_life_on(), programs_load_at_create();
     t.nvn_read_texels = read_texels;

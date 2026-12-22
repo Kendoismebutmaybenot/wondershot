@@ -967,6 +967,11 @@ int rx_pc_menu_listen(void) {
 int rx_pc_menu_ask_restart(void) {
     return vk && vk->pc_menu_ask_restart ? vk->pc_menu_ask_restart() : 0;
 }
+/* (Wondershot) The pause menus' Quit Game button (host/wonder_quit_button.c). No text without a back end that has it: no button */
+const char *rx_quit_text(int which) { return vk && vk->quit_text ? vk->quit_text(which) : ""; }
+void rx_quit_game(void) {
+    if (vk && vk->quit_game) vk->quit_game();
+}
 void rx_pc_menu_save(void) {
     if (vk && vk->pc_menu_save) vk->pc_menu_save();
 }

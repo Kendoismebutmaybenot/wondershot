@@ -721,6 +721,30 @@ static void exefs_status(const char *game_dir) {
 }
 
 /* ---- the size table */
+/* The pause menus' Quit Game button (nx2/wonder_quit_button.py) has room in the merged table too: quit_ui/sizes.txt, a line
+   "<bytes more> <entry>" for each of its files. All or none of them are there */
+static int quit_sized;
+static void quit_sizes(const char *game_dir, Restbl *out) {
+    char path[MAX_PATH], line[MAX_PATH];
+    snprintf(path, sizeof path, "%squit_ui/sizes.txt", game_dir);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    quit_sized = 1;
+    int n = 0;
+    for (; fgets(line, sizeof line, f); n++) {
+        char *key = NULL;
+        const uint32_t more = (uint32_t)strtoul(line, &key, 10);
+        uint32_t size;
+        line[strcspn(line, "\r\n")] = 0;
+        if (*key != ' ' || !restbl_get(out, key + 1, &size)) quit_sized = 0;
+        else restbl_raise(out, key + 1, size + more);
+    }
+    fclose(f);
+    quit_sized &= n > 0;
+}
+/* (wonder_quit_button.c) 1: the size table served has room for the button's files, or is not a merged one */
+int hos_mods_quit_sized(void) { return !sizes_served[0] || quit_sized; }
+
 static int fit_sizes(const char *game_dir) {
     if (!sizes_rel[0]) return 0;
     int any = nshipped > 0;
@@ -813,6 +837,7 @@ static int fit_sizes(const char *game_dir) {
     restbl_free(base);
     int served = 0;
     if (merged || raised) {
+        quit_sizes(game_dir, out);
         size_t rn = 0;
         uint8_t *bytes = restbl_write(out, &rn);
         CreateDirectoryA(cache_dir, NULL);
@@ -930,6 +955,10 @@ static int wide_ui_romfs(const char *rel, char *out, size_t cap) {
     return GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
 }
 
+/* The pause menus' Quit Game button (nx2/wonder_quit_button.py, host/wonder_quit_button.c), over the wide/tall UI's files,
+   which its own were made from */
+int hos_quit_ui_romfs(const char *rel, char *out, size_t cap);
+
 int hos_mods_romfs(const char *rel, char *out, size_t cap) {
     char key[MAX_PATH];
     snprintf(key, sizeof key, "%s", rel);
@@ -952,7 +981,8 @@ int hos_mods_romfs(const char *rel, char *out, size_t cap) {
     }
     Entry *e = table_n ? find(key) : NULL;
     if (!e || e->is_dir)
-        return hos_prompts_romfs(key, NULL, out, cap) || hos_texts_romfs(key, NULL, out, cap) || wide_ui_romfs(rel, out, cap);
+        return hos_prompts_romfs(key, NULL, out, cap) || hos_texts_romfs(key, NULL, out, cap) ||
+               hos_quit_ui_romfs(rel, out, cap) || wide_ui_romfs(rel, out, cap);
     const int merged = hos_prompts_romfs(key, e->host, out, cap);   /* (the size table: the prompts' entries merged in) */
     if (!merged) snprintf(out, cap, "%s", e->host);
     static volatile LONG logged;

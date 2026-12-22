@@ -1838,6 +1838,8 @@ WONDER_PCM_SITES = (
     (0x8144fed0, "hos_pcm_frame(c, c->x[0]);"),
     # (the font frame, x0 its object: the glyphs of the texts set by the host registered, as of the boxes it queues itself)
     (0x80089560, "hos_pcm_font_frame(c, c->x[0]);"),
+    # (a button's animation event played as a sound: x0 the screen, x2 the event's name)
+    (0x80779ce0, "if (hos_pcm_quiet(c, c->x[0], c->x[2])) return;"),
 )
 WONDER_PCM_DECL = ("extern void hos_pcm_open(Ctx *, uint64_t);\n"
                    "extern void hos_pcm_destroy(Ctx *, uint64_t);\n"
@@ -1845,7 +1847,8 @@ WONDER_PCM_DECL = ("extern void hos_pcm_open(Ctx *, uint64_t);\n"
                    "extern void hos_pcm_focus(Ctx *, uint64_t, uint64_t);\n"
                    "extern void hos_pcm_state(Ctx *, uint64_t);\n"
                    "extern void hos_pcm_frame(Ctx *, uint64_t);\n"
-                   "extern void hos_pcm_font_frame(Ctx *, uint64_t);\n")
+                   "extern void hos_pcm_font_frame(Ctx *, uint64_t);\n"
+                   "extern int hos_pcm_quiet(Ctx *, uint64_t, uint64_t);\n")
 
 
 def patch_wonder_pc_menu(s):
@@ -2001,6 +2004,43 @@ def patch_wonder_pc_row(s):
     if edited and WONDER_PCR_DECL not in s:
         s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_PCR_DECL, 1)
     return s, edited, differ
+
+
+# (Wondershot) The pause menus' Quit Game button (host/wonder_quit_button.c, nx2/wonder_quit_button.py): (function, its text the
+# call goes after, the call). f_80834160 writes a pressed button's result (x19 its screen, the name's buffer at sp+16): it looks
+# the name up from 0x808342dc and writes it at 0x80834304. f_803d6080 sets a text box's text (x26 the box).
+# f_80570780 moves the cursor (x19) by a direction. f_8056f3a0 shows the Main Menu (x19), the button x0 to have the cursor.
+WONDER_QUIT_SITES = (
+    (0x80834160, "\nL_808342dc:;\n", "hos_quit_ui_name(c, c->x[19], recomp_load64(c, c->x[31] + 16));"),
+    (0x80834160, "\nL_80834304:;\n", "hos_quit_ui_result(c, recomp_load64(c, c->x[31] + 16));"),
+    (0x803d6080, "\nL_803d6294:;\n", "hos_quit_ui_text(c, c->x[26]);"),
+    (0x80570780, "\nL_80570a94:;\n", "hos_quit_ui_links(c, c->x[19]);"),
+    (0x8056f3a0, "\nL_8056f7d0:;\n", "hos_quit_ui_focus(c, c->x[19]);"),
+)
+WONDER_QUIT_DECL = ("extern void hos_quit_ui_name(Ctx *, uint64_t, uint64_t);\n"
+                    "extern void hos_quit_ui_result(Ctx *, uint64_t);\n"
+                    "extern void hos_quit_ui_text(Ctx *, uint64_t);\n"
+                    "extern void hos_quit_ui_links(Ctx *, uint64_t);\n"
+                    "extern void hos_quit_ui_focus(Ctx *, uint64_t);\n")
+
+
+def patch_wonder_quit(s):
+    """(s, the functions with their call): each WONDER_QUIT_SITES place calls the host, once"""
+    done = 0
+    for addr, place, call in WONDER_QUIT_SITES:
+        span = _function_span(s, addr)
+        if span is None:
+            continue
+        at, _, end = span
+        body = s[at:end]
+        if body.count(place) != 1:
+            continue
+        done += 1
+        if call not in body:
+            s = s[:at] + body.replace(place, place + "    " + call + "   /* (nx2/oot_patches.py: Quit Game) */\n") + s[end:]
+    if done and WONDER_QUIT_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_QUIT_DECL, 1)
+    return s, done
 
 
 def patch_wonder_float(s):
@@ -3301,6 +3341,11 @@ def patch_file(s, name, protect_hearts=False):
     if pc_menu != out:
         lines.append("oot_patches: Wonder PC Settings in the Options screen in " + name)
         out = pc_menu
+    quit_button, quit_done = patch_wonder_quit(out)
+    counts["quit button places"] += quit_done
+    if quit_button != out:
+        lines.append("oot_patches: Wonder Quit Game in the pause menus in " + name)
+        out = quit_button
     before_row = out
     out, row_done, row_differ = patch_wonder_pc_row(out)
     counts["pc row functions"] += len(row_done)
@@ -3525,6 +3570,9 @@ def report(paths, counts, protect_hearts=False):
     if (pc_row or total["pc row differ"]) and pc_row != pc_row_all:
         print("oot_patches: WARNING: the PC Settings row's functions were edited %d times of %d: the Options list may "
               "show it wrongly" % (pc_row, pc_row_all))
+    if (pc_row or total["quit button places"]) and total["quit button places"] != len(WONDER_QUIT_SITES):
+        print("oot_patches: WARNING: the pause menus' Quit Game was found in %d places of %d: its button may not work"
+              % (total["quit button places"], len(WONDER_QUIT_SITES)))
     speed_hooks = total["speed hooks"]   # (SPEED_PLACES', in one file or several)
     camera_speed = total["camera speed"]   # (the turn-speed functions that scale by hos_camera_scale: patch_camera_speed)
     heap_sites = [total["heap GPU sites"], total["heap CPU sites"]]   # (patch_heap_retry, the supported build only)

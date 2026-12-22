@@ -44,6 +44,8 @@ std::vector<std::pair<std::string, std::string>> names_shown_since();
 /// A text as the menu shows it: s itself in English or when the table lacks it, else its translation. A text made from one
 /// of the table's printf formats ("%d of %d") is translated through it. The pointer stays good for the process's life
 const char* tr(const char* s);
+/// The same in the language the game runs in, whatever the Menu language row says: a text shown among the game's own
+const char* tr_game(const char* s);
 std::string tr_text(const std::string& s);
 /// A text of several sentences (the Mods tab's lines, host/mods.c), each looked up on its own
 std::string tr_sentences(const std::string& s);
