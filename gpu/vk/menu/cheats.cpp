@@ -30,7 +30,7 @@ MENU_MODULE(cheats) {
               .preset_exempt = true,
               .locked = []() -> const char* { return menu_wonder_online() ? kOnlineLock : nullptr; },
               .hint = hn_damage})
-        .row({.key = "wonder_99_lives",
+        .row({.key = "wonder_99_lives",   // gitleaks:allow (a setting's name)
               .label = "99 Lives",
               .help = "Keeps every local player at 99 lives. Offline only; saves are left alone.",
               .kind = menu::Kind::Toggle,

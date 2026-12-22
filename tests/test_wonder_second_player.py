@@ -352,7 +352,7 @@ class SecondPlayer(unittest.TestCase):
             (top / name).write_text(source)
             exe = top / "t.exe"
             subprocess.run([cc, *flags, "-Wall", "-Werror", "-Wno-unused-function", "-iquote", str(top / "stub"), "-I", str(top / "stub"),
-                            "-I", str(ROOT / "gpu/vk"), "-iquote", str(ROOT / "host"), str(top / name), "-o", str(exe)], check=True)
+                            "-I", str(ROOT / "gpu/vk"), "-iquote", str(ROOT / "host"), str(top / name), "-o", str(exe), "-lm"], check=True)
             r = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"))
 

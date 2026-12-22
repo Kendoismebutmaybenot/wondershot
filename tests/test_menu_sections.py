@@ -32,6 +32,9 @@ GRAPHICS = [
     ("GPU and memory", ["GPU device", "Low-end mode"]),
 ]
 
+# Sections shown only for a choice made in the menu, all rows or none. The model leaves out a heading with nothing shown under it
+# (menu_model.cpp visible()), which main() checks is still so
+HIDDEN_WHOLE = {"Custom skin colours"}
 
 def function(text, marker):
     start = text.index(marker)
@@ -49,6 +52,10 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    model = (ROOT / "gpu" / "vk" / "menu_model.cpp").read_text(encoding="utf-8")
+    if not re.search(r"!all\[j\]\.heading; j\+\+\)\s+if \(item_shown\(model\(\)\.items\[all\[j\]\.index\]\)\) \{\s+out\.push_back\(all\[i\]\);",
+                     function(model, "std::vector<Entry> visible(const char* page) {")):
+        raise SystemExit("FAIL: menu_model.cpp visible() no longer leaves out a heading with no row shown under it")
     pages, diags = built_menu(args.cxx)
     if diags:
         raise SystemExit("FAIL: the menu as built has diagnostics: %s" % diags)
@@ -80,6 +87,8 @@ def main():
                 section.append(later)
             if not section:
                 raise SystemExit("FAIL: %s: the section %r has no rows" % (tab, name))
+            if name in HIDDEN_WHOLE:
+                continue
             if all(v in hidable for _, v, _ in section):
                 raise SystemExit("FAIL: %s: every row of the section %r can be hidden (row_shown): a GPU without them "
                                  "would show its title over nothing" % (tab, name))

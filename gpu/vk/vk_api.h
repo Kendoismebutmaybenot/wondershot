@@ -76,8 +76,8 @@ enum { HOS_OPT_WONDER_PLAYER_DAMAGE = 902, HOS_OPT_WONDER_ONLINE, HOS_OPT_WONDER
           Then 11 + Mario to Rosalina: the overalls' or trim's */
        HOS_OPT_WONDER_LOOK_COLOUR = 909, HOS_OPT_WONDER_LOOK_COLOUR_END = 925,
        /* + 16 * (0, 1, 2) + a colour as above: the second, third and fourth player's of that character */
-       HOS_OPT_WONDER_DUPLICATE_COLOUR = 926, HOS_OPT_WONDER_DUPLICATE_COLOUR_END = 974,
-       HOS_OPT_WONDER_SPEED_FACTOR = 975 };   /* (Super Speed: 2 to 10 times the normal speed) */
+       HOS_OPT_WONDER_DUPLICATE_COLOUR = 926, HOS_OPT_WONDER_DUPLICATE_COLOUR_END = 974 };
+enum { HOS_OPT_WONDER_SPEED_FACTOR = 975 };   /* (Super Speed: 2 to 10 times the normal speed) */
 /* Gameplay's vertical field of view, percent of the game's current angle; 100 is unchanged. */
 /* Walk mode and Walk speed use 49 and 50. */
 enum { HOS_OPT_FOV = 51 };
