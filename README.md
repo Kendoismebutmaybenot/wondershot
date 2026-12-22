@@ -15,8 +15,8 @@
 - **[AMD FSR upscaling](#amd-fsr-upscaling)**: FSR 3.1 is built in on Windows and Linux. FSR 4 is optional on supported GPUs: an AMD download on Windows or an included community Vulkan provider on Linux.
 - **PC Settings in the game's own Options menu**: display, graphics, performance, audio, controls, system and cheats, drawn in Wonder's style, from the world map's menu or the pause menu. Changes apply and save at once, and settings that need a restart ask for one when you leave.
 - **F1 / Insert or start and select** opens recomp settings in game.
-- **You can give each Yoshi a unique colour**, under Cheats in PC Settings or the Insert / F1 menu.
-- **Yoshi & Nabbit damage**, also available under cheats.
+- **Character customisation**: skins for Mario, Luigi, Peach, Daisy and Rosalina, any colour for each Toad and Yoshi, or your own custom colours. They carry over to power-ups, Wonder transformations, icons and standees.
+- **Offline cheats** for every local player: 99 Lives, Invincibility, Moon Jump, Super Speed (2x to 10x), Duplicate characters (each copy can have its own look) and Yoshi & Nabbit damage.
 
 ## Setup
 
@@ -81,7 +81,7 @@ If minigames repeatedly show connection warnings above 60 FPS, try a 60 FPS cap.
 
 ## Credits
 
-- **[SuperWonders](https://github.com/vfjoo888/SuperWonders)** by vfjoo888: the Switch 1 high-FPS camera, keep-jump, and [Dolphin Kick counter fixes](https://github.com/vfjoo888/SuperWonders/commit/da6861d1b181f95135df37be2641d2e9539d37c1), adapted for Switch 2 Edition. Wondershot's HDR and [SMAA 1x](https://github.com/vfjoo888/SuperWonders/commit/9f13bc9dbd3631a3cee6dbcda0daab5ece9658ae) build on the Switch 1 implementation.
+- **[SuperWonders](https://github.com/vfjoo888/SuperWonders)** by vfjoo888: the Switch 1 high-FPS camera, keep-jump, and [Dolphin Kick counter fixes](https://github.com/vfjoo888/SuperWonders/commit/da6861d1b181f95135df37be2641d2e9539d37c1), adapted for Switch 2 Edition. SuperWonders, by vfjoo888 and BelmanteGu, is also the base for the **Moon Jump**, **Invincibility** and **99 Lives** cheats. Wondershot's HDR and [SMAA 1x](https://github.com/vfjoo888/SuperWonders/commit/9f13bc9dbd3631a3cee6dbcda0daab5ece9658ae) build on the Switch 1 implementation.
 - **[SMAA 1x Ultra](https://github.com/iryoku/smaa)** by Jorge Jimenez et al. supplies the reference blend-weight algorithm and lookup tables.
 - **[Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot)** by MagicBeanDev: the foundation for Wondershot's recompiler, runtime, and renderer. See the [original Longshot README](docs/LONGSHOT_README.md) and [third-party directory](third_party/) for the projects Longshot builds on.
 - **[RenoDX](https://github.com/clshortfuse/renodx):** inspiration for the HDR approach.

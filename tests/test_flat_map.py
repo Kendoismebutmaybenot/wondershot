@@ -92,6 +92,9 @@ uint32_t view_level(const nvn_view* v) { return v->level; }
 uint32_t image_level(Texture*, uint32_t level) { return level + 1; }
 // (Wondershot) The PC Settings pictures' ids sit at the top of the handle range: random handles here never reach them.
 enum { MKWVK_PCM_ICON_TEXTURE = 0xFFFF0 };
+enum { MKWVK_SECOND_TEXTURE = 0x80000, MKWVK_SECOND_TEXTURE_IDS = 0x20000, MKWVK_SECOND_TEXTURE_END = 0xE0000 };
+bool texture_has_second(const Texture*) { return false; }
+Texture* texture_get_second(const nvn_tex*, const Texture*, int) { return nullptr; }
 constexpr int kPcIcons = 15;
 VkImageView pc_icon_view(int which) { note("pc_icon", (uint64_t)which); return VK_NULL_HANDLE; }
 '''

@@ -66,9 +66,18 @@ enum { HOS_OPT_WONDER_HDR_WINDOW = 900 };
    select) is loaded. Its menus stay SDR: the final copy clamps at SDR white and the grading is off. The game's menu art has values
    past 1.0 (its own HDR mode) that the 8-bit window clipped */
 enum { HOS_OPT_WONDER_MENU = 901 };
-/* (Wonder build) the Cheats tab's Yoshi & Nabbit damage (host/wonder_damage.c): 0 off, 1 one hit, 2 two hits, 3 three hits. And
-   HOS_OPT_WONDER_ONLINE, set by the host (nn_vi.c): 1 while online play is active, which locks the cheats */
-enum { HOS_OPT_WONDER_PLAYER_DAMAGE = 902, HOS_OPT_WONDER_ONLINE };
+/* (Wonder build) the Cheats tab's options (host/wonder_damage.c): Yoshi & Nabbit damage 0 off, 1 one hit, 2 two hits,
+   3 three hits; the remaining gameplay cheats are 0 off, 1 on. HOS_OPT_WONDER_ONLINE, set by the host (nn_vi.c), is 1
+   while Local Wireless or online play is active. All gameplay cheats lock. The damage preference is retained offline. */
+enum { HOS_OPT_WONDER_PLAYER_DAMAGE = 902, HOS_OPT_WONDER_ONLINE, HOS_OPT_WONDER_LIVES, HOS_OPT_WONDER_INVINCIBLE,
+       HOS_OPT_WONDER_MOON_JUMP, HOS_OPT_WONDER_DOUBLE_SPEED, HOS_OPT_WONDER_DUPLICATE_CHARACTERS,
+       /* + a character (0 Mario, Luigi, Peach, Daisy, Rosalina, Blue Toad, Yellow Toad, 7 Green Yoshi, Red, Yellow, 10 Light blue):
+          the main colour chosen for it, 0xRRGGBB; -1 the game's own, as every one but the Yoshis' is while playing online.
+          Then 11 + Mario to Rosalina: the overalls' or trim's */
+       HOS_OPT_WONDER_LOOK_COLOUR = 909, HOS_OPT_WONDER_LOOK_COLOUR_END = 925,
+       /* + 16 * (0, 1, 2) + a colour as above: the second, third and fourth player's of that character */
+       HOS_OPT_WONDER_DUPLICATE_COLOUR = 926, HOS_OPT_WONDER_DUPLICATE_COLOUR_END = 974,
+       HOS_OPT_WONDER_SPEED_FACTOR = 975 };   /* (Super Speed: 2 to 10 times the normal speed) */
 /* Gameplay's vertical field of view, percent of the game's current angle; 100 is unchanged. */
 /* Walk mode and Walk speed use 49 and 50. */
 enum { HOS_OPT_FOV = 51 };
@@ -208,8 +217,12 @@ enum { MKWVK_PCM_LIST = -1, MKWVK_PCM_SUBPAGE = 100 };
    own pages; MKWVK_PCM_CATEGORY_TEXTURE + n, the n-th category's row's on the category list; MKWVK_PCM_SWATCH_TEXTURE + v,
    the v-th Yoshi's colour row's, a square of its colour as it is now) are drawn with
    (host/wonder_pc_menu.c): the renderer's own images, never textures of the game's pool (its ids are far below) */
-enum { MKWVK_PCM_ICON_TEXTURE = 0xFFFF0, MKWVK_PCM_BLANK_TEXTURE = 0xFFFF1, MKWVK_PCM_CATEGORY_TEXTURE = 0xFFFF2,
-       MKWVK_PCM_CATEGORY_TEXTURES = 8, MKWVK_PCM_SWATCH_TEXTURE = MKWVK_PCM_CATEGORY_TEXTURE + MKWVK_PCM_CATEGORY_TEXTURES /* + a Yoshi (0..3): its colour now */ };
+enum { MKWVK_PCM_ICON_TEXTURE = 0xFFFE0, MKWVK_PCM_BLANK_TEXTURE = 0xFFFE1, MKWVK_PCM_CATEGORY_TEXTURE = 0xFFFE2,
+       MKWVK_PCM_CATEGORY_TEXTURES = 9, MKWVK_PCM_SWATCH_TEXTURE = MKWVK_PCM_CATEGORY_TEXTURE + MKWVK_PCM_CATEGORY_TEXTURES /* + a Yoshi (0..3), Blue or Yellow Toad (4, 5), the Custom skins' picker (6): its colour now */ };
+/* (Wonder) A texture id below MKWVK_SECOND_TEXTURE_IDS, plus this, plus 0, 1 or 2 times that: the same texture as the second,
+   third or fourth local player of one character wears it (host/wonder_second.c, gpu/vk/outfit_colour.h duplicate_look). Below
+   the pictures' ids above */
+enum { MKWVK_SECOND_TEXTURE = 0x80000, MKWVK_SECOND_TEXTURE_IDS = 0x20000, MKWVK_SECOND_TEXTURE_END = 0xE0000 };
 enum { MKWVK_PCM_HEADING, MKWVK_PCM_CHOICE, MKWVK_PCM_TOGGLE, MKWVK_PCM_SLIDER, MKWVK_PCM_ACTION, MKWVK_PCM_PAGE,
        MKWVK_PCM_LINE, MKWVK_PCM_TEXT, MKWVK_PCM_BINDINGS,
        MKWVK_PCM_BIND   /* a control of the Buttons and Keys page: Left and Right its column, confirm waits for its new input */ };

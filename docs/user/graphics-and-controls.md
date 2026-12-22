@@ -42,7 +42,7 @@ them, the DLSS rows where DLSS doesn't run, the HDR rows while HDR is off.
 
 ## Every setting
 
-Main settings are listed in menu order, followed by selected Debug and Cheats options. Some settings require a restart or only appear on supported hardware.
+Main settings are listed in menu order, followed by selected Debug, Cheats and Character customisation options. Some settings require a restart or only appear on supported hardware.
 
 | Tab | Option | Choices | Default |
 |---|---|---|---|
@@ -114,6 +114,21 @@ Main settings are listed in menu order, followed by selected Debug and Cheats op
 | Debug | Show console | Off or On (console on Windows, in-game log panel on Linux) | Off |
 |  | Threaded rendering | Auto, On, Off. Auto uses both threads with 6 or more cores, just the render thread with 4 or 5, and Off below that (after a restart). | Auto |
 | Cheats | Yoshi & Nabbit damage | Off, 1 hit, 2 hits | Off |
+|  | 99 Lives | Off or On (offline only, every local player; unavailable while playing online) | Off |
+|  | Invincibility | Off or On (offline only, every local player; unavailable while playing online) | Off |
+|  | Moon Jump | Off or On (offline only, every local player; unavailable while playing online) | Off |
+|  | Super Speed | Off or On (offline only, every local player; unavailable while playing online) | Off |
+|  | Speed | How many times the normal speed Super Speed is, 2x to 10x; shown while it is on | 2x |
+|  | Duplicate characters | Off or On (offline only, every local player; unavailable while playing online) | Off |
+| Character customisation | Mario skin | Default, White, Blue, Wario, Black, Green, Custom (the game's own look while playing online) | Default |
+|  | Luigi skin | Default, Orange, Pink, Light blue, White, Waluigi, Custom (the game's own look while playing online) | Default |
+|  | Peach skin | Default, Daisy, Red, Blue, Green, White, Custom (the game's own look while playing online) | Default |
+|  | Daisy skin | Default, Green, Pink, Blue, Red, Purple, White, Black, Custom (the game's own look while playing online) | Default |
+|  | Rosalina skin | Default, Pink, Yellow, Green, Red, Purple, Black, White, Custom (the game's own look while playing online) | Default |
+|  | Part | Custom skin colours, shown while a skin is set to Custom: which character's hat and shirt, overalls, dress or trim, then its preset, hex colour, hue, saturation and brightness (unavailable while playing online) | The game's colours |
+|  | Different colours for duplicates | Off or On: with Duplicate characters, the second, third and fourth local player of one character each wear another skin or colour (the game's own look while playing online) | On |
+|  | Blue Toad colour | Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (unavailable while playing online) | Off |
+|  | Yellow Toad colour | Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (unavailable while playing online) | Off |
 
 For a live preview while adjusting Custom HUD placement, use the compact menu. Right Shift switches to it by default.
 

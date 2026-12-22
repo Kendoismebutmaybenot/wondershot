@@ -57,6 +57,53 @@ int main() {
     assert(one(0, Skin, 0xaa5528, 0xff60b0) == 0xaa5528);  // (Green's brown shoes)
     assert(one(3, Skin, 0x783296, 0xff60b0) == 0x783296);  // (Light blue's purple shoes)
     assert(one(1, Standee, 0xa4604f, 0x3499d0) == 0xa4604f);   // (the Goomba)
+    for (Kind k : {Board, Plain}) assert(one(1, k, 0x603738, 0x2848c8) == 0x603738);
+    assert(one(2, Face, 0x8b7634, 0x303038) != 0x8b7634);
+    for (int v : {1, 3}) {   // Jump forms: turquoise corner and red mouth stay, even with a dark body
+        std::vector<uint8_t> img(9 * 9 * 4, 255);
+        auto set = [&](int i, uint32_t c) {
+            img[4 * i] = c >> 16, img[4 * i + 1] = c >> 8, img[4 * i + 2] = c;
+        };
+        set(0, 0x18a9c2);
+        set(40, 0x450f0f);
+        set(76, v == 1 ? 0x782a20 : 0x246072);
+        const auto original = img;
+        recolour(img.data(), 9, 9, v, Skin, 0x303038);
+        for (int i : {0, 40, 76})
+            assert(std::equal(img.begin() + 4 * i, img.begin() + 4 * i + 4, original.begin() + 4 * i) == (i != 76));
+    }
+    {   // on a black portrait the nose highlight loses its green tint, but the same pale colour elsewhere stays
+        std::vector<uint8_t> img(300 * 300 * 4, 255);
+        const int nose = (92 * 300 + 177) * 4;
+        for (int i : {0, nose}) img[i] = 230, img[i + 1] = 250, img[i + 2] = 226;
+        recolour(img.data(), 300, 300, 0, Portrait, 0x303038);
+        assert(img[0] == 230 && img[1] == 250 && img[nose] > 160 && img[nose] == img[nose + 1]);
+    }
+    {   // The HUD iris stays blue. The body beside it takes the chosen colour.
+        uint8_t img[] = {30, 208, 251, 255, 80, 175, 242, 255, 255, 255, 255, 255, 30, 208, 251, 255, 30, 208, 251, 255};
+        recolour(img, 5, 1, 3, Icon, 0xff78b4);
+        assert(img[0] > img[2] && img[4] == 80 && img[5] == 175 && img[6] == 242);
+    }
+    {   // Yellow's ball eyelid has a darker, warmer line and no shoe soles.
+        uint8_t img[] = {205, 184, 39, 255, 139, 118, 52, 255};
+        recolour(img, 2, 1, 2, Skin, 0x2848c8);
+        assert(img[2] > img[6] && img[6] > img[4]);
+    }
+    for (int v = 0; v < kVariants; v++) {
+        const uint32_t brow[] = {0x112a11, 0x73503c, 0x8b7739, 0x3b4877};
+        std::vector<uint8_t> img(20 * 20 * 4, 255);
+        auto set = [&](int x, uint32_t c) {
+            uint8_t* p = &img[(10 * 20 + x) * 4];
+            p[0] = c >> 16, p[1] = c >> 8, p[2] = c;
+        };
+        set(9, kDefault[v]);
+        set(10, brow[v]);
+        set(13, navy);
+        recolour(img.data(), 20, 20, v, Board, 0xff78b4);
+        const uint8_t* p = &img[(10 * 20 + 10) * 4];
+        assert(p[0] > p[1] && p[2] > p[1] && p[4] == 255 && p[12] == 28 && p[14] == 80);
+    }
+    assert(portrait_sole(250, 770) && portrait_sole(275, 825));
     // dark and grey colours stay so on texels brighter and purer than the Yoshi's own (the menus' pictures)
     const uint32_t art[kVariants] = {0x40d208, 0xf05848, 0xebdc0a, 0x40b4ff};
     for (int v = 0; v < kVariants; v++) {
@@ -81,11 +128,13 @@ int main() {
         for (int y = 8; y < 20; y++)
             for (int x = 8; x < 20; x++) set(x, y, 0xfde42d);
         for (int x = 0; x < n; x++) set(x, 28, 0xfde42d);
+        set(24, 28, 0x29b233);   // the same thin line at the edge of a green shoe is the heel
         recolour(img.data(), n, n, 2, Standee, 0x3499d0);
         auto at = [&](int x, int y) { const uint8_t* p = &img[(y * n + x) * 4]; return (uint32_t)p[0] << 16 | p[1] << 8 | p[2]; };
         assert(at(13, 13) == 0xfde42d);
         assert((at(2, 2) & 255) > 128);
         assert((at(13, 28) & 255) > 128);
+        assert(at(23, 28) == 0xfde42d);
     }
 
     // one Yoshi's colour is its own; reset takes only it back

@@ -192,7 +192,13 @@ void register_texture_copy(int id, const nvn_tex& tex, const nvn_view* v) {
     lk.unlock();
     texture_ahead_registered(tex);
 }
+/// (Wonder) The game's own texture id of one bound for a character's second to fourth player (vk_api.h MKWVK_SECOND_TEXTURE): the
+/// same registration
+static int own_texture_id(int id) {
+    return id >= MKWVK_SECOND_TEXTURE && id < MKWVK_SECOND_TEXTURE_END ? (id - MKWVK_SECOND_TEXTURE) % MKWVK_SECOND_TEXTURE_IDS : id;
+}
 uint32_t texture_slot_version(int id) {
+    id = own_texture_id(id);
     return id >= 0 && id < kSlotVersions ? slot_versions[id].load(std::memory_order_acquire) : 0;
 }
 uint64_t registrations_generation() {
@@ -251,6 +257,7 @@ void registrations_window_formats(const uint64_t* gpus, const int32_t* formats, 
     if (bumped) reg_gen++;   // (after the slots' versions: the note at reg_gen)
 }
 bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
+    id = own_texture_id(id);
     std::lock_guard lk(reg_mu);
     if (id < 0 || (size_t)id >= tex_regs.size() || !tex_regs[id].ok) return false;
     const TexReg& r = tex_regs[id];

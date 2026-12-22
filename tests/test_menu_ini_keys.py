@@ -126,6 +126,12 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "sharpness": "&opts.sharpness",
     "show_console": "&opts.show_console",
     "show_startup_splash": "&opts.show_startup_splash",
+    "skin_daisy": "&g_skin[Daisy]",
+    "skin_luigi": "&g_skin[Luigi]",
+    "skin_mario": "&g_skin[Mario]",
+    "skin_peach": "&g_skin[Peach]",
+    "skin_rosalina": "&g_skin[Rosalina]",
+    "skin_duplicates": "&g_duplicates",
     "skip_opening": "&opts.skip_opening",
     "skip_title_screen": "&opts.skip_title",
     "sprint": "&opts.sprint",
@@ -145,7 +151,13 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "vsync": "&opts.vsync",
     "walk_mode": "&opts.walk_mode",
     "walk_speed": "&opts.walk_speed",
+    "wonder_99_lives": "&opts.wonder_lives",
+    "wonder_double_movement_speed": "&opts.wonder_double_speed",
+    "wonder_super_speed_factor": "&opts.wonder_speed_factor",
+    "wonder_duplicate_characters": "&opts.wonder_duplicate_characters",
+    "wonder_invincibility": "&opts.wonder_invincibility",
     "wonder_model": "&opts.wonder_model",
+    "wonder_moon_jump": "&opts.wonder_moon_jump",
     "wonder_quality": "&opts.wonder_quality",
     "wonder_renderer": "&opts.wonder_renderer",
     "write-backs_line": "&opts.fps_dev_show[10]",
@@ -161,7 +173,7 @@ def fail(message):
 # Page navigation and palette controls aren't saved as settings. Yoshi's colours
 # are stored by yoshi_save() as hex values, not as the derived sliders/preset.
 TRANSIENT_VALUES = {"&opts.ctl_player", "&opts.wonder_motion", "&enabled[V]",
-                    "&sliders[V][0]", "&sliders[V][1]", "&sliders[V][2]", "&preset[V]"}
+                    "&sliders[V][0]", "&sliders[V][1]", "&sliders[V][2]", "&preset[V]", "&g_skin_part"}
 
 
 def module_saved():

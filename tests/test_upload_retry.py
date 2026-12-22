@@ -71,7 +71,7 @@ def main():
     taken = touch.index("from_memory_taken = true;")
     if touch.index("evicted_from_memory.erase(e);") > taken or taken > touch.index("const bool up_ok = upload("):
         raise SystemExit("FAIL: an evicted texture's memory entry, taken before a failed upload, is not noted to be put back")
-    inner = block(src, "bool upload_inner(Texture& tex, const Ranges* dirty, bool bandage) {")
+    inner = block(src, "bool upload_inner(Texture& tex, const Ranges* dirty, bool bandage, uint32_t look) {")
     if "if (upload_never(tex)) return false;" not in inner:
         raise SystemExit("FAIL: upload_inner and the retry do not share the test for an image no upload takes")
     print("PASS: a texture whose upload failed waits 30 frames and is tried again with what it had to take; whatever its kind")

@@ -212,6 +212,9 @@ static uint64_t pcm_part_pane(Ctx *c, uint64_t part, const char *name) {
     const uint64_t layout = recomp_load64(c, part + 0x20);
     return pcm_ptr_ok(layout) ? pcm_pane(c, recomp_load64(c, layout + 0x18), name, 0) : 0;
 }
+uint64_t hos_pcm_part_pane(Ctx *c, uint64_t part, const char *name) {   /* (host/wonder_second.c: a life counter's face) */
+    return pcm_ptr_ok(part) ? pcm_part_pane(c, part, name) : 0;
+}
 static void pcm_show(Ctx *c, uint64_t part, const char *name, int shown) {
     const uint64_t pane = pcm_part_pane(c, part, name);
     if (!pane) return;
@@ -370,8 +373,9 @@ uint64_t hos_pcm_icon_slot(Ctx *c, uint64_t material, uint64_t slot) {
 
 /* The icon a page's row shows (MKWVK_PCM_*_TEXTURE): a Yoshi's colour row a square of its colour, any other none */
 static uint32_t pcm_row_tex(const MkwVkPcItem *it) {
-    static const char *const yoshis[] = {"yoshi_green_hex", "yoshi_red_hex", "yoshi_yellow_hex", "yoshi_blue_hex"};
-    for (int v = 0; v < 4; v++)
+    static const char *const yoshis[] = {"yoshi_green_hex", "yoshi_red_hex", "yoshi_yellow_hex", "yoshi_blue_hex",
+                                         "toad_blue_hex", "toad_yellow_hex", "skin_custom_hex"};
+    for (int v = 0; v < 7; v++)
         if (!strcmp(it->key, yoshis[v])) return MKWVK_PCM_SWATCH_TEXTURE + (uint32_t)v;
     return MKWVK_PCM_BLANK_TEXTURE;
 }
@@ -820,7 +824,7 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
         !(item.flags & MKWVK_PCM_GREY)) {   /* (a text row: typed in the text window the game's own text entry uses) */
         pcm_sound(c, screen, PCM_SND_DECIDE);
         char typed[256];
-        const int hex = !strncmp(item.key, "yoshi_", 6);
+        const int hex = !strncmp(item.key, "yoshi_", 6) || !strncmp(item.key, "toad_", 5);
         const int max_chars = hex ? 7 : !strcmp(item.key, "wonder_online_name") ? 32 : 64;
         if (hos_text_input(item.label, item.note, item.raw ? item.value : "", max_chars, hex, typed, sizeof typed)) {
             const int did = rx_pc_menu_text(pcm_page, at, typed);

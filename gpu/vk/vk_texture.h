@@ -78,6 +78,10 @@ struct Texture {
     uint64_t written_back_hash = 0; // (its memory's hash after that write-back: still its own texels there, or the CPU's since)
     uint64_t verify_hash = 0;      // (RX_VK_VERIFY_DIM: its guest memory's hash when last uploaded)
     int16_t yoshi = -1;            // (Wonder) a Yoshi texture: its place in yoshi_textures.h, -1 not one
+    int16_t outfit = -1;           // (Wonder) a Mario, Luigi, Peach, Daisy or Toad texture: its place in outfit_textures.h, -1 not one
+    uint8_t second = 0;            // (Wonder: the image a character's second, third or fourth player (1, 2, 3) is drawn with, beside the usual one)
+    int yoshi_paint = -1;          // (the body colour it was last uploaded with, -1 the game's)
+    uint32_t outfit_look = 0;      // (outfit_colour::look() it was last uploaded with)
     int8_t wonder_bandage = -1;   // Exact gameplay face albedo, -1 for other textures.
     bool wonder_bandage_shown = false;
     uint32_t yoshi_serial = 0;     // (the player's Yoshi colours it was last uploaded with: yoshi_colour::g_serial)
@@ -164,6 +168,11 @@ std::unique_ptr<OutputTrialBacking> output_probe_backing(const nvn_tex* targets,
                                                         unsigned& made, uint64_t& bytes);
 void take_output_trial_image(const nvn_tex* t, const VkImageCreateInfo& shape, VkImage& image, VmaAllocation& allocation);
 Texture* texture_get(const nvn_tex* t, bool for_sampling);
+/// (Wonder) A coloured texture as that character's second, third or fourth player (1, 2, 3) wears it: an image of its own beside
+/// `usual`, texture_get's
+Texture* texture_get_second(const nvn_tex* t, const Texture* usual, int which);
+/// (Wonder) This texture can look different on another player of the same character
+bool texture_has_second(const Texture* tex);
 /// (longshot, RX_VK_TEX_AHEAD: texture_ahead.h) Textures made and uploaded before their first draw, while the frames are
 /// light. The host's announcements: a texture the game made, and one it released (any thread)
 void texture_ahead_made(const nvn_tex* t);

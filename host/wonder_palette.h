@@ -1,43 +1,18 @@
-/* Switch 2 Wonder: these material RGB controls are separate from the spike and glow textures. */
+/* The Wonder transformations in the chosen character colours: what of them is no texture (host/wonder_palette.c). */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
-#include <math.h>
 
-#define WONDER_MORPH_PATH "content:/Effect/WonderTransformHoppinYoshi.Nin_Ounce_NVN2.esetb.byml.zs"
-#define WONDER_MORPH_SIZE 848660u
-#define WONDER_MORPH_INPUT_LIMIT (512u * 1024u)
-uint8_t *hos_wonder_morph_frame(const char *guest, const void *compressed, size_t n, size_t *result_size);
-
-static inline float wonder_morph_linear(unsigned char v) {
-    const float c = (float)v / 255.0f;
-    return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
-}
-
-static inline unsigned wonder_morph_apply(void *data, size_t n, const int rgb[4]) {
-    if (!data || n != WONDER_MORPH_SIZE) return 0;
-    const unsigned char magic[] = {0x59,0x42,5,0,16,0,0,0,48,0,0,0,232,242,12,0};
-    if (memcmp(data, magic, sizeof magic)) return 0;
-    unsigned char *p = data;
-    uint64_t h = UINT64_C(14695981039346656037);
-    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * UINT64_C(1099511628211);
-    if (h != UINT64_C(0x48cd2c75b3eaa5fc)) return 0;
-    /* Green uses the first material colour slot. Red, Yellow and Blue use the second;
-       the unused Green slot remains stock black. Only Red is visually confirmed. */
-    static const size_t offsets[4] = {0x131e8, 0x1e2f8, 0x293f8, 0x80f8};
-    static const float energy[4] = {.615f, .623f, .648f, .631f};
-    unsigned changed = 0;
-    for (unsigned v = 0; v < 4; ++v) {
-        if (rgb[v] < 0 || (unsigned)rgb[v] > 0xffffffu) continue;
-        const unsigned c = (unsigned)rgb[v];
-        const float tint[3] = {
-            energy[v] * wonder_morph_linear(c >> 16),
-            energy[v] * wonder_morph_linear((c >> 8) & 255u),
-            energy[v] * wonder_morph_linear(c & 255u)
-        };
-        memcpy(p + offsets[v], tint, sizeof tint);
-        changed |= 1u << v;
-    }
-    return changed;
-}
+#define WONDER_MATERIAL_INPUT_LIMIT (8u * 1024u * 1024u)   /* (a compressed file's size; the largest is a ghost's model) */
+/* A transformation's model, material animation or effect file (wonder_material_colours.h): whether `guest` is one, and it in the
+   colours chosen now (a new zstd frame to free; NULL when nothing was chosen, or the file is not the supported game's) */
+int hos_wonder_material_file(const char *guest);
+uint8_t *hos_wonder_material_frame(const char *guest, const void *compressed, size_t n, size_t *result_size);
+/* `own`, a value (linear RGB) that shows a character's colour `from` (0xRRGGBB, sRGB), as it would be with the colour `to`:
+   as bright beside it. Not so bright that a white glares where the game has a red */
+void wonder_material_tint(const float own[3], uint32_t from, uint32_t to, float out[3]);
+/* Which of a character's colours (HOS_OPT_WONDER_LOOK_COLOUR's order) a transformation's effect file has at the place `at`, -1
+   none. `effect` is the name in the file's own header, of which it keeps 32 letters */
+int wonder_effect_role(const char *effect, uint32_t at);
+/* The main colour each look replaces, by HOS_OPT_WONDER_LOOK_COLOUR's order */
+extern const uint32_t wonder_look_own[];

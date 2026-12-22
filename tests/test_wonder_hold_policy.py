@@ -52,6 +52,7 @@ static uint32_t recomp_load32(Ctx *ctx, uint64_t addr) {
 }
 static volatile int wonder_online_hold;
 void rx_option_set(int id, int value) { (void)id; (void)value; }
+void hos_wonder_cheats_clear(void) {}
 #define GP(a) ((void *)(guest + (a)))
 #define MOD 0x1000u
 static int64_t now = 1000000000LL;

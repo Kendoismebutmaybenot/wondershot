@@ -1,5 +1,5 @@
 """Draws the PC Settings row's icon (an original drawing of a desktop PC: a monitor, a tower and a keyboard) and one for each
-of PC Settings' categories (Display, Graphics, Performance, Audio, Controls, System, Cheats, Profile, in the order of
+of PC Settings' categories (Display, Graphics, Performance, Audio, Controls, System, Cheats, Character customisation, Profile, in the order of
 gpu/vk/pc_settings_layout.h), all in the style of the Options list's own icons (one flat shape, its details cut out), and
 writes them as gpu/vk/pc_settings_icon.h: 80x80 coverage bytes, which the renderer gives the rows' icon pictures in place of
 the game's (host/wonder_pc_menu.c, hos_pcm_icon_slot). The game tints them as its own icons.
@@ -176,6 +176,18 @@ def icon_cheats():
     return c.done()
 
 
+def icon_character():
+    """a T-shirt with a star"""
+    c = Canvas()
+    c.poly([(27, 12), (53, 12), (72, 24), (64, 40), (55, 35), (55, 70), (25, 70), (25, 35), (16, 40), (8, 24)])
+    c.disc(40, 11, 8, 0)
+    star = [(40 + r * dx, 46 + r * dy) for r, dx, dy in (
+        (12, 0, -1), (5, .588, -.809), (12, .951, -.309), (5, .951, .309), (12, .588, .809),
+        (5, 0, 1), (12, -.588, .809), (5, -.951, .309), (12, -.951, -.309), (5, -.588, -.809))]
+    c.poly(star, 0)
+    return c.done()
+
+
 def icon_profile():
     """A head and shoulders silhouette, readable at the smallest menu scale."""
     c = Canvas()
@@ -185,7 +197,7 @@ def icon_profile():
     return c.done()
 
 
-CATEGORY_ICONS = (icon_display, icon_graphics, icon_performance, icon_audio, icon_controls, icon_system, icon_cheats, icon_profile)
+CATEGORY_ICONS = (icon_display, icon_graphics, icon_performance, icon_audio, icon_controls, icon_system, icon_cheats, icon_character, icon_profile)
 
 
 def main():

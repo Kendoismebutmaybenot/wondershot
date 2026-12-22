@@ -51,6 +51,7 @@ FIXTURE = r'''
 #include "upscaler_rows.h"
 #include "auto_settings.h"
 #include "menu_restart.h"
+#include "wonder_cheats.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -66,6 +67,7 @@ FIXTURE = r'''
 #include <vector>
 #include "gpu_choice.h"
 #include "monitor_choice.h"
+using namespace mkwvk;
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX

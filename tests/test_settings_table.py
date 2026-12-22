@@ -20,9 +20,10 @@ PAGE = (ROOT / "docs" / "user" / "graphics-and-controls.md").read_text(encoding=
 ACTIONS = {"Restart", "Quit"}
 
 PAGES = {"GRAPHICS": "graphics", "AUDIO": "audio", "GAMEPLAY": "gameplay", "CONTROLS": "controls", "PAGE": "controls_page",
-         "NFC": "nfc", "DEBUG": "debug", "CHEATS": "cheats"}
+         "NFC": "nfc", "DEBUG": "debug", "CHEATS": "cheats", "CHARACTER": "character"}
 TABLE_TABS = {"Graphics": "GRAPHICS", "Audio": "AUDIO", "Gameplay": "GAMEPLAY", "Controls": "CONTROLS",
-              "Controls page": "PAGE", "NFC": "NFC", "Debug": "DEBUG", "Cheats": "CHEATS"}
+              "Controls page": "PAGE", "NFC": "NFC", "Debug": "DEBUG", "Cheats": "CHEATS",
+              "Character customisation": "CHARACTER"}
 CXX = "g++"
 
 
@@ -51,7 +52,7 @@ def table_lines(include_extra=False):
     for cells in rows:
         tab = cells[0] or tab
         cells[0] = TABLE_TABS[tab]
-    return [cells for cells in rows if include_extra or cells[0] not in {"DEBUG", "CHEATS"}]
+    return [cells for cells in rows if include_extra or cells[0] not in {"DEBUG", "CHEATS", "CHARACTER"}]
 
 
 class SettingsTableTests(unittest.TestCase):
@@ -73,11 +74,38 @@ class SettingsTableTests(unittest.TestCase):
                 "Auto, On, Off. Auto uses both threads with 6 or more cores, just the render thread with 4 or 5, "
                 "and Off below that (after a restart).", "Auto"),
             ("CHEATS", "Yoshi & Nabbit damage"): ("Off, 1 hit, 2 hits", "Off"),
+            ("CHEATS", "99 Lives"): ("Off or On (offline only, every local player; unavailable while playing online)", "Off"),
+            ("CHEATS", "Invincibility"): ("Off or On (offline only, every local player; unavailable while playing online)", "Off"),
+            ("CHEATS", "Moon Jump"): ("Off or On (offline only, every local player; unavailable while playing online)", "Off"),
+            ("CHEATS", "Super Speed"): (
+                "Off or On (offline only, every local player; unavailable while playing online)", "Off"),
+            ("CHEATS", "Speed"): ("How many times the normal speed Super Speed is, 2x to 10x; shown while it is on", "2x"),
+            ("CHEATS", "Duplicate characters"): (
+                "Off or On (offline only, every local player; unavailable while playing online)", "Off"),
+            ("CHARACTER", "Blue Toad colour"): (
+                "Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (unavailable while playing online)", "Off"),
+            ("CHARACTER", "Yellow Toad colour"): (
+                "Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (unavailable while playing online)", "Off"),
+            ("CHARACTER", "Mario skin"): (
+                "Default, White, Blue, Wario, Black, Green, Custom (the game's own look while playing online)", "Default"),
+            ("CHARACTER", "Luigi skin"): (
+                "Default, Orange, Pink, Light blue, White, Waluigi, Custom (the game's own look while playing online)", "Default"),
+            ("CHARACTER", "Peach skin"): (
+                "Default, Daisy, Red, Blue, Green, White, Custom (the game's own look while playing online)", "Default"),
+            ("CHARACTER", "Daisy skin"): (
+                "Default, Green, Pink, Blue, Red, Purple, White, Black, Custom (the game's own look while playing online)", "Default"),
+            ("CHARACTER", "Rosalina skin"): (
+                "Default, Pink, Yellow, Green, Red, Purple, Black, White, Custom (the game's own look while playing online)", "Default"),            ("CHARACTER", "Part"): (
+                "Custom skin colours, shown while a skin is set to Custom: which character's hat and shirt, overalls, dress or trim, then its "
+                "preset, hex colour, hue, saturation and brightness (unavailable while playing online)", "The game's colours"),
+            ("CHARACTER", "Different colours for duplicates"): (
+                "Off or On: with Duplicate characters, the second, third and fourth local player of one character each wear another skin "
+                "or colour (the game's own look while playing online)", "On"),
         }
-        extras = [cells for cells in table_lines(include_extra=True) if cells[0] in {"DEBUG", "CHEATS"}]
+        extras = [cells for cells in table_lines(include_extra=True) if cells[0] in {"DEBUG", "CHEATS", "CHARACTER"}]
         self.assertEqual({(tab, name): (choices, default) for tab, name, choices, default in extras}, expected)
         self.assertEqual(len(extras), len(expected), "duplicate documentation rows")
-        self.assertLessEqual(expected.keys(), set(menu_rows("DEBUG|CHEATS")))
+        self.assertLessEqual(expected.keys(), set(menu_rows("DEBUG|CHEATS|CHARACTER")))
 
     def test_every_line_has_its_four_cells_and_a_default(self):
         for cells in table_lines(include_extra=True):

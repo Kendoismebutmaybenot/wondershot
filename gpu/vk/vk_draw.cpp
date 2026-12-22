@@ -42,7 +42,7 @@
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
 #include "pc_settings_icon.h"   // (Wondershot: the PC Settings row's icon)
-#include "yoshi_colour.h"       // (Wondershot: the PC Settings Yoshi colour rows' swatches)
+#include "menu/yoshi.h"         // (Wondershot: the PC Settings Yoshi and Toad colour rows' swatches)
 #include "vk_draw.h"
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
@@ -3887,7 +3887,7 @@ bool log_img_wanted(uint64_t key) {   // (longshot) RX_VK_LOG_IMG=<key prefix,..
 // colour rows' swatches (MKWVK_PCM_SWATCH_TEXTURE + v: a rounded square of that Yoshi's colour now, uploaded again in the
 // recording that first draws it after the colour changes)
 constexpr int kPcSwatch = 2 + pcs_icon::kCategoryCount;
-constexpr int kPcIcons = kPcSwatch + yoshi_colour::kVariants;
+constexpr int kPcIcons = kPcSwatch + kColourPickers;
 static_assert(pcs_icon::kCategoryCount == MKWVK_PCM_CATEGORY_TEXTURES, "a category icon for each category texture id");
 static_assert(MKWVK_PCM_ICON_TEXTURE + kPcSwatch == MKWVK_PCM_SWATCH_TEXTURE, "the swatches' ids follow the categories'");
 VkImageView pc_icon_view(int which) {
@@ -3904,8 +3904,8 @@ VkImageView pc_icon_view(int which) {
     const int yoshi = which >= kPcSwatch ? which - kPcSwatch : -1;
     uint32_t rgb = 0;
     if (yoshi >= 0) {
-        const int own = yoshi_colour::custom(yoshi);
-        rgb = own >= 0 ? (uint32_t)own : yoshi_colour::kDefault[yoshi];
+        const int own = picker_colour(yoshi);
+        rgb = own >= 0 ? (uint32_t)own : picker_default(yoshi);
     }
     VkImageView& view = views[which];
     if (view && (yoshi < 0 || rgb == made_rgb[which])) return view;
@@ -4013,9 +4013,16 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
     VkImageView view = VK_NULL_HANDLE;
     Texture* tex = nullptr;
     uint32_t level = 0;
+    bool keep = true;
     const bool known = texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view);
     if (known) {
         tex = texture_get(&t, use == ViewUse::Sample || use == ViewUse::Storage);
+        // (Wonder: the model of a character's second to fourth player. Only a coloured texture has another look, the rest are shared)
+        const uint32_t id = handle & 0xFFFFF;
+        if (tex && use == ViewUse::Sample && id >= MKWVK_SECOND_TEXTURE && id < MKWVK_SECOND_TEXTURE_END && texture_has_second(tex)) {
+            if (Texture* own = texture_get_second(&t, tex, 1 + (int)((id - MKWVK_SECOND_TEXTURE) / MKWVK_SECOND_TEXTURE_IDS))) tex = own;
+            else keep = false;   // (put off to the next frame: the usual look until then)
+        }
         if (tex) view = texture_view(tex, &t, has_view ? &v : nullptr, want, use, &last_view_format, storage_as);
         if (tex) level = image_level(tex, has_view ? view_level(&v) : 0);
     }
@@ -4032,7 +4039,7 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
                      has_view && v.set_format ? v.format : 0, has_view && v.set_target ? v.target : -1, (int)want, (int)use);
         }
     }
-    handle_hits()[key] = {view, tex, dgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage};
+    if (keep) handle_hits()[key] = {view, tex, dgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage};
     if (tex_out) *tex_out = tex;
     if (level_out) *level_out = level;
     return view;

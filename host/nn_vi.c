@@ -452,13 +452,17 @@ void hos_wonder_event_tick(void) {
 
     __atomic_store_n(&wonder_event_at, hos_now_ns(), __ATOMIC_RELAXED);
 }
-/* (Wonder) Local Wireless in use (a Bellabel Park room, from nn::ldn::Initialize to Finalize: host/nn_wonder_ldn.c): holds
-   the vsync event at 60 Hz (vsync_main above). The frame rate stays the player's. */
+/* (Wonder) Local Wireless in use (a Bellabel Park room, from the room task's socket setup or nn::ldn::Initialize to
+   Finalize: host/nn_wonder_ldn.c): holds the vsync event at 60 Hz (vsync_main above), locks and clears the offline
+   cheats before any networking starts, and keeps their options file cleared. The frame rate stays the player's otherwise. */
 void hos_wonder_online_room(int active) {
+    active = active != 0;
     if (active == wonder_online_hold) return;
     wonder_online_hold = active;
     void rx_option_set(int id, int value);
-    rx_option_set(HOS_OPT_WONDER_ONLINE, active);   /* (the Cheats tab locks) */
+    void hos_wonder_cheats_clear(void);
+    if (active) hos_wonder_cheats_clear();   /* (only this host's cheat tracking: no game/player state) */
+    rx_option_set(HOS_OPT_WONDER_ONLINE, active);   /* (both menus lock; nonzero clears and persists options off) */
     hos_log("vi: Local Wireless %s", active ? "in use" : "stopped");
 }
 int hos_wonder_online_now(void) { return wonder_online_hold; }
@@ -1882,7 +1886,7 @@ void hos_vi_native_presented(const int64_t phases[4]) {
     present_trace(n, now, phases);
     {   /* (hookshot) the mods' cheats that are on, once a presented frame (host/cheats.c) */
         void hos_cheats_frame(void);
-        hos_cheats_frame();
+        if (!hos_wonder_online_now()) hos_cheats_frame();
     }
     {   /* HOS_MKW_INTERVAL=<0|1|2>: the interval MKW's pacer is held at, through its own override (+0x210, any
            non-zero value is used as the interval): 1 (the default): a steady 60 fps; 2: 30; 0: the game's choice,

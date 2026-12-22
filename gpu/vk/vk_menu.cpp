@@ -86,6 +86,7 @@
 #include "menu/yoshi.h"   // (the Yoshi colour rows', used here: their hex fields, swatch and line of the options file)
 #include "auto_settings.h"
 #include "menu_restart.h"
+#include "wonder_cheats.h"   // (Wonder's offline cheat availability and lockout clearing)
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
 #include "pc_settings_layout.h"   // (Wondershot: PC Settings, the game's own Options menu's page: pc_menu_*)
@@ -136,8 +137,9 @@ enum MenuTab {
     TAB_DEBUG = 6,   // (the OoT debug tools, a tab of their own)
     TAB_ONLINE = 7,
     TAB_CHEATS = 8,  // (Wonder: gpu/vk/menu/cheats.cpp)
-    TAB_PROFILE = 9,
-    TAB_COUNT = 10,
+    TAB_CHARACTER = 9,   // (Wonder: the skins and colours, gpu/vk/menu/skins.cpp and yoshi.cpp)
+    TAB_PROFILE = 10,
+    TAB_COUNT = 11,
     TAB_MOTION = TAB_COUNT,   // (longshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
     TAB_FPS_DEV = TAB_MOTION + 1,   // (longshot: not a tab either, the FPS counter's Dev lines page, from the Gameplay tab)
@@ -428,9 +430,9 @@ constexpr int kCoreRows = sizeof core::rows / sizeof core::rows[0];
 const char* (ini_key)(const Row& r);   // (spelled apart from its definition: the checks cut that by its text)
 /// The model's page for each MenuTab: the strip's tabs, then the pages a row opens
 const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    "controls",     "nfc",
-                                           "mods",     "debug", "online", "cheats", "profile", "motion",      "fps_details",  "controls_page"};
+                                           "mods",     "debug", "online", "cheats", "character", "profile", "motion",      "fps_details",  "controls_page"};
 const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
-                                              "Mods",     "Debug", "Online", "Cheats", "Profile", "Motion",   "FPS counter details", "Controls"};
+                                              "Mods",     "Debug", "Online", "Cheats", "Character customisation", "Profile", "Motion",   "FPS counter details", "Controls"};
 int page_tab(const char* id);   // (a page's MenuTab by its id: below)
 // (rows modules describe, headings included; past it a row is left out, and logged. Every row is a module's: 110 of them
 // when the last moved, so room to grow; tests/test_menu_module_slots.py keeps the menu within it)
@@ -1761,8 +1763,10 @@ const FieldRow field_rows[] = {{"Custom output size", &output_field, output_fiel
 // (the Yoshi colours' hex fields, one a Yoshi: module rows, told apart by their key)
 bool hex_char(char c) { return c == '#' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 const char* hex_pad_chars(const TextField&) { return "0123456789ABCDEF"; }
-TextField yoshi_fields[yoshi_colour::kVariants] = {{{}, 0, 0, 7, hex_char, hex_pad_chars}, {{}, 0, 0, 7, hex_char, hex_pad_chars},
-                                                   {{}, 0, 0, 7, hex_char, hex_pad_chars}, {{}, 0, 0, 7, hex_char, hex_pad_chars}};
+TextField yoshi_fields[kColourPickers] = {{{}, 0, 0, 7, hex_char, hex_pad_chars}, {{}, 0, 0, 7, hex_char, hex_pad_chars},
+                                                   {{}, 0, 0, 7, hex_char, hex_pad_chars}, {{}, 0, 0, 7, hex_char, hex_pad_chars},
+                                                   {{}, 0, 0, 7, hex_char, hex_pad_chars}, {{}, 0, 0, 7, hex_char, hex_pad_chars},
+                                                   {{}, 0, 0, 7, hex_char, hex_pad_chars}};
 template <int V> const char* yoshi_field_apply() {
     int rgb = -1;
     if (yoshi_fields[V].len && !yoshi_parse(yoshi_fields[V].text, &rgb)) return "Type six hex digits, like FF60B0.";
@@ -1770,9 +1774,11 @@ template <int V> const char* yoshi_field_apply() {
     save();
     return nullptr;
 }
-const FieldRow yoshi_field_rows[yoshi_colour::kVariants] = {
+const FieldRow yoshi_field_rows[kColourPickers] = {
     {nullptr, &yoshi_fields[0], yoshi_field_apply<0>}, {nullptr, &yoshi_fields[1], yoshi_field_apply<1>},
-    {nullptr, &yoshi_fields[2], yoshi_field_apply<2>}, {nullptr, &yoshi_fields[3], yoshi_field_apply<3>}};
+    {nullptr, &yoshi_fields[2], yoshi_field_apply<2>}, {nullptr, &yoshi_fields[3], yoshi_field_apply<3>},
+    {nullptr, &yoshi_fields[4], yoshi_field_apply<4>}, {nullptr, &yoshi_fields[5], yoshi_field_apply<5>},
+    {nullptr, &yoshi_fields[6], yoshi_field_apply<6>}};
 /// A row that is a text field (a row with no value, by its name, as is_motion_row): its field and apply; nullptr any other
 const FieldRow* field_row(const Row& r) {
     const int yoshi = !r.value && r.setting ? yoshi_hex_row(r.setting->key) : -1;
@@ -2594,7 +2600,7 @@ void bug_report_save() {
 }
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 
-const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Mods", "Debug", "Online", "Cheats", "Profile"};
+const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Mods", "Debug", "Online", "Cheats", "Character customisation", "Profile"};
 inline const char* tab_title(int t) { return t >= 0 && t < TAB_COUNT ? tab_titles[t] : "Settings"; }
 inline bool cheat_is_toggle(int c) { return c == 0 || c == 1 || c == 7; }
 
@@ -2613,8 +2619,8 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
     } else if (const FieldRow* f = field_row(r)) {
         const int yoshi = r.setting ? yoshi_hex_row(r.setting->key) : -1;
         if (yoshi >= 0) {   // (the Yoshi's colour as it is now, before its hex text)
-            const int own = yoshi_colour::custom(yoshi);
-            const uint32_t rgb = own >= 0 ? (uint32_t)own : yoshi_colour::kDefault[yoshi];
+            const int own = picker_colour(yoshi);
+            const uint32_t rgb = own >= 0 ? (uint32_t)own : picker_default(yoshi);
             const float side = vb.y - va.y;
             c.d->AddRectFilled(va, ImVec2(va.x + side * 1.5f, vb.y), IM_COL32(rgb >> 16, rgb >> 8 & 255, rgb & 255, 255));
             c.d->AddRect(va, ImVec2(va.x + side * 1.5f, vb.y), ui::kEdge, 0, 0, std::max(1.0f, s));
@@ -2721,7 +2727,8 @@ void mods_tick(const bool* press, bool& changed) {
         if (press[3] || press[4]) host->mod_edit(l.index, press[4] ? 1 : 0), changed = true;
         if (press[7]) mods_grab = l.index, changed = true;
     } else if (l.kind == 'c' && host->cheat_info(l.index, &n, &d, &o, &kind, &on) && kind == MKWVK_CHEAT_DATA) {
-        if (press[3] || press[4] || press[7]) host->cheat_set(l.index, press[7] ? !on : press[4] ? 1 : 0), changed = true;
+        if (!menu_wonder_online() && (press[3] || press[4] || press[7]))
+            host->cheat_set(l.index, press[7] ? !on : press[4] ? 1 : 0), changed = true;
     }
 }
 /// The Mods tab's rows and help, under the tab strip (draw_options)
@@ -2744,7 +2751,8 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     } else if (count && host->cheat_info(lines[mods_sel].index, &name, &mod, &note, &kind, &on)) {
         snprintf(line, sizeof line, i18n::tr("A cheat of %s."), mod);
         help = line;
-        if (kind == MKWVK_CHEAT_DATA) hint = i18n::tr("On and Off apply at once.");
+        if (menu_wonder_online()) hint = i18n::tr("Not available while playing online.");
+        else if (kind == MKWVK_CHEAT_DATA) hint = i18n::tr("On and Off apply at once.");
         else if (kind == MKWVK_CHEAT_MASTER) hint = i18n::tr("Its file's master code: always on while its mod is.");
         else {
             snprintf(line, sizeof line, i18n::tr("Not supported: %s."), i18n::tr(note));
@@ -2905,6 +2913,9 @@ void draw_options(ui::Ctx& c) {
     const char* hint = selr.value && selr.hint ? selr.hint(*selr.value, -1) : field && editing == field->field ? edit_why : nullptr;
     // (#1633: a module's button's own line, as the NFC tab's: what its press did, or what its scan is doing)
     if (!selr.value && selr.setting && selr.setting->hint) hint = selr.setting->hint(0, -1);
+    // (a locked row explains why in its help box, localized by the same text-id lookup)
+    if (selr.setting && selr.setting->locked)
+        if (const char* locked = selr.setting->locked()) hint = locked;
     const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
     static float help_tall = 0, help_tall_w = 0;
     static std::string help_said;   // (Save my pipeline list's line as measured: measured again when it changes)
@@ -4413,6 +4424,9 @@ void menu_init() {
         }
     }
     if (legacy_dlaa) opts.wonder_quality = 5;   // Earlier test builds had DLAA on the renderer row.
+    if (wonder_cheats::sanitize_new_options(opts.wonder_lives, opts.wonder_invincibility, opts.wonder_moon_jump,
+                                            opts.wonder_double_speed, opts.wonder_duplicate_characters))
+        logf("vk: Wonder cheat settings without verified runtime support were reset to Off");
     first_start = !has_options;
     menu_colour_vision_changed(opts.colour_vision);
     wonder_settings();
@@ -4757,7 +4771,20 @@ std::atomic<int> wonder_online_active{0};   // (HOS_OPT_WONDER_ONLINE: the Cheat
 bool menu_wonder_online() { return wonder_online_active.load(std::memory_order_relaxed) != 0; }
 void menu_option_set(int id, int value) {
     if (id == HOS_OPT_WONDER_ONLINE) {
-        if (wonder_online_active.exchange(value, std::memory_order_relaxed) != value) menu_refresh = true;
+        const int active = value != 0;
+        const int was = wonder_online_active.exchange(active, std::memory_order_relaxed);
+        outfit_colour::set_hidden(active != 0);   // (the skins and Toad colours rest; their choices stay)
+        if (active) {
+            // (before session entry: lock both menus, clear the five new options and persist the cleared options file)
+            std::lock_guard lk(menu_mu);
+            wonder_cheats::clear_options(opts.wonder_lives, opts.wonder_invincibility, opts.wonder_moon_jump,
+                                         opts.wonder_double_speed, opts.wonder_duplicate_characters);
+            save();
+            menu_refresh = true;
+            if (was != active) logf("vk: Wonder offline cheats disabled and cleared for Local Wireless/online play");
+        } else if (was != active) {
+            menu_refresh = true;
+        }
         return;
     }
     if (id == HOS_OPT_WONDER_MENU) {
@@ -4797,7 +4824,7 @@ void menu_option_set(int id, int value) {
 // its own thread: menu_mu keeps them apart from menu_tick (the present's thread) and from menu_option_set (the game's)
 bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && row_shown(i); }
 void bridge_fill(int i, MkwVkSetting* out) {
-    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "online", "cheats", "profile",
+    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "online", "cheats", "character", "profile",
                                        "motion", "gameplay", "controls"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_PAGE + 1, "a name for each MenuTab");
     const Row& r = rows[i];
@@ -5136,7 +5163,7 @@ void pcs_fill(const PcsLine& l, MkwVkPcItem* out) {
     } else if (const FieldRow* f = field_row(r)) {
         const int yoshi = r.setting ? yoshi_hex_row(r.setting->key) : -1;
         if (yoshi >= 0) {   // (the Yoshi's colour as it is now, as the Insert menu's field shows it; the game's: Default)
-            const int own = yoshi_colour::custom(yoshi);
+            const int own = picker_colour(yoshi);
             char hex[8];
             snprintf(hex, sizeof hex, "#%06X", own >= 0 ? own : 0);
             pcs_copy(out->value, sizeof out->value, own >= 0 ? hex : i18n::tr("Default"));

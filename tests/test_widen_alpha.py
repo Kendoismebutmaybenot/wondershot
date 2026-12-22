@@ -82,7 +82,7 @@ def main():
     tex = (a.source / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     if "uint32_t widen_alpha(VkFormat f) {" not in tex:
         raise SystemExit("widen_rows picks the alpha by component size alone: no widen_alpha(VkFormat)")
-    if "widen_alpha(src_vf)" not in block(tex, "bool upload_inner(Texture& tex, const Ranges* dirty, bool bandage) {"):
+    if "widen_alpha(src_vf)" not in block(tex, "bool upload_inner(Texture& tex, const Ranges* dirty, bool bandage, uint32_t look) {"):
         raise SystemExit("upload_inner does not give widen_rows the source format's alpha")
     actual = block(tex, "uint32_t widen_alpha(VkFormat f) {") + "\n" + block(tex, "void widen_rows(")
     with tempfile.TemporaryDirectory(prefix="widen-alpha-") as temp:

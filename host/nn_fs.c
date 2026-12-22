@@ -618,21 +618,22 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
 #endif
     uint8_t *morph = NULL;
     size_t morph_size = 0;
-    if (!from_overlay && !want_write && !strcmp(g, WONDER_MORPH_PATH)) {
+    const int material = !from_overlay && !want_write && hos_wonder_material_file(g);
+    if (material) {
         LARGE_INTEGER file_size = {0};
         const uint64_t n = rom ? hos_romfs_file_size(rom) :
             h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &file_size) && file_size.QuadPart > 0
             ? (uint64_t)file_size.QuadPart : 0;
-        uint8_t *compressed = n && n <= WONDER_MORPH_INPUT_LIMIT ? malloc((size_t)n) : NULL;
+        uint8_t *compressed = n && n <= WONDER_MATERIAL_INPUT_LIMIT ? malloc((size_t)n) : NULL;
         if (compressed) {
             OVERLAPPED ov = {0};
             DWORD got = 0;
             if (rom ? hos_romfs_file_read(rom, 0, compressed, n) == (int64_t)n :
                     ReadFile(h, compressed, (DWORD)n, &got, &ov) && got == n)
-                morph = hos_wonder_morph_frame(g, compressed, (size_t)n, &morph_size);
+                morph = hos_wonder_material_frame(g, compressed, (size_t)n, &morph_size);
             free(compressed);
         }
-        if (morph) hos_log("wonder: Hoppycat morph uses custom Yoshi body colours");
+        if (morph) hos_log("wonder: %s uses the chosen character colours", g);
     }
     if (away) hos_vcore_back();
     if (h == INVALID_HANDLE_VALUE && !rom) {

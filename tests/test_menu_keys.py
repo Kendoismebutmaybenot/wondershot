@@ -34,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
 #include "gpu/vk/monitor_choice.h"
+#include "gpu/vk/wonder_cheats.h"
+using namespace mkwvk;
 // API_ENUMS
 #include <algorithm>
 #include <atomic>

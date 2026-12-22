@@ -54,6 +54,8 @@ static int cheat_info(int i, const char** name, const char** mod, const char** n
     return 1;
 }
 static void cheat_set(int i, int on) { fcheats[i].on = on; }
+static bool wireless;
+static bool menu_wonder_online() { return wireless; }
 namespace {
 ''' + "%BODY%" + r'''
 }
@@ -97,6 +99,12 @@ int main() {
     CHECK(mods_grab == -1);
     key(DOWN), key(DOWN), key(DOWN);   /* (over the headings to the first cheat) */
     CHECK(mods_sel == 5);
+    wireless = true;
+    key(RIGHT);
+    CHECK(fcheats[1].on == 0);
+    key(ENTER);
+    CHECK(fcheats[1].on == 0);
+    wireless = false;
     key(RIGHT);
     CHECK(fcheats[1].on == 1);
     key(ENTER);

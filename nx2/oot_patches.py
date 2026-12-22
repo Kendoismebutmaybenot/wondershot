@@ -822,13 +822,19 @@ def patch_wonder_step_info(s):
     return out
 
 
-# (Wonder) The Cheats tab's Yoshi & Nabbit damage (host/wonder_damage.c). The damage reaction component applies a pending
-# hit in two places, its update f_80434490 and f_80d244f0 (a hit applied at once): both load the cost (+0x90), take it from
-# the health (+0x38) and act on the reaction. The host sees the hit just before that. f_80434490's entry is its per-frame
-# tick, f_80436180 the component's reset to full health. f_81566500 and f_816236a0 are the item nodes that send "you got me" to a player;
+# (Wonder, Switch 2 main ec47e6f8) The Cheats tab's gameplay cheats (host/wonder_damage.c). Behavior reference only:
+# SuperWonders by vfjoo888 and BelmanteGu (MIT), independently implemented for this layout.
+# Yoshi & Nabbit damage: the damage reaction component applies a pending hit in two places, its update f_80434490 and
+# f_80d244f0 (a hit applied at once): both load the cost (+0x90), take it from the health (+0x38) and act on the reaction.
+# The host sees the hit just before that, and Invincibility intercepts before the existing damage hit callbacks using the
+# same validated owner layout for any local player of any character. f_80434490's entry is its per-frame tick, f_80436180 the
+# component's reset to full health. f_81566500 and f_816236a0 are the item nodes that send "you got me" to a player;
 # f_809d84f0 and f_80dd8350 receive it (after the first one's refusals) and then write the item reserve.
 WONDER_DAMAGE_COST = ("    { uint64_t _r = (uint64_t)(int64_t)(int16_t)recomp_load16(c,c->x[19] + 144); "
                       "_r &= 0xFFFFFFFFULL; c->x[8] = _r; }\n")
+WONDER_INVINCIBLE_CALL = "hos_wonder_invincible_hit(c, c->x[19], g_module_base + 0x83b22fa0ULL);"
+WONDER_DAMAGE_HIT_CALL = "hos_wonder_damage_hit(c, c->x[19]);"
+WONDER_DAMAGE_HIT_COMBINED = WONDER_INVINCIBLE_CALL + "\n    " + WONDER_DAMAGE_HIT_CALL
 WONDER_DAMAGE_RESET_SIG = ("    c->x[8]=recomp_load16(c,c->x[0] + 60);\n"
                            "    { uint64_t _r = ((uint64_t)0 | ((c->x[0]) << 0)); c->x[19] = _r; }\n"
                            "    recomp_store16(c,c->x[0] + 56,c->x[8]);\n")
@@ -850,8 +856,8 @@ WONDER_DAMAGE_SITES = (
      "if (c->x[0] & 1) hos_wonder_checkpoint(c, c->x[19]);"),
     (0x80434490, None, "L_80435918:;\n" + WONDER_DAMAGE_COST,
      "hos_wonder_damage_tick(c, c->x[0], g_module_base + 0x83b22fa0ULL);"),
-    (0x80434490, "L_80435918:;\n", "L_80435918:;\n" + WONDER_DAMAGE_COST, "hos_wonder_damage_hit(c, c->x[19]);"),
-    (0x80d244f0, "L_80d246b0:;\n", "L_80d246b0:;\n" + WONDER_DAMAGE_COST, "hos_wonder_damage_hit(c, c->x[19]);"),
+    (0x80434490, "L_80435918:;\n", "L_80435918:;\n" + WONDER_DAMAGE_COST, WONDER_DAMAGE_HIT_COMBINED),
+    (0x80d244f0, "L_80d246b0:;\n", "L_80d246b0:;\n" + WONDER_DAMAGE_COST, WONDER_DAMAGE_HIT_COMBINED),
     (0x80436180, None, WONDER_DAMAGE_RESET_SIG, "hos_wonder_damage_reset(c, c->x[0]);"),
     (0x81566500, None, WONDER_DAMAGE_SEND_SIG, "hos_wonder_item_send(c, c->x[0]);"),
     (0x816236a0, None, WONDER_DAMAGE_PUT_SIG, "hos_wonder_item_send(c, c->x[0]);"),
@@ -861,11 +867,13 @@ WONDER_DAMAGE_SITES = (
 )
 WONDER_DAMAGE_DECL = ("extern void hos_wonder_damage_tick(Ctx *, uint64_t, uint64_t);\n"
                       "extern void hos_wonder_damage_hit(Ctx *, uint64_t);\n"
+                      "extern void hos_wonder_invincible_hit(Ctx *, uint64_t, uint64_t);\n"
                       "extern void hos_wonder_damage_reset(Ctx *, uint64_t);\n"
                       "extern void hos_wonder_checkpoint(Ctx *, uint64_t);\n"
                       "extern void hos_wonder_item_send(Ctx *, uint64_t);\n"
                       "extern void hos_wonder_pickup_node(Ctx *, uint64_t, uint32_t, uint64_t);\n"
                       "extern void hos_wonder_pickup_state(Ctx *, uint64_t, uint64_t);\n")
+WONDER_INVINCIBLE_DECL = "extern void hos_wonder_invincible_hit(Ctx *, uint64_t, uint64_t);\n"
 
 
 def patch_wonder_player_damage(s):
@@ -882,6 +890,13 @@ def patch_wonder_player_damage(s):
         line = "    " + call + "\n"
         if line in body:
             continue
+        if call == WONDER_DAMAGE_HIT_COMBINED:
+            # Upgrade an earlier lift file that already has the damage-only hook once, without duplicating it.
+            old_line = "    " + WONDER_DAMAGE_HIT_CALL + "\n"
+            if old_line in body and body.count(old_line) == 1:
+                s = s[:start] + body.replace(old_line, line, 1) + s[end:]
+                patched = True
+                continue
         anchor = head if label is None else label
         if body.count(anchor) != 1 or sig not in body:
             raise RuntimeError("Wonder player damage: f_%x changed shape" % addr)
@@ -890,6 +905,534 @@ def patch_wonder_player_damage(s):
         patched = True
     if patched and WONDER_DAMAGE_DECL not in s:
         s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_DAMAGE_DECL, 1)
+    return s
+
+
+# 99 Lives: each local PlayerComponent::calc (f_802ecb20) maintains its PlayerNo's lives property root slot (key
+# 0x7940dc77 in container global 0x83bb5f48), rest-manager count (+0x26c+4n), copy (+0x29c+4n) and both mirrors
+# (+n*0x30, +0x20). The generic property setter (f_829f70e0) keeps game-driven writes to each local player's root slot at
+# 99 before f_81094cc0 or checkpoint/load can enqueue a lower value; non-local player slots pass through. Moon Jump:
+# PlayerJumpAction update f_815a8780 (cleanup L_815a8850) and its auxiliary update f_815a8a50 (common exit L_815a8ce4)
+# request velocity 22 in the actor's movement state object (resolved as f_80343430 actor, 1) while that local player's
+# own configured Jump is held. All sites are shape-guarded and idempotent; the runtime itself also requires the verified
+# build id, an offline 1..4 player all-local session and no lockout.
+WONDER_LIVES_HEAD = "void f_802ecb20(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_LIVES_CALL_OLD = ("hos_wonder_lives_tick(c, c->x[0], g_module_base + 0x83b22fa0ULL, "
+                         "g_module_base + 0x83b2fff8ULL);")
+WONDER_LIVES_CALL = ("hos_wonder_lives_tick(c, c->x[0], g_module_base + 0x83b22fa0ULL, "
+                     "g_module_base + 0x83b2fff8ULL, g_module_base + 0x83bb5f48ULL);")
+WONDER_LIVES_SET_HEAD = "void f_829f70e0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_LIVES_SET_CALL = ("c->x[1] = (uint64_t)hos_wonder_lives_property_set(c, c->x[0], (uint32_t)c->x[1], "
+                         "(uint32_t)c->x[2], (int32_t)c->x[3], g_module_base + 0x83b22fa0ULL);")
+WONDER_MOON_JUMP_UPDATE_HEAD = "void f_815a8780(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_MOON_JUMP_UPDATE_LABEL = "L_815a8850:;\n"
+WONDER_MOON_JUMP_UPDATE_CALL = ("hos_wonder_moon_jump_tick(c, c->x[19], g_module_base + 0x83b22fa0ULL, "
+                                "g_module_base + 0x83b24ef8ULL);")
+WONDER_MOON_JUMP_AUX_HEAD = "void f_815a8a50(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_MOON_JUMP_AUX_LABEL = "L_815a8ce4:;\n"
+WONDER_MOON_JUMP_AUX_CALL = ("hos_wonder_moon_jump_tick(c, c->x[20], g_module_base + 0x83b22fa0ULL, "
+                             "g_module_base + 0x83b24ef8ULL);")
+# (PlayerMove's update, node x0 at its start, which runs in the air too: a fall that no jump began)
+WONDER_MOON_JUMP_MOVE_HEAD = "void f_815aa490(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_MOON_JUMP_MOVE_CALL = ("hos_wonder_moon_jump_tick(c, c->x[0], g_module_base + 0x83b22fa0ULL, "
+                              "g_module_base + 0x83b24ef8ULL);")
+WONDER_MOON_JUMP_HEAD = "void f_815a9270(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_MOON_JUMP_OLD_CALL = ("_v = (uint64_t)hos_wonder_moon_jump_velocity(c, c->x[19], (uint32_t)_v, "
+                             "g_module_base + 0x83b22fa0ULL, g_module_base + 0x83b24ef8ULL); ")
+WONDER_INVINCIBLE_TARGETS = ((0x80434490, "L_80435918:;\n"), (0x80d244f0, "L_80d246b0:;\n"))
+WONDER_CHEAT_DECL_OLD = (
+    "extern void hos_wonder_lives_tick(Ctx *, uint64_t, uint64_t, uint64_t);\n"
+    "extern uint32_t hos_wonder_" "moon_jump_velocity(Ctx *, uint64_t, uint32_t, uint64_t, uint64_t);\n"
+)
+WONDER_CHEAT_DECL = (
+    "extern void hos_wonder_lives_tick(Ctx *, uint64_t, uint64_t, uint64_t, uint64_t);\n"
+    "extern uint32_t hos_wonder_lives_property_set(Ctx *, uint64_t, uint32_t, uint32_t, int32_t, uint64_t);\n"
+    "extern void hos_wonder_moon_jump_tick(Ctx *, uint64_t, uint64_t, uint64_t);\n"
+)
+
+
+def patch_wonder_cheats(s):
+    """Shape-guarded, idempotent sites for 99 Lives, Invincibility and Moon Jump. Returns s unchanged for an unrelated
+    function set; raises on a present function whose expected shape differs."""
+    include = '#include "a64.h"\n'
+    patched = False
+    # 99 Lives, at the entry of PlayerComponent::calc.
+    start = s.find(WONDER_LIVES_HEAD)
+    if start >= 0:
+        end = s.find("\nvoid f_", start + len(WONDER_LIVES_HEAD))
+        body = s[start:end if end >= 0 else len(s)]
+        if WONDER_LIVES_CALL_OLD in body:
+            if body.count(WONDER_LIVES_CALL_OLD) != 1 or WONDER_LIVES_CALL in body:
+                raise RuntimeError("Wonder 99 Lives: f_802ecb20 has an unexpected old hook")
+            s = s[:start] + body.replace(WONDER_LIVES_CALL_OLD, WONDER_LIVES_CALL, 1) + s[end if end >= 0 else len(s):]
+            patched = True
+        elif WONDER_LIVES_CALL not in body:
+            if (WONDER_PLAYER_COUNTER_NEW not in body and WONDER_PLAYER_COUNTER_OLD not in body):
+                raise RuntimeError("Wonder 99 Lives: f_802ecb20 changed shape")
+            line = "    " + WONDER_LIVES_CALL + "\n"
+            s = s[:start + len(WONDER_LIVES_HEAD)] + line + s[start + len(WONDER_LIVES_HEAD):]
+            patched = True
+        elif body.count(WONDER_LIVES_CALL) != 1 or ("    " + WONDER_LIVES_CALL + "\n") not in body:
+            raise RuntimeError("Wonder 99 Lives: f_802ecb20 has duplicate hook calls")
+    # 99 Lives, at the entry of the generic property setter.
+    start = s.find(WONDER_LIVES_SET_HEAD)
+    if start >= 0:
+        end = s.find("\nvoid f_", start + len(WONDER_LIVES_SET_HEAD))
+        body = s[start:end if end >= 0 else len(s)]
+        expected = WONDER_LIVES_SET_HEAD + "    " + WONDER_LIVES_SET_CALL + "\n"
+        if WONDER_LIVES_SET_CALL in body:
+            if body.count(WONDER_LIVES_SET_CALL) != 1 or expected not in body:
+                raise RuntimeError("Wonder 99 Lives: f_829f70e0 has an unexpected hook shape")
+        else:
+            if "f_82a0d240(c)" not in body:
+                raise RuntimeError("Wonder 99 Lives: f_829f70e0 changed shape")
+            line = "    " + WONDER_LIVES_SET_CALL + "\n"
+            s = s[:start + len(WONDER_LIVES_SET_HEAD)] + line + s[start + len(WONDER_LIVES_SET_HEAD):]
+            patched = True
+    # Invincibility, before the existing damage hit callbacks (also usable when called without the damage patch).
+    for addr, label in WONDER_INVINCIBLE_TARGETS:
+        head = "void f_%x(Ctx *__restrict A64_NOESC c) {\n" % addr
+        start = s.find(head)
+        if start < 0:
+            continue
+        end = s.find("\nvoid f_", start + len(head))
+        body = s[start:end if end >= 0 else len(s)]
+        if WONDER_INVINCIBLE_CALL in body:
+            if body.count(WONDER_INVINCIBLE_CALL) != 1:
+                raise RuntimeError("Wonder Invincibility: f_%x has duplicate hook calls" % addr)
+            continue
+        damage_line = "    " + WONDER_DAMAGE_HIT_CALL + "\n"
+        inv_line = "    " + WONDER_INVINCIBLE_CALL + "\n"
+        if label + damage_line in body:
+            replaced = label + inv_line + damage_line
+            at = start + body.index(label + damage_line)
+            s = s[:at] + replaced + s[at + len(label + damage_line):]
+            patched = True
+        elif label + WONDER_DAMAGE_COST in body:
+            at = start + body.index(label) + len(label)
+            s = s[:at] + inv_line + s[at:]
+            patched = True
+        else:
+            raise RuntimeError("Wonder Invincibility: f_%x changed shape" % addr)
+    # Moon Jump, at the end of PlayerJumpAction's update and of its auxiliary update.
+    for head, label, call, what in (
+        (WONDER_MOON_JUMP_UPDATE_HEAD, WONDER_MOON_JUMP_UPDATE_LABEL, WONDER_MOON_JUMP_UPDATE_CALL, "f_815a8780"),
+        (WONDER_MOON_JUMP_AUX_HEAD, WONDER_MOON_JUMP_AUX_LABEL, WONDER_MOON_JUMP_AUX_CALL, "f_815a8a50"),
+        (WONDER_MOON_JUMP_MOVE_HEAD, WONDER_MOON_JUMP_MOVE_HEAD, WONDER_MOON_JUMP_MOVE_CALL, "f_815aa490"),
+    ):
+        start = s.find(head)
+        if start < 0:
+            continue
+        end = s.find("\nvoid f_", start + len(head))
+        body = s[start:end if end >= 0 else len(s)]
+        expected = label + "    " + call + "\n"
+        if call in body:
+            if body.count(call) != 1 or expected not in body:
+                raise RuntimeError("Wonder Moon Jump: %s has an unexpected hook shape" % what)
+        else:
+            if body.count(label) != 1:
+                raise RuntimeError("Wonder Moon Jump: %s changed shape" % what)
+            at = start + body.index(label) + len(label)
+            s = s[:at] + "    " + call + "\n" + s[at:]
+            patched = True
+    # Upgrade a lift file that still carries the older f_815a9270 velocity-store hook.
+    start = s.find(WONDER_MOON_JUMP_HEAD)
+    if start >= 0:
+        end = s.find("\nvoid f_", start + len(WONDER_MOON_JUMP_HEAD))
+        body = s[start:end if end >= 0 else len(s)]
+        if WONDER_MOON_JUMP_OLD_CALL in body:
+            if body.count(WONDER_MOON_JUMP_OLD_CALL) != 1 or "recomp_store32(c,(c->x[20]+68ULL),_v);" not in body:
+                raise RuntimeError("Wonder Moon Jump: f_815a9270 has an unexpected old hook")
+            s = s[:start] + body.replace(WONDER_MOON_JUMP_OLD_CALL, "", 1) + s[end if end >= 0 else len(s):]
+            patched = True
+        elif "hos_wonder_moon_jump_velocity(" in body:
+            raise RuntimeError("Wonder Moon Jump: f_815a9270 has an unexpected hook shape")
+    # (the removed hook's name is split so tests/test_patch_hooks_defined.py does not read it as a live hook)
+    old_lines = (
+        "extern void hos_wonder_lives_tick(Ctx *, uint64_t, uint64_t, uint64_t);\n",
+        "extern uint32_t hos_wonder_" "moon_jump_velocity(Ctx *, uint64_t, uint32_t, uint64_t, uint64_t);\n",
+    )
+    if patched or any(old in s for old in old_lines):
+        for old in old_lines:
+            s = s.replace(old, "")
+        if include in s:
+            decls = ""
+            if "extern void hos_wonder_lives_tick(Ctx *, uint64_t, uint64_t, uint64_t, uint64_t);" not in s:
+                decls += ("extern void hos_wonder_lives_tick(Ctx *, uint64_t, uint64_t, uint64_t, uint64_t);\n")
+            if "extern uint32_t hos_wonder_lives_property_set(" not in s:
+                decls += ("extern uint32_t hos_wonder_lives_property_set(Ctx *, uint64_t, uint32_t, uint32_t, "
+                          "int32_t, uint64_t);\n")
+            if "extern void hos_wonder_moon_jump_tick(" not in s:
+                decls += "extern void hos_wonder_moon_jump_tick(Ctx *, uint64_t, uint64_t, uint64_t);\n"
+            if "extern void hos_wonder_invincible_hit(" not in s:
+                decls += WONDER_INVINCIBLE_DECL
+            if decls:
+                s = s.replace(include, include + decls, 1)
+    return s
+
+
+# Super Speed (host/wonder_speed.c): f_815aa9d0's signed speed target is loaded from *(action+0xa0 & ~3) at L_815aac40
+# (0x815aac50), right before the fcmp at 0x815aac54. Leave the load, acceleration, clamp, split and every other value
+# untouched; after the load call the host once to scale only that target float, when its strict local-test gates allow.
+WONDER_SUPER_SPEED_HEAD = "void f_815aa9d0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SUPER_SPEED_LABEL = "L_815aac40:;\n"
+WONDER_SUPER_SPEED_LOAD = (
+    "    { { uint64_t _v=recomp_load32(c,(c->x[8]+0ULL)); a64_vset64(c->vreg[2],_v); } }\n")
+WONDER_SUPER_SPEED_CALL = "hos_wonder_super_speed_target("
+WONDER_SUPER_SPEED_HOOK_OLD = (   # (a lift file made before the step was scaled too)
+    "    { uint64_t _v = hos_wonder_super_speed_target(c, c->x[21], (uint32_t)c->x[26], "
+    "(uint32_t)c->vreg[0][0], (uint32_t)c->vreg[11][0], (uint32_t)c->vreg[2][0], "
+    "g_module_base + 0x83b22fa0ULL); a64_vset64(c->vreg[2], _v); }\n")
+WONDER_SUPER_SPEED_HOOK_NO_HOLD = (WONDER_SUPER_SPEED_HOOK_OLD +   # (and one before the step in the air)
+    "    { uint64_t _v = hos_wonder_super_speed_step(c, c->x[21], (uint32_t)c->vreg[3][0], g_module_base + 0x83b22fa0ULL); "
+    "a64_vset64(c->vreg[3], _v); }\n")
+WONDER_SUPER_SPEED_HOOK = (WONDER_SUPER_SPEED_HOOK_OLD +   # (s3: how much the speed may change this step; w24 bit 0: held at none)
+    "    { uint64_t _v = hos_wonder_super_speed_step(c, c->x[21], (uint32_t)c->vreg[3][0], (uint32_t)c->x[24], g_module_base + 0x83b22fa0ULL); "
+    "a64_vset64(c->vreg[3], _v); }\n")
+# In the air f_815ab070 limits that speed next (s8, either way; x20 the same action)
+WONDER_SUPER_SPEED_LIMIT_HEAD = "void f_815ab070(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SUPER_SPEED_LIMIT_LABEL = "L_815ab168:;\n"
+WONDER_SUPER_SPEED_LIMIT_LOAD = "    { { uint64_t _v=recomp_load32(c,(c->x[19]+0ULL)); a64_vset64(c->vreg[1],_v); } }\n"
+WONDER_SUPER_SPEED_LIMIT_HOOK = (
+    "    { uint64_t _v = hos_wonder_super_speed_limit(c, c->x[20], (uint32_t)c->vreg[8][0], g_module_base + 0x83b22fa0ULL); "
+    "a64_vset64(c->vreg[8], _v); }\n")
+WONDER_SUPER_SPEED_DECL = (
+    "extern uint32_t hos_wonder_super_speed_target(Ctx *, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t);\n"
+    "extern uint32_t hos_wonder_super_speed_step(Ctx *, uint64_t, uint32_t, uint32_t, uint64_t);\n")
+WONDER_SUPER_SPEED_DECL_NO_HOLD = "extern uint32_t hos_wonder_super_speed_step(Ctx *, uint64_t, uint32_t, uint64_t);\n"
+WONDER_SUPER_SPEED_LIMIT_DECL = "extern uint32_t hos_wonder_super_speed_limit(Ctx *, uint64_t, uint32_t, uint64_t);\n"
+
+
+# Duplicate characters (host/wonder_duplicate.c): f_80157060's confirm availability result (f_809142a0 at
+# 0x80157220/0x80157224) and f_80973400's normal-branch occupancy rejection (0x80973454-0x80973458). The confirm hook
+# overrides only "taken" when the host gate (verified build, offline, option, screen+0xb19 clear, actor 0..12 with
+# +0x2c0/+0x302 clear) allows it; the +0x302 and char-13 checks after it stay untouched. The claim hook changes only
+# the normal branch's non-zero-mask return so execution falls through with x8 still holding the existing mask and the
+# game's own OR/store keeps every owner's bit; the Random branch (L_8097352c) is untouched. The optional timer
+# diagnostic is inserted read-only after each f_800b3bc0 call in f_803653c0's four per-character timer writes.
+WONDER_DUPLICATE_CONFIRM_HEAD = "void f_80157060(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_DUPLICATE_CONFIRM_CALL = "c->x[30] = 0x80157224ULL; f_809142a0(c);\n"
+WONDER_DUPLICATE_CONFIRM_TAKEN = "if (((c->x[0] >> 0) & 1)) { { A64_POLL(c); goto L_80157184; } }\n"
+WONDER_DUPLICATE_CONFIRM_HOOK = "    c->x[0] = hos_wonder_duplicate_confirm(c, c->x[0], c->x[19]);\n"
+WONDER_DUPLICATE_CLAIM_HEAD = "void f_80973400(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_DUPLICATE_CLAIM_LOAD = "    c->x[8]=recomp_load16(c,c->x[20] + 688);\n"
+WONDER_DUPLICATE_CLAIM_CHECK = "if ((uint32_t)c->x[8] != 0) { goto L_80973520; }\n"
+WONDER_DUPLICATE_CLAIM_HOOK = ("if ((uint32_t)c->x[8] != 0 && !hos_wonder_duplicate_claim(c, c->x[20], c->x[19])) "
+                               "{ goto L_80973520; }\n")
+WONDER_DUPLICATE_CLAIM_NEXT = "L_8097345c:;\n"
+WONDER_DUPLICATE_TIMER_HEAD = "void f_803653c0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_DUPLICATE_TIMER_CALLS = (
+    "c->x[30] = 0x803655fcULL; f_800b3bc0(c);\n",
+    "c->x[30] = 0x80365674ULL; f_800b3bc0(c);\n",
+    "c->x[30] = 0x803656f8ULL; f_800b3bc0(c);\n",
+    "c->x[30] = 0x8036577cULL; f_800b3bc0(c);\n",
+)
+WONDER_DUPLICATE_TIMER_HOOK = "    hos_wonder_duplicate_timer_note(c, c->x[22], (uint32_t)c->x[0]);\n"
+WONDER_DUPLICATE_DECL = (
+    "extern uint64_t hos_wonder_duplicate_confirm(Ctx *, uint64_t, uint64_t);\n"
+    "extern uint64_t hos_wonder_duplicate_claim(Ctx *, uint64_t, uint64_t);\n"
+    "extern void hos_wonder_duplicate_timer_note(Ctx *, uint64_t, uint32_t);\n"
+)
+
+
+# The passes that give every player another character when a course (f_805acd40, the four characters at x0) or the world map
+# (f_805adcf0, at x1) loads: what was asked for is kept at the start, the players' count after the call that gets it, and the
+# host gives a shared character back before the only return. The select screen opened again (f_80837e00) turns a repeat into Random
+WONDER_DUPLICATE_PASSES = (
+    ("void f_805acd40(Ctx *__restrict A64_NOESC c) {\n", "c->x[0]", "c->x[30] = 0x805acd9cULL; f_80138b90(c);\n"),
+    ("void f_805adcf0(Ctx *__restrict A64_NOESC c) {\n", "c->x[1]", "c->x[30] = 0x805add3cULL; f_80138b90(c);\n"),
+)
+WONDER_DUPLICATE_PASS_START = ("    const uint64_t wd_list = %s; uint32_t wd_asked[4], wd_count = 0; "
+                               "hos_wonder_duplicate_asked(c, wd_list, wd_asked);\n")
+WONDER_DUPLICATE_PASS_COUNT = "    wd_count = (uint32_t)c->x[0];\n"
+WONDER_DUPLICATE_PASS_END = "    hos_wonder_duplicate_restore(c, wd_list, wd_asked, wd_count);\n"
+WONDER_DUPLICATE_REOPEN_HEAD = "void f_80837e00(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_DUPLICATE_REOPEN_LABEL = "L_80837e9c:;\n"
+WONDER_DUPLICATE_REOPEN_TAKEN = "if (c->z) { goto L_80837f5c; }\n"
+WONDER_DUPLICATE_REOPEN_HOOK = "if (c->z && !hos_wonder_duplicate_reopen()) { goto L_80837f5c; }\n"
+WONDER_DUPLICATE_KEEP_DECL = (
+    "extern void hos_wonder_duplicate_asked(Ctx *, uint64_t, uint32_t *);\n"
+    "extern void hos_wonder_duplicate_restore(Ctx *, uint64_t, const uint32_t *, uint32_t);\n"
+    "extern int hos_wonder_duplicate_reopen(void);\n"
+)
+
+
+def patch_wonder_duplicate_keep(s):
+    """The second player's character kept when a course or the world map loads, and when the select screen opens again.
+    Shape-guarded and idempotent; returns s unchanged for an unrelated file."""
+    before = s
+    for head, register, count in WONDER_DUPLICATE_PASSES:
+        start = s.find(head)
+        if start < 0:
+            continue
+        end = s.find("\nvoid f_", start + len(head))
+        body = s[start:end if end >= 0 else len(s)]
+        if "hos_wonder_duplicate_" in body:
+            continue
+        if body.count(count) != 1 or body.count("\nreturn;\n") != 1 or "TAILCALL" in body:
+            raise RuntimeError("Wonder Duplicate characters: %s changed shape" % head[5:15])
+        body = head + WONDER_DUPLICATE_PASS_START % register + body[len(head):]
+        body = body.replace(count, count + WONDER_DUPLICATE_PASS_COUNT, 1).replace("\nreturn;\n", "\n" + WONDER_DUPLICATE_PASS_END + "return;\n", 1)
+        s = s[:start] + body + s[end if end >= 0 else len(s):]
+    start = s.find(WONDER_DUPLICATE_REOPEN_HEAD)
+    if start >= 0:
+        end = s.find("\nvoid f_", start + len(WONDER_DUPLICATE_REOPEN_HEAD))
+        body = s[start:end if end >= 0 else len(s)]
+        if WONDER_DUPLICATE_REOPEN_HOOK not in body:
+            at = body.find(WONDER_DUPLICATE_REOPEN_LABEL)
+            if body.count(WONDER_DUPLICATE_REOPEN_LABEL) != 1 or body.count(WONDER_DUPLICATE_REOPEN_TAKEN) != 1 or body.index(WONDER_DUPLICATE_REOPEN_TAKEN) < at:
+                raise RuntimeError("Wonder Duplicate characters: f_80837e00 changed shape")
+            s = s[:start] + body.replace(WONDER_DUPLICATE_REOPEN_TAKEN, WONDER_DUPLICATE_REOPEN_HOOK, 1) + s[end if end >= 0 else len(s):]
+    if s != before and WONDER_DUPLICATE_KEEP_DECL not in s:
+        include = '#include "a64.h"\n'
+        if include not in s:
+            raise RuntimeError("Wonder Duplicate characters: lifted file has no a64 include")
+        s = s.replace(include, include + WONDER_DUPLICATE_KEEP_DECL, 1)
+    return s
+
+
+def patch_wonder_duplicate_characters(s):
+    """Shape-guarded, idempotent Duplicate characters hooks. Returns s unchanged for unrelated files; raises when a
+    present function has an unexpected shape or a duplicate/missing hook."""
+    include = '#include "a64.h"\n'
+    patched = False
+
+    # Confirm filter in f_80157060 after the f_809142a0 availability call.
+    start = s.find(WONDER_DUPLICATE_CONFIRM_HEAD)
+    if start >= 0:
+        end = s.find("\nvoid f_", start + len(WONDER_DUPLICATE_CONFIRM_HEAD))
+        body = s[start:end if end >= 0 else len(s)]
+        if WONDER_DUPLICATE_CONFIRM_HOOK in body:
+            if (body.count(WONDER_DUPLICATE_CONFIRM_HOOK) != 1 or
+                    body.count(WONDER_DUPLICATE_CONFIRM_CALL) != 1 or
+                    body.count(WONDER_DUPLICATE_CONFIRM_CALL + WONDER_DUPLICATE_CONFIRM_HOOK +
+                               WONDER_DUPLICATE_CONFIRM_TAKEN) != 1):
+                raise RuntimeError("Wonder Duplicate characters: f_80157060 has an unexpected hook shape")
+        else:
+            if (body.count(WONDER_DUPLICATE_CONFIRM_CALL) != 1 or
+                    body.count(WONDER_DUPLICATE_CONFIRM_TAKEN) != 1 or
+                    body.count(WONDER_DUPLICATE_CONFIRM_CALL + WONDER_DUPLICATE_CONFIRM_TAKEN) != 1):
+                raise RuntimeError("Wonder Duplicate characters: f_80157060 changed shape")
+            s = s[:start] + body.replace(WONDER_DUPLICATE_CONFIRM_CALL,
+                                         WONDER_DUPLICATE_CONFIRM_CALL + WONDER_DUPLICATE_CONFIRM_HOOK, 1) \
+                + s[end if end >= 0 else len(s):]
+            patched = True
+
+    # Normal-branch occupancy fall-through in f_80973400; Random's skip at L_8097352c is never touched.
+    start = s.find(WONDER_DUPLICATE_CLAIM_HEAD)
+    if start >= 0:
+        end = s.find("\nvoid f_", start + len(WONDER_DUPLICATE_CLAIM_HEAD))
+        body = s[start:end if end >= 0 else len(s)]
+        old_pair = WONDER_DUPLICATE_CLAIM_LOAD + WONDER_DUPLICATE_CLAIM_CHECK
+        new_pair = WONDER_DUPLICATE_CLAIM_LOAD + WONDER_DUPLICATE_CLAIM_HOOK
+        if WONDER_DUPLICATE_CLAIM_HOOK in body:
+            if (body.count(WONDER_DUPLICATE_CLAIM_HOOK) != 1 or
+                    body.count(WONDER_DUPLICATE_CLAIM_CHECK) != 0 or
+                    body.count(new_pair + WONDER_DUPLICATE_CLAIM_NEXT) != 1):
+                raise RuntimeError("Wonder Duplicate characters: f_80973400 has an unexpected hook shape")
+        else:
+            if body.count(old_pair + WONDER_DUPLICATE_CLAIM_NEXT) != 1:
+                raise RuntimeError("Wonder Duplicate characters: f_80973400 changed shape")
+            s = s[:start] + body.replace(old_pair, new_pair, 1) + s[end if end >= 0 else len(s):]
+            patched = True
+
+    # Optional read-only diagnostic in f_803653c0's four per-character timer writes.
+    start = s.find(WONDER_DUPLICATE_TIMER_HEAD)
+    if start >= 0:
+        end = s.find("\nvoid f_", start + len(WONDER_DUPLICATE_TIMER_HEAD))
+        body = s[start:end if end >= 0 else len(s)]
+        if WONDER_DUPLICATE_TIMER_HOOK in body:
+            if body.count(WONDER_DUPLICATE_TIMER_HOOK) != len(WONDER_DUPLICATE_TIMER_CALLS):
+                raise RuntimeError("Wonder Duplicate characters: f_803653c0 has an unexpected diagnostic shape")
+            for call in WONDER_DUPLICATE_TIMER_CALLS:
+                if body.count(call) != 1 or body.count(call + WONDER_DUPLICATE_TIMER_HOOK) != 1:
+                    raise RuntimeError("Wonder Duplicate characters: f_803653c0 changed shape")
+        else:
+            for call in WONDER_DUPLICATE_TIMER_CALLS:
+                if body.count(call) != 1:
+                    raise RuntimeError("Wonder Duplicate characters: f_803653c0 changed shape")
+            for call in WONDER_DUPLICATE_TIMER_CALLS:
+                body = body.replace(call, call + WONDER_DUPLICATE_TIMER_HOOK, 1)
+            s = s[:start] + body + s[end if end >= 0 else len(s):]
+            patched = True
+
+    if patched:
+        if include not in s:
+            raise RuntimeError("Wonder Duplicate characters: lifted file has no a64 include")
+        if WONDER_DUPLICATE_DECL not in s:
+            s = s.replace(include, include + WONDER_DUPLICATE_DECL, 1)
+    return s
+
+
+# The second local player of one character looks different (host/wonder_second.c): PlayerComponent::calc (f_802ecb20) notes
+# which models are each player's, and the material texture bind f_8009a360 gives the bound id (a copy on its stack, at
+# 0x8009a3b4) to the host, with the material its two callers keep in x26 and its own saved return address (sp+24).
+WONDER_SECOND_TICK_HEAD = "void f_802ecb20(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SECOND_TICK = "    hos_wonder_second_tick(c, c->x[0], g_module_base, g_module_base + 0x83b22fa0ULL);\n"
+WONDER_SECOND_BIND_HEAD = "void f_8009a360(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SECOND_BIND_STORE = "    recomp_store32_sp(c,c->x[31] + 8,c->x[8]);\n"
+WONDER_SECOND_BIND = ("    c->x[8] = hos_wonder_second_texture(c, (uint32_t)c->x[8], c->x[26], recomp_load64(c,c->x[31] + 24), "
+                      "c->x[31]);\n")
+WONDER_SECOND_BIND_SIG = (
+    "    { uint64_t _b=c->x[31]; int64_t _o=16; recomp_stp64_sp(c,(_b+_o),c->x[29],c->x[30]); }\n"
+    "    { uint64_t _b=c->x[31]; int64_t _o=32; recomp_stp64_sp(c,(_b+_o),c->x[22],c->x[21]); }\n"
+    "    { uint64_t _b=c->x[31]; int64_t _o=48; recomp_stp64_sp(c,(_b+_o),c->x[20],c->x[19]); }\n",
+    "    c->x[8]=recomp_load64(c,c->x[0] + 144);\n",
+    "c->x[30] = 0x8009a3d8ULL; f_800d2e80(c);\n",
+)
+# And a material's value, just written to its uniform block by f_8229b1c0 (x21 the material, x20 + x24 where, x19 - x23 which)
+WONDER_SECOND_VALUE_HEAD = "void f_8229b1c0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SECOND_VALUE_CALL = "c->x[30] = 0x8229b290ULL; f_822970a0(c);\n"
+WONDER_SECOND_VALUE = "    hos_wonder_second_colour(c, c->x[21], c->x[20] + c->x[24], (uint32_t)(c->x[19] - c->x[23]));\n"
+WONDER_SECOND_VALUE_SIG = (
+    "    { uint64_t _r = ((uint64_t)0 | ((c->x[1]) << 0)); c->x[20] = _r; }\n"
+    "    { uint64_t _r = ((uint64_t)0 | ((c->x[0]) << 0)); c->x[21] = _r; }\n",
+    "    { uint64_t _a=c->x[20],_b=((c->x[24]) << 0),_r=_a+_b; c->x[1]=_r; }\n",
+    "    { uint64_t _a=c->x[19],_b=((c->x[23]) << 0),_r=_a-_b; c->x[8]=_r; }\n",
+)
+# A transformation is an actor of its own, updated by its control component: MorphPlayerControl's calc and ShabonPlayerControl's
+WONDER_SECOND_MORPH_HEADS = ("void f_80dd7f60(Ctx *__restrict A64_NOESC c) {\n", "void f_80e08cd0(Ctx *__restrict A64_NOESC c) {\n")
+WONDER_SECOND_MORPH = "    hos_wonder_second_morph_tick(c, c->x[0], g_module_base, g_module_base + 0x83b22fa0ULL);\n"
+# On the world map each player has WorldMapPlayerControl, whose update is only a jump to its base's
+WONDER_SECOND_MAP_HEAD = "void f_802f00b0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SECOND_MAP = "    hos_wonder_second_map_tick(c, c->x[0], g_module_base, g_module_base + 0x83b22fa0ULL);\n"
+# Its flash and sparks: an effect's emitter set just made (f_8008c2c0, x19 the effect's executor), and the two places that bind
+# an emitter's static block of 0xcc0 bytes, its colours in it: the address on the stack is looked at first
+WONDER_SECOND_MADE_HEAD = "void f_8008c2c0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SECOND_MADE_CALL = "c->x[30] = 0x8008c644ULL; f_80481920(c);\n"
+WONDER_SECOND_MADE = "    if (c->x[0] & 1) hos_wonder_second_flash_made(c, c->x[19], g_module_base);\n"
+WONDER_SECOND_MADE_SIG = ("    { uint64_t _a=c->x[19], _b=184ULL; uint64_t _r=_a+_b; c->x[1]=_r; }\n",)
+WONDER_SECOND_FLASH_HEAD = "void f_821ac8a0(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SECOND_FLASH_CALL = "c->x[30] = 0x821ac990ULL; f_821d8d80(c);\n"
+WONDER_SECOND_FLASH = "    recomp_store64_sp(c, c->x[31] + 32, hos_wonder_second_flash(c, c->x[19], recomp_load64(c, c->x[31] + 32)));\n"
+WONDER_SECOND_FLASH_SIG = (
+    "    c->x[8]=recomp_load64(c,c->x[19] + 64);\n    c->x[9]=recomp_load64(c,c->x[8] + 112);\n    c->x[10]=recomp_load32(c,c->x[8] + 1264);\n",
+    "    { uint64_t _a=c->x[12],_b=((c->x[10]) << 0),_r=_a+_b; c->x[10]=_r; }\n"
+    "    { uint64_t _b=c->x[31]; int64_t _o=32; recomp_stp64_sp(c,(_b+_o),c->x[10],c->x[11]); }\n",
+    "    c->x[4] = 0xcc0ULL;\n",
+)
+WONDER_SECOND_FLASH2_HEAD = "void f_821ac740(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SECOND_FLASH2_STORE = (
+    "    c->x[9]=recomp_load32(c,c->x[8] + 1264);\n"
+    "    c->x[8]=recomp_load64(c,c->x[8] + 112);\n"
+    "    { uint64_t _b=c->x[8]; int64_t _o=392; { uint64_t _p0,_p1; recomp_ldp64(c,(_b+_o),&_p0,&_p1); c->x[8]=_p0; c->x[10]=_p1; } }\n"
+    "    { uint64_t _a=c->x[8],_b=((c->x[9]) << 0),_r=_a+_b; c->x[8]=_r; }\n"
+    "    { uint64_t _b=c->x[31]; int64_t _o=0; recomp_stp64_sp(c,(_b+_o),c->x[8],c->x[10]); }\n"
+)
+WONDER_SECOND_FLASH2 = "    recomp_store64_sp(c, c->x[31] + 0, hos_wonder_second_flash(c, c->x[21], recomp_load64(c, c->x[31] + 0)));\n"
+WONDER_SECOND_FLASH2_SIG = ("    { uint64_t _r = ((uint64_t)0 | ((c->x[1]) << 0)); c->x[21] = _r; }\n",)
+# The faces beside the life counters: f_80269520 sets one (x0 the counter's part), and f_821fc110 binds a picture's first texture
+# (x21 its material, x3 the texture's slot). Before PC Settings' own line there, which stays next to the call
+WONDER_SECOND_ICON_HEAD = "void f_80269520(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SECOND_ICON = "    hos_wonder_second_icon(c, c->x[0]);\n"
+WONDER_SECOND_ICON_SIG = ("    c->x[8]=recomp_load32(c,c->x[0] + 672);\n",)
+WONDER_SECOND_SLOT_HEAD = "void f_821fc110(Ctx *__restrict A64_NOESC c) {\n"
+WONDER_SECOND_SLOT_LOAD = ("    c->x[8]=recomp_load64(c,c->x[24] + 8);\n"
+                           "    { uint64_t _a=c->x[8], _b=8ULL; uint64_t _r=_a+_b; c->x[3]=_r; }\n")
+WONDER_SECOND_SLOT = "    c->x[3] = hos_wonder_second_icon_slot(c, c->x[21], c->x[3]);\n"
+WONDER_SECOND_SLOT_SIG = ("    { uint64_t _r = ((uint64_t)0 | ((c->x[0]) << 0)); c->x[21] = _r; }\n",
+                          "c->x[30] = 0x821fc1bcULL; f_800cbb90(c);\n")
+WONDER_SECOND_DECL = (
+    "extern void hos_wonder_second_icon(Ctx *, uint64_t);\n"
+    "extern uint64_t hos_wonder_second_icon_slot(Ctx *, uint64_t, uint64_t);\n"
+    "extern void hos_wonder_second_tick(Ctx *, uint64_t, uint64_t, uint64_t);\n"
+    "extern uint32_t hos_wonder_second_texture(Ctx *, uint32_t, uint64_t, uint64_t, uint64_t);\n"
+    "extern void hos_wonder_second_colour(Ctx *, uint64_t, uint64_t, uint32_t);\n"
+    "extern void hos_wonder_second_morph_tick(Ctx *, uint64_t, uint64_t, uint64_t);\n"
+    "extern void hos_wonder_second_map_tick(Ctx *, uint64_t, uint64_t, uint64_t);\n"
+    "extern void hos_wonder_second_flash_made(Ctx *, uint64_t, uint64_t);\n"
+    "extern uint64_t hos_wonder_second_flash(Ctx *, uint64_t, uint64_t);\n"
+)
+
+
+def patch_wonder_second_player(s):
+    """Shape-guarded, idempotent hooks for the second player's look. Returns s unchanged for an unrelated file."""
+    include = '#include "a64.h"\n'
+    before = s
+    for head, line, at, sigs, after in (
+        (WONDER_SECOND_TICK_HEAD, WONDER_SECOND_TICK, None, (), False),
+        (WONDER_SECOND_BIND_HEAD, WONDER_SECOND_BIND, WONDER_SECOND_BIND_STORE, WONDER_SECOND_BIND_SIG, False),
+        (WONDER_SECOND_VALUE_HEAD, WONDER_SECOND_VALUE, WONDER_SECOND_VALUE_CALL, WONDER_SECOND_VALUE_SIG, True),
+        *((morph, WONDER_SECOND_MORPH, None, (), False) for morph in WONDER_SECOND_MORPH_HEADS),
+        (WONDER_SECOND_MAP_HEAD, WONDER_SECOND_MAP, None, (), False),
+        (WONDER_SECOND_MADE_HEAD, WONDER_SECOND_MADE, WONDER_SECOND_MADE_CALL, WONDER_SECOND_MADE_SIG, True),
+        (WONDER_SECOND_FLASH_HEAD, WONDER_SECOND_FLASH, WONDER_SECOND_FLASH_CALL, WONDER_SECOND_FLASH_SIG, False),
+        (WONDER_SECOND_FLASH2_HEAD, WONDER_SECOND_FLASH2, WONDER_SECOND_FLASH2_STORE, WONDER_SECOND_FLASH2_SIG, True),
+        (WONDER_SECOND_ICON_HEAD, WONDER_SECOND_ICON, None, WONDER_SECOND_ICON_SIG, False),
+        (WONDER_SECOND_SLOT_HEAD, WONDER_SECOND_SLOT, WONDER_SECOND_SLOT_LOAD, WONDER_SECOND_SLOT_SIG, True),
+    ):
+        start = s.find(head)
+        if start < 0:
+            continue
+        end = s.find("\nvoid f_", start + len(head))
+        end = end if end >= 0 else len(s)
+        body = s[start:end]
+        if line in body:
+            continue
+        if (at and body.count(at) != 1) or any(body.count(sig) != 1 for sig in sigs):
+            raise RuntimeError("Wonder second player: %s changed shape" % head.split("(")[0][5:])
+        body = body.replace(at, at + line if after else line + at, 1) if at else head + line + body[len(head):]
+        s = s[:start] + body + s[end:]
+    if s != before and WONDER_SECOND_DECL not in s:
+        if include not in s:
+            raise RuntimeError("Wonder second player: lifted file has no a64 include")
+        s = s.replace(include, include + WONDER_SECOND_DECL, 1)
+    return s
+
+
+def patch_wonder_super_speed_limit(s):
+    """The air's limit on the speed (f_815ab070). Shape-guarded and idempotent, as patch_wonder_super_speed."""
+    start = s.find(WONDER_SUPER_SPEED_LIMIT_HEAD)
+    if start < 0:
+        return s
+    end = s.find("\nvoid f_", start + len(WONDER_SUPER_SPEED_LIMIT_HEAD))
+    body = s[start:end if end >= 0 else len(s)]
+    if WONDER_SUPER_SPEED_LIMIT_LABEL + WONDER_SUPER_SPEED_LIMIT_HOOK in body:
+        return s
+    if body.count(WONDER_SUPER_SPEED_LIMIT_LABEL + WONDER_SUPER_SPEED_LIMIT_LOAD) != 1 or "hos_wonder_super_speed_limit" in body:
+        raise RuntimeError("Wonder Super Speed: f_815ab070 changed shape")
+    include = '#include "a64.h"\n'
+    if include not in s:
+        raise RuntimeError("Wonder Super Speed: lifted file has no a64 include")
+    at = start + body.index(WONDER_SUPER_SPEED_LIMIT_LABEL) + len(WONDER_SUPER_SPEED_LIMIT_LABEL)
+    s = s[:at] + WONDER_SUPER_SPEED_LIMIT_HOOK + s[at:]
+    return s if WONDER_SUPER_SPEED_LIMIT_DECL in s else s.replace(include, include + WONDER_SUPER_SPEED_LIMIT_DECL, 1)
+
+
+def patch_wonder_super_speed(s):
+    """Shape-guarded, idempotent Super Speed hook in f_815aa9d0 only. Returns s unchanged for unrelated files; raises
+    when the present function has an unexpected shape or a duplicate hook."""
+    head = WONDER_SUPER_SPEED_HEAD
+    start = s.find(head)
+    if start < 0:
+        return s
+    end = s.find("\nvoid f_", start + len(head))
+    body = s[start:end if end >= 0 else len(s)]
+    older = WONDER_SUPER_SPEED_HOOK_NO_HOLD if WONDER_SUPER_SPEED_HOOK_NO_HOLD in body else WONDER_SUPER_SPEED_HOOK_OLD
+    if body.count(older) == 1 and body.count("hos_wonder_super_speed_step(") == older.count("hos_wonder_super_speed_step(") and \
+            WONDER_SUPER_SPEED_HOOK not in body:
+        s = s[:start] + body.replace(older, WONDER_SUPER_SPEED_HOOK, 1) + s[end if end >= 0 else len(s):]
+        s = s.replace(WONDER_SUPER_SPEED_DECL_NO_HOLD, "")
+        return s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_SUPER_SPEED_DECL, 1)
+    if WONDER_SUPER_SPEED_CALL in body:
+        if body.count(WONDER_SUPER_SPEED_CALL) != 1 or body.count(WONDER_SUPER_SPEED_HOOK) != 1:
+            raise RuntimeError("Wonder Super Speed: f_815aa9d0 has an unexpected hook shape")
+        if WONDER_SUPER_SPEED_DECL not in s:
+            raise RuntimeError("Wonder Super Speed: f_815aa9d0 hook lacks its declaration")
+        return s
+    if body.count(WONDER_SUPER_SPEED_LABEL) != 1 or body.count(WONDER_SUPER_SPEED_LOAD) != 1:
+        raise RuntimeError("Wonder Super Speed: f_815aa9d0 changed shape")
+    label = body.index(WONDER_SUPER_SPEED_LABEL)
+    load = body.index(WONDER_SUPER_SPEED_LOAD)
+    if load < label:
+        raise RuntimeError("Wonder Super Speed: f_815aa9d0 changed shape")
+    at = start + load + len(WONDER_SUPER_SPEED_LOAD)
+    s = s[:at] + WONDER_SUPER_SPEED_HOOK + s[at:]
+    include = '#include "a64.h"\n'
+    if include not in s:
+        raise RuntimeError("Wonder Super Speed: lifted file has no a64 include")
+    if WONDER_SUPER_SPEED_DECL not in s:
+        s = s.replace(include, include + WONDER_SUPER_SPEED_DECL, 1)
     return s
 
 
@@ -2734,6 +3277,22 @@ def patch_file(s, name, protect_hearts=False):
     if player_damage != out:
         lines.append("oot_patches: Wonder Yoshi & Nabbit damage cheat in " + name)
         out = player_damage
+    wonder_cheats = patch_wonder_cheats(out)
+    if wonder_cheats != out:
+        lines.append("oot_patches: Wonder offline cheats in " + name)
+        out = wonder_cheats
+    super_speed = patch_wonder_super_speed_limit(patch_wonder_super_speed(out))
+    if super_speed != out:
+        lines.append("oot_patches: Wonder Super Speed target in " + name)
+        out = super_speed
+    duplicate_characters = patch_wonder_duplicate_keep(patch_wonder_duplicate_characters(out))
+    if duplicate_characters != out:
+        lines.append("oot_patches: Wonder Duplicate characters in " + name)
+        out = duplicate_characters
+    second_player = patch_wonder_second_player(out)
+    if second_player != out:
+        lines.append("oot_patches: Wonder second player's look in " + name)
+        out = second_player
     wonder_float = patch_wonder_float(out)
     if wonder_float != out:
         lines.append("oot_patches: Wonder high-FPS float in " + name)

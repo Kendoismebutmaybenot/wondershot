@@ -80,9 +80,13 @@ void hos_wonder_discovery_socket_init(Ctx *c) {
         WSADATA data;
         if (WSAStartup(MAKEWORD(2, 2), &data)) { RET(LDN_DISABLED); return; }
 #endif
+        hos_wonder_online_room(1);   /* (pre-session lockout: clear/disable offline cheats before any room setup) */
         wonder_online_set_logger(online_log);
         wonder_online_set_listener(room_changed);
         InterlockedExchange(&socket_initialized, 1);
+    } else {
+        /* The socket layer outlives LDN Finalize. Lock again on the next room task. */
+        hos_wonder_online_room(1);
     }
     hos_log("wonder-ldn: room task initialized online sockets");
     RET(0);
@@ -153,6 +157,7 @@ static unsigned create_room(Ctx *c, int private_room) {
             if (ip >= VIRTUAL_IP(0) && ip < VIRTUAL_IP(254)) memcpy(addresses[address_count++], entry, 12);
         }
     }
+    hos_wonder_online_room(1);   /* (lockout before creating the session) */
     /* A one-node room is the game's own; the service needs room for at least one guest. */
     if (!wonder_online_prepare_host(security, capacity < 2 ? 2 : capacity)) return LDN_DISABLED;
     const uint32_t actor = wonder_online_identity();
@@ -209,6 +214,7 @@ static unsigned scan(Ctx *c) {
     G32(ARG(1)) = 0;
     if (state < ACCESS_POINT) return LDN_STATE;
     if (!ARG(0) || !ARG(3) || (int32_t)ARG(2) < 1) return LDN_ARGUMENT;
+    hos_wonder_online_room(1);   /* (lockout before scanning for a session) */
     static unsigned char found[32][INFO_SIZE];
     int count = wonder_online_scan(found, 32);
     if (count < 0) return LDN_DISABLED;
@@ -230,6 +236,7 @@ static unsigned join_room(Ctx *c, int private_room) {
        the game reconnects to a new host after its host left, without scanning first. */
     const unsigned char *first = GP(ARG(0));
     const unsigned char *session = private_room ? (const unsigned char *)GP(ARG(2)) + 16 : first + 16;
+    hos_wonder_online_room(1);   /* (lockout before joining a session) */
     int refusal = 1;
     int node = wonder_online_prepare_join(first, session, GP(ARG(1)), version, &refusal);
     unsigned result = node > 0 ? 0 : refusal == 2 ? LDN_FULL : refusal == 3 ? LDN_OLDER : refusal == 4 ? LDN_NEWER :
@@ -314,7 +321,7 @@ static uint64_t receive_packet(Ctx *c) {
 
 /* Keep these symbols explicit so standalone.py can replace the generated imports. */
 HLE(_ZN2nn6socket13IsInitializedEv) { RET(InterlockedCompareExchange(&socket_initialized, 0, 0)); }
-HLE(_ZN2nn3ldn10InitializeEv) { BEGIN(); if (!state) transition(INITIALIZED); hos_wonder_online_room(1); END(0); }
+HLE(_ZN2nn3ldn10InitializeEv) { BEGIN(); hos_wonder_online_room(1); if (!state) transition(INITIALIZED); END(0); }
 HLE(_ZN2nn3ldn8FinalizeEv) {
     BEGIN();
     event = 0;

@@ -1,15 +1,23 @@
-/* (Wonder) The Cheats tab's Yoshi & Nabbit damage: the decisions, apart from the guest (host/wonder_damage.c), so
-   tests/test_wonder_damage.py runs them. A hit is what the game's damage component is about to apply: its cost in health,
-   its reaction (the game's ReactionType, by index), its death type and the reaction table it switches to (-1: none). */
+/* (Wonder) The Cheats tab's gameplay cheats: the decisions, apart from the guest (host/wonder_damage.c), so
+   tests/test_wonder_damage.py and tests/test_wonder_offline_cheats.py run them. A hit is what the game's damage component
+   is about to apply: its cost in health, its reaction (the game's ReactionType, by index), its death type and the
+   reaction table it switches to (-1: none). Behavior reference only: SuperWonders by vfjoo888 and BelmanteGu (MIT). */
 #ifndef WONDER_DAMAGE_H
 #define WONDER_DAMAGE_H
 #include <stdint.h>
+
+/* The only main module whose lifted sites are verified and may run the added cheats. */
+#ifndef WONDER_CHEAT_BUILD_ID
+#define WONDER_CHEAT_BUILD_ID "ec47e6f8846d2a7b6892e2682845c7255f7117ae"
+#endif
 
 enum { WD_OFF, WD_ONE_HIT, WD_TWO_HITS, WD_THREE_HITS };
 enum { WD_NO_ITEM, WD_MUSHROOM, WD_POWER_UP };
 enum { WD_NOBODY, WD_YOSHI, WD_NABBIT };
 /* ReactionType's indices in the Switch 2 main module's own hash table */
 enum { WD_IGNORE = 1, WD_ONLY_EFFECT = 3, WD_KNOCKBACK_SMALL = 16, WD_SHRINK = 24, WD_ELECTRIC = 30 };
+/* DeathType's (f_80d23270 names them), -1 none, and the attribute of the attack: crushed between two things, and out of the course */
+enum { WD_DIE_FALL = 1, WD_DIE_ELECTRIC = 26, WD_BY_CRUSH = 3, WD_BY_PIT = 32 };
 enum { WD_PLAYERS = 12 };   /* (the game's PlayerNo) */
 #define WD_RECOVERY 120.0f  /* the invulnerability after each nonlethal hit, in 60 Hz frames of game time */
 

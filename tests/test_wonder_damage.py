@@ -182,6 +182,7 @@ HOS_H = r'''
 #include <stdarg.h>
 #include <string.h>
 typedef struct { int unused; } Ctx;
+extern const char hos_main_build_id[];
 static uint8_t mem[0x20000];
 #define GP(a) (mem + (a))
 static uint64_t recomp_load8(Ctx *c, uint64_t a) { (void)c; return mem[a]; }
@@ -201,6 +202,7 @@ PICKUPS = r'''
 #include <assert.h>
 #include <stdio.h>
 
+const char hos_main_build_id[] = WONDER_CHEAT_BUILD_ID;
 static int option, online;
 int rx_option(int id, int otherwise) { return id == HOS_OPT_WONDER_PLAYER_DAMAGE ? option : otherwise; }
 int hos_wonder_online_now(void) { return online; }
@@ -514,10 +516,12 @@ class Pickups(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             host, vk = Path(tmp) / 'host', Path(tmp) / 'gpu' / 'vk'
             host.mkdir(), vk.mkdir(parents=True)
-            for name in ('wonder_damage.c', 'wonder_damage.h'):
+            for name in ('wonder_damage.c', 'wonder_damage.h', 'wonder_air.h'):
                 shutil.copy(ROOT / 'host' / name, host / name)
             (host / 'hos.h').write_text(HOS_H, encoding='utf-8')
-            (vk / 'vk_api.h').write_text('enum { HOS_OPT_WONDER_PLAYER_DAMAGE = 902 };\n', encoding='utf-8')
+            (vk / 'vk_api.h').write_text('enum { HOS_OPT_WONDER_PLAYER_DAMAGE = 902, HOS_OPT_WONDER_ONLINE, '
+                                         'HOS_OPT_WONDER_LIVES, HOS_OPT_WONDER_INVINCIBLE, HOS_OPT_WONDER_MOON_JUMP, '
+                                         'HOS_OPT_WONDER_DOUBLE_SPEED };\n', encoding='utf-8')
             source, exe = host / 'pickups.c', Path(tmp) / 'pickups.exe'
             source.write_text(PICKUPS, encoding='utf-8')
             posix = [] if os.name == 'nt' else ['-I', str(ROOT / 'host' / 'posix'), '-I', str(ROOT / 'host')]
@@ -540,6 +544,7 @@ class LiftPatch(unittest.TestCase):
         out = P.patch_wonder_player_damage(lifted())
         self.assertEqual(out.count('    hos_wonder_damage_tick(c, '), 1)
         self.assertEqual(out.count('    hos_wonder_damage_hit(c, c->x[19]);\n'), 2)
+        self.assertEqual(out.count('    ' + P.WONDER_INVINCIBLE_CALL + '\n'), 2)
         self.assertEqual(out.count('    hos_wonder_damage_reset(c, c->x[0]);\n'), 1)
         self.assertEqual(out.count('    hos_wonder_item_send(c, c->x[0]);\n'), 2)
         # a pickup is seen before the receiver gets to the reserve
@@ -548,9 +553,10 @@ class LiftPatch(unittest.TestCase):
         self.assertIn(P.WONDER_CHECKPOINT_COMMIT +
                       '    if (c->x[0] & 1) hos_wonder_checkpoint(c, c->x[19]);\nL_81671958:;\n', out)
         self.assertEqual(out.count(P.WONDER_DAMAGE_DECL), 1)
-        # the hit is looked at before the game reads its cost
-        self.assertIn('L_80435918:;\n    hos_wonder_damage_hit(c, c->x[19]);\n' + P.WONDER_DAMAGE_COST, out)
-        self.assertIn('L_80d246b0:;\n    hos_wonder_damage_hit(c, c->x[19]);\n' + P.WONDER_DAMAGE_COST, out)
+        # invincibility intercepts before the hit and before the game reads its cost
+        for label in ('L_80435918:;', 'L_80d246b0:;'):
+            self.assertIn(label + '\n    ' + P.WONDER_INVINCIBLE_CALL + '\n    hos_wonder_damage_hit(c, c->x[19]);\n' +
+                          P.WONDER_DAMAGE_COST, out)
         self.assertEqual(P.patch_wonder_player_damage(out), out)
 
     def test_other_code_is_left_alone(self):

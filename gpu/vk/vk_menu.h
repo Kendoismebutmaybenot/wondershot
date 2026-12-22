@@ -147,6 +147,12 @@ struct Options {
     int budget = 0;       // inherited preset tier for the Ocarina of Time shadow setting; 0 uses the hardware tier
     int audio_output = 0; // (longshot) the speakers the game mixes for: 0 Auto (the default output's), 1 Stereo, 2 5.1, 3 Mono; layout read at the start (host/nn_audio.c; HOS_AUDIO_CHANNELS)
     int player_damage = 0;   // (Wonder, the Cheats tab) Yoshi & Nabbit damage: 0 off, 1 one hit, 2 two hits, 3 three hits (host/wonder_damage.c)
+    int wonder_lives = 0;    // (Wonder, Cheats) 99 Lives: 0 off, 1 on; solo offline only and 0 until runtime verified
+    int wonder_invincibility = 0;   // (Wonder, Cheats) P1 invincibility: 0 off, 1 on; solo offline only
+    int wonder_moon_jump = 0;       // (Wonder, Cheats) P1 moon jump: 0 off, 1 on; solo offline only
+    int wonder_double_speed = 0;    // (Wonder, Cheats) Super Speed: 0 off, 1 on; offline local play only
+    int wonder_speed_factor = 2;    // (Wonder, Cheats) its Speed row: 2 to 10 times the normal speed
+    int wonder_duplicate_characters = 0;   // (Wonder, Cheats) Duplicate characters: 0 off, 1 on; offline local co-op only
     int discord = 1;   // (longshot) the Discord status (host/discord_rpc.c): 1 on, shown while a Discord client runs on this PC
     int debug_tools = 0;   // (longshot) the Debug tab's tools (flight, free camera, teleport, inventory): 0 off; HOS_OOT_CHEATS=1 also turns them on
     int volume = 100;     // (longshot) the game's sound in percent, 0 to 100 (host/nn_audio.c: HOS_OPT_VOLUME, 27)

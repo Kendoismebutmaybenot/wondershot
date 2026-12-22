@@ -1,5 +1,9 @@
 [term]
 # the same in every language: product, technology and key or button names, units, variable names
+"Wario"
+"Waluigi"
+"Daisy"
+"Rosalina"
 "Catmull-Rom"
 "SMAA"
 "DLSS / DLAA"

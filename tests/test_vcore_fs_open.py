@@ -93,7 +93,8 @@ static HANDLE CreateFileA(const char *p, DWORD a, DWORD s, void *sa, DWORD d, DW
 typedef struct HosRomfsFile HosRomfsFile;
 static uint64_t hos_romfs_file_size(HosRomfsFile*) { abort(); }
 static int64_t hos_romfs_file_read(HosRomfsFile*, uint64_t, void*, size_t) { abort(); }
-uint8_t *hos_wonder_morph_frame(const char*, const void*, size_t, size_t*) { abort(); }
+int hos_wonder_material_file(const char*) { return 0; }
+uint8_t *hos_wonder_material_frame(const char*, const void*, size_t, size_t*) { abort(); }
 static int indexed_path, held_in_rom;
 static int hos_romfs_indexed(const char *p) { (void)p; return indexed_path; }
 static HosRomfsFile *hos_romfs_open(const char *p) {
@@ -194,7 +195,7 @@ def main():
     src = args.source.read_text(encoding="utf-8")
     fixture = HARNESS.replace("@MORPH_CONSTANTS@", "\n".join(
         line for line in (ROOT / "host/wonder_palette.h").read_text(encoding="utf-8").splitlines()
-        if line.startswith(("#define WONDER_MORPH_PATH ", "#define WONDER_MORPH_INPUT_LIMIT "))
+        if line.startswith("#define WONDER_MATERIAL_INPUT_LIMIT ")
     )).replace("@OPEN@", block(src, "HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {"))
     compiler = shutil.which(args.cxx)
     if not compiler:

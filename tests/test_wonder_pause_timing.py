@@ -48,6 +48,7 @@ static int hos_mem_region(uint64_t addr, uint64_t size) { (void)addr; (void)size
 static uint32_t recomp_load32(Ctx *ctx, uint64_t addr) { (void)ctx; (void)addr; return 0; }
 static volatile int wonder_online_hold;
 void rx_option_set(int id, int value) { (void)id; (void)value; }
+void hos_wonder_cheats_clear(void) {}
 static uint8_t guest[0x4000];
 #define GP(a) ((void *)(guest + (a)))
 #define MOD 0x1000u

@@ -84,7 +84,9 @@ static void fps_refresh(void) { ++cap_reads; active_cap = selected_cap; }
 enum { FPS_UNCAPPED = 1000 };
 static int env_on_or(const char *, int def) { return def; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
-void hos_cheats_frame(void) {}   /* (host/cheats.c: the mods' cheats, at each present) */
+static int wireless, cheat_frames;
+int hos_wonder_online_now(void) { return wireless; }
+void hos_cheats_frame(void) { ++cheat_frames; }
 static uint64_t hos_ticks(void) { return 0; }
 static int fps_max(void) { return active_cap; }
 '''
@@ -99,7 +101,9 @@ int main(int argc, char **argv) {
         renderer_work = i == 3 ? 300000000 : 7000000;
         back_work = i == 2 ? 40000000 : 3000000;
         clock_now = times[i] - 3000000 - renderer_work - (has_vcore ? back_work : 0);
+        wireless = i == 1 || i == 2;
         nvnQueuePresentTexture();
+        if (cheat_frames != (i < 3 ? 1 : i - 1)) return 91;
         if (renderer_budget != 1000000000LL / 60 || stepped_cap != 60 ||
             cap_reads != i + 1 || hos_vi_native_present_period_ns()) return 5;
         if (enabled && i == 3) {

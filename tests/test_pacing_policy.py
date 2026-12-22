@@ -42,6 +42,7 @@ void hos_sleep_ns(int64_t ns) { slept_ns = ns; }
 int hos_ini_option(const char*, int fallback) { return fallback; }
 bool per_frame = false;
 void rx_option_set(int, int) {} // Online/scene forced overrides are not saved by this fixture.
+void hos_wonder_cheats_clear() {}
 int rx_option(int id, int fallback) {
     if (id == HOS_OPT_FPS_CAP) return opts.fps_cap;
     if (id == 0) return !per_frame;

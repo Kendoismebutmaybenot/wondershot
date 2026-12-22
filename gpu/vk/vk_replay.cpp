@@ -59,6 +59,7 @@
 #include "vk_xfer.h"
 #include "vk_present_rect.h"
 #include "vk_present_trace.h"
+#include "outfit_colour.h"   // (Wonder: the chosen character colours, for the host)
 #include "colour_vision.h"
 #include "vk_colour_vision.h"
 
@@ -8584,6 +8585,24 @@ void fill_replay_table(MkwVkRenderer& t) {
         }
         if (id == HOS_OPT_WONDER_HDR_WINDOW) return wonder_hdr_window_option();
         if (id == HOS_OPT_WONDER_PLAYER_DAMAGE) return opts.player_damage;
+        if (id == HOS_OPT_WONDER_LIVES) return opts.wonder_lives;
+        if (id == HOS_OPT_WONDER_INVINCIBLE) return opts.wonder_invincibility;
+        if (id == HOS_OPT_WONDER_MOON_JUMP) return opts.wonder_moon_jump;
+        if (id == HOS_OPT_WONDER_DOUBLE_SPEED) return opts.wonder_double_speed;
+        if (id == HOS_OPT_WONDER_SPEED_FACTOR) return opts.wonder_speed_factor;
+        if (id == HOS_OPT_WONDER_DUPLICATE_CHARACTERS) return opts.wonder_duplicate_characters;
+        if (id >= HOS_OPT_WONDER_LOOK_COLOUR && id < HOS_OPT_WONDER_LOOK_COLOUR_END) {
+            const int who = id - HOS_OPT_WONDER_LOOK_COLOUR;
+            if (who < outfit_colour::kWho) return outfit_colour::look_colour(who);
+            const int yoshi = who - outfit_colour::kWho;
+            return yoshi < yoshi_colour::kVariants ? yoshi_colour::custom(yoshi) : outfit_colour::look_second_colour(yoshi - yoshi_colour::kVariants);
+        }
+        if (id >= HOS_OPT_WONDER_DUPLICATE_COLOUR && id < HOS_OPT_WONDER_DUPLICATE_COLOUR_END) {
+            const int n = 1 + (id - HOS_OPT_WONDER_DUPLICATE_COLOUR) / 16, who = (id - HOS_OPT_WONDER_DUPLICATE_COLOUR) % 16;
+            if (who < outfit_colour::kWho) return outfit_colour::colour_of(who, outfit_colour::duplicate_look(who, n));
+            const int yoshi = who - outfit_colour::kWho, skin = yoshi - yoshi_colour::kVariants;
+            return skin < 0 ? outfit_colour::duplicate_yoshi(yoshi, n) : outfit_colour::second_colour_of(skin, outfit_colour::duplicate_look(skin, n));
+        }
         if (id == HOS_OPT_HDR_TONEMAP) return scene_tonemap_on();
         if (id == HOS_OPT_HDR_PEAK) return std::clamp(opts.hdr_peak, 400, 10000);
         if (id == HOS_OPT_HDR_WHITE) return std::clamp(opts.hdr_white, 80, 500);

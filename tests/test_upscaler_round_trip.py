@@ -45,6 +45,7 @@ FIXTURE = r'''
 #include "wonder_upscaler_menu.h"
 #include "auto_settings.h"
 #include "monitor_choice.h"
+#include "wonder_cheats.h"
 #include <atomic>
 #include <cctype>
 #include <cstdint>

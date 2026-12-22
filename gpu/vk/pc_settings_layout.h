@@ -42,13 +42,20 @@ PCS_LINES(kControls, {"controls_player"}, {"keyboard_player"}, {"player_controll
 PCS_LINES(kSystem, {"game_language"}, {"menu_language"}, {"menu_size"}, {"#pcs_online"},
           {"wonder_online_enabled"}, {"wonder_playing_as"}, {"wonder_edit_profile"}, {"wonder_online_direct"}, {"wonder_online_status"},
           {"#pcs_nfc"}, {"nfc_choose_folder"}, {"nfc_reset_folder"}, {"nfc_tag"}, {"tap_tag"}, {"remove_tag"}, {"scan_tag"}, {"#pcs_session"}, {"show_startup_splash"}, {"restart"}, {"quit"});
-PCS_LINES(kCheats, {"yoshi_nabbit_damage"}, {"#yoshi_green"}, {"yoshi_green_on"}, {"yoshi_green_preset"}, {"yoshi_green_hex"},
+PCS_LINES(kCheats, {"yoshi_nabbit_damage"}, {"wonder_99_lives"}, {"wonder_invincibility"}, {"wonder_moon_jump"},
+          {"wonder_double_movement_speed"}, {"wonder_super_speed_factor"}, {"wonder_duplicate_characters"});
+PCS_LINES(kCharacter, {"#skins"}, {"skin_mario"}, {"skin_luigi"}, {"skin_peach"}, {"skin_daisy"}, {"skin_rosalina"}, {"skin_duplicates"},
+          {"#skin_custom"}, {"skin_custom_part"}, {"skin_custom_preset"}, {"skin_custom_hex"}, {"skin_custom_hue"}, {"skin_custom_saturation"},
+          {"skin_custom_brightness"}, {"skin_custom_reset"},
+          {"#yoshi_green"}, {"yoshi_green_on"}, {"yoshi_green_preset"}, {"yoshi_green_hex"},
           {"yoshi_green_hue"}, {"yoshi_green_saturation"}, {"yoshi_green_brightness"}, {"yoshi_green_reset"},
           {"#yoshi_red"}, {"yoshi_red_on"}, {"yoshi_red_preset"}, {"yoshi_red_hex"}, {"yoshi_red_hue"}, {"yoshi_red_saturation"},
           {"yoshi_red_brightness"}, {"yoshi_red_reset"}, {"#yoshi_yellow"}, {"yoshi_yellow_on"}, {"yoshi_yellow_preset"}, {"yoshi_yellow_hex"},
           {"yoshi_yellow_hue"}, {"yoshi_yellow_saturation"}, {"yoshi_yellow_brightness"}, {"yoshi_yellow_reset"},
           {"#yoshi_blue"}, {"yoshi_blue_on"}, {"yoshi_blue_preset"}, {"yoshi_blue_hex"}, {"yoshi_blue_hue"}, {"yoshi_blue_saturation"},
-          {"yoshi_blue_brightness"}, {"yoshi_blue_reset"});
+          {"yoshi_blue_brightness"}, {"yoshi_blue_reset"},
+          {"#toad_blue"}, {"toad_blue_on"}, {"toad_blue_preset"}, {"toad_blue_hex"}, {"toad_blue_hue"}, {"toad_blue_saturation"}, {"toad_blue_brightness"}, {"toad_blue_reset"},
+          {"#toad_yellow"}, {"toad_yellow_on"}, {"toad_yellow_preset"}, {"toad_yellow_hex"}, {"toad_yellow_hue"}, {"toad_yellow_saturation"}, {"toad_yellow_brightness"}, {"toad_yellow_reset"});
 PCS_LINES(kProfile, {"wonder_online_name"}, {"wonder_picture_choose"}, {"wonder_picture_preview"}, {"wonder_picture_reset"});
 #undef PCS_LINES
 
@@ -67,6 +74,7 @@ inline constexpr Category kCategories[] = {
     {PCS_ID("controls"), "Controls", kControls, count_of(kControls)},
     {PCS_ID("system"), "System", kSystem, count_of(kSystem)},
     {PCS_ID("cheats"), "Cheats", kCheats, count_of(kCheats)},
+    {PCS_ID("character"), "Character customisation", kCharacter, count_of(kCharacter)},
     {PCS_ID("profile"), "Profile", kProfile, count_of(kProfile)},
 };
 inline constexpr int kCategoryCount = (int)(sizeof kCategories / sizeof kCategories[0]);
