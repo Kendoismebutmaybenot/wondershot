@@ -18,9 +18,11 @@ static char title_ui_dir[1024], title_ui_shape[8];   /* ("" : the game's own but
 
 /* (boot, after the mods and the wide UI) shape: the wide UI's folder, NULL for the game's own 16:9 layouts */
 void hos_title_ui_init(const char *image_path, const char *shape) {
-    /* The sequence and the picture are one thing: with a mod's file for either, neither is served (a press must not be
-       told to the Options screen while the title still asks to launch the Switch edition) */
-    static const char *const files[] = {"Pack/PostResident.pack.zs", "Layout/LSwitchBtn.Nin_Ounce_NVN2.blarc.zs"};
+    /* These are one thing: with a mod's file for any, none is served (a press must not be told to the Options screen while
+       the title still asks to launch the Switch edition, or where the title has no Options screen to open) */
+    static const char *const files[] = {"Layout/LSwitchBtn.Nin_Ounce_NVN2.blarc.zs", "Pack/PostResident.pack.zs",
+                                        "RSDB/UIScreen.Product.110.rstbl.byml.zs",
+                                        "UI/LayoutArchiveCategory.Product.110.byml.zs"};
     title_ui_dir[0] = 0;
     const char *slash = strrchr(image_path, '/'), *back = strrchr(image_path, '\\');
     if (back > slash) slash = back;
@@ -31,7 +33,7 @@ void hos_title_ui_init(const char *image_path, const char *shape) {
     FILE *f = fopen(path, "rb");
     int version = 0;
     if (f) version = fgetc(f), fclose(f);
-    if (version != '1') {
+    if (version != '2') {
         hos_log("boot: no PC settings button on the title screen (%s)", version ? "another version's files" : "no files");
         return;
     }
@@ -40,7 +42,7 @@ void hos_title_ui_init(const char *image_path, const char *shape) {
             hos_log("boot: no PC settings button on the title screen: a mod has %s", files[i]);
             return;
         }
-        snprintf(path, sizeof path, i ? "%s/%s/%s" : "%s/%.0s%s", dir, title_ui_shape, files[i]);
+        snprintf(path, sizeof path, i ? "%s/%.0s%s" : "%s/%s/%s", dir, title_ui_shape, files[i]);   /* (only the layout has shapes) */
         if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
             hos_log("boot: no PC settings button on the title screen: no %s", path);
             return;
@@ -53,8 +55,8 @@ void hos_title_ui_init(const char *image_path, const char *shape) {
 /* (mods.c) The button's file for a RomFS path */
 int hos_title_ui_romfs(const char *rel, char *out, size_t cap) {
     if (!title_ui_dir[0]) return 0;
-    const int pack = !strncmp(rel, "Pack/", 5);
-    const int n = snprintf(out, cap, pack ? "%s/%.0s%s" : "%s/%s/%s", title_ui_dir, title_ui_shape, rel);
+    const int layout = !strncmp(rel, "Layout/", 7);
+    const int n = snprintf(out, cap, layout ? "%s/%s/%s" : "%s/%.0s%s", title_ui_dir, title_ui_shape, rel);
     return n > 0 && (size_t)n < cap && GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
 }
 

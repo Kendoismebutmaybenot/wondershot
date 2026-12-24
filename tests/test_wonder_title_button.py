@@ -193,14 +193,119 @@ class Picture(unittest.TestCase):
             pack = B.compress(sarc([(B.SEQUENCE, sequence()), (B.OPTION, b"o")]))
             layout = B.compress(sarc([("timg/__Combined.bntx", bntx()), (BUTTON, balloon())]))
             (root / "wide_ui" / "21x9").mkdir(parents=True)
+            table, lists = B.compress(screens()), B.compress(categories())
             out = root / "title_ui"
-            B.generate([lambda: pack, lambda: pack], [lambda: layout], str(root / "wide_ui"), str(out), say=lambda _: None)
-            for name in ("version.txt", B.PACK, "16x9/" + B.LAYOUT, "21x9/" + B.LAYOUT):
+            readers = {B.PACK: [lambda: pack, lambda: pack], B.LAYOUT: [lambda: layout],
+                       B.SCREENS: [lambda: table, lambda: table], B.CATEGORIES: [lambda: lists]}
+            B.generate(readers, str(root / "wide_ui"), str(out), say=lambda _: None)
+            for name in ("version.txt", B.PACK, B.SCREENS, B.CATEGORIES, "16x9/" + B.LAYOUT, "21x9/" + B.LAYOUT):
                 self.assertTrue((out / name).is_file(), name)
             self.assertFalse((out / "32x9").exists())
             with self.assertRaisesRegex(ValueError, "differs"):
-                B.generate([lambda: pack, lambda: b"other"], [lambda: layout], str(root / "wide_ui"), str(out))
+                B.generate({**readers, B.PACK: [lambda: pack, lambda: b"other"]}, str(root / "wide_ui"), str(out))
             self.assertFalse(out.exists())
+
+
+def byml(tree):
+    """A version 7 BYML of dicts, lists and strings; equal lists share one node, as in the game's files"""
+    keys, strings = set(), set()
+
+    def collect(v):
+        if isinstance(v, str):
+            strings.add(v)
+        elif isinstance(v, dict):
+            keys.update(v)
+            for each in v.values():
+                collect(each)
+        else:
+            for each in v:
+                collect(each)
+
+    collect(tree)
+    keys, strings = sorted(keys), sorted(strings)
+
+    def table(names):
+        blobs = [n.encode() + b"\0" for n in names]
+        offsets, at = [], 4 + 4 * (len(names) + 1)
+        for blob in blobs:
+            offsets.append(at)
+            at += len(blob)
+        out = struct.pack("<I%dI" % (len(names) + 1), 0xC2 | len(names) << 8, *offsets, at) + b"".join(blobs)
+        return out + bytes(-len(out) % 4)
+
+    out = bytearray(struct.pack("<4sIII", b"YB\x07\x00", 0, 0, 0))
+    struct.pack_into("<I", out, 4, len(out))
+    out += table(keys)
+    struct.pack_into("<I", out, 8, len(out))
+    out += table(strings)
+    shared = {}
+
+    def node(v):
+        """(type, value) of v, writing its node first"""
+        if isinstance(v, str):
+            return 0xA0, strings.index(v)
+        if isinstance(v, dict):
+            items = [(keys.index(k), node(v[k])) for k in sorted(v)]
+            at = len(out)
+            out.extend(struct.pack("<I", 0xC1 | len(items) << 8))
+            for key, (kind, value) in items:
+                out.extend(struct.pack("<II", key | kind << 24, value))
+            return 0xC1, at
+        key = tuple(v) if all(isinstance(x, str) for x in v) else None
+        if key is not None and key in shared:
+            return 0xC0, shared[key]
+        items = [node(x) for x in v]
+        at = len(out)
+        out.extend(struct.pack("<I", 0xC0 | len(items) << 8) + bytes(k for k, _ in items) + bytes(-len(items) % 4))
+        out.extend(struct.pack("<%dI" % len(items), *(value for _, value in items)))
+        if key is not None:
+            shared[key] = at
+        return 0xC0, at
+
+    struct.pack_into("<I", out, 12, node(tree)[1])
+    return bytes(out)
+
+
+def screens(option=B.SCREEN_CATEGORIES, shared=B.WITH_TITLE):
+    return byml([{"Name": "Option", "ArchiveCategory": list(option)},
+                 {"Name": "Pause", "ArchiveCategory": list(B.SCREEN_CATEGORIES)},
+                 {"Name": "Other", "ArchiveCategory": list(shared)}])
+
+
+def categories(title=("LCmnBtn", "LZanki", "Title"), common=("LCmnBtn", "LZanki")):
+    return byml({"Common": list(common), "Title": list(title), "WorldMap": ["LOptionParts", "Option"]})
+
+
+def read(data):
+    """{screen name or list name: names}"""
+    t = B.Byml(data, "test")
+    if data[t.root] == 0xC1:
+        return {k: t.names(t.u32(where)) for k, (_, where) in t.dictionary(t.root).items()}
+    rows = [t.dictionary(t.u32(where)) for _, where in t.array(t.root)]
+    return {t.strings[t.u32(r["Name"][1])]: t.names(t.u32(r["ArchiveCategory"][1])) for r in rows}
+
+
+class Tables(unittest.TestCase):
+    def test_the_options_screen_is_made_on_the_title_too(self):
+        before, after = screens(), B.patch_screens(screens())
+        self.assertEqual(len(after), len(before))
+        self.assertEqual(read(after), {"Option": B.WITH_TITLE, "Pause": B.SCREEN_CATEGORIES, "Other": B.WITH_TITLE})
+        self.assertEqual(sum(a != b for a, b in zip(before, after)) <= 4, True)
+
+    def test_the_title_loads_its_layouts(self):
+        before, after = categories(), B.patch_categories(categories())
+        self.assertEqual(len(after), len(before))
+        self.assertEqual(read(after), {"Common": ("LCmnBtn", "LZanki"), "Title": ("Option", "LOptionParts", "Title"),
+                                       "WorldMap": ("LOptionParts", "Option")})
+
+    def test_other_tables_are_left_alone(self):
+        for bad in (screens(option=("WorldMap",)), screens(shared=("Title",)), b"nothing"):
+            with self.assertRaises(ValueError):
+                B.patch_screens(bad)
+        for bad in (categories(title=("Title",)), categories(common=("LZanki",)),
+                    categories(title=("LCmnBtn", "LZanki", "Option"))):
+            with self.assertRaises(ValueError):
+                B.patch_categories(bad)
 
 
 class Labels(unittest.TestCase):
@@ -255,8 +360,8 @@ int main(int argc, char **argv) {
     hos_title_ui_init("nowhere/image.bin", 0);
     CHECK(!hos_title_ui_romfs("Pack/PostResident.pack.zs", path, sizeof path));
     CHECK(!strcmp(press(SCREEN, "Switch"), "Switch") && !asked);   /* (no files: the game's button) */
-    static const char *const its[] = {"Pack/PostResident", "Layout/LSwitchBtn"};
-    for (int i = 0; i < 2; i++) {
+    static const char *const its[] = {"Pack/PostResident", "Layout/LSwitchBtn", "RSDB/UIScreen", "UI/LayoutArchiveCategory"};
+    for (int i = 0; i < 4; i++) {
         mod_file = its[i], hos_title_ui_init(image, 0);
         CHECK(!hos_title_ui_romfs("Pack/PostResident.pack.zs", path, sizeof path));
         CHECK(!strcmp(press(SCREEN, "Switch"), "Switch") && !asked);
@@ -266,6 +371,8 @@ int main(int argc, char **argv) {
     for (int wide = 0; wide < 2; wide++) {
         hos_title_ui_init(image, wide ? "21x9" : 0);
         CHECK(hos_title_ui_romfs("Pack/PostResident.pack.zs", path, sizeof path) && strstr(path, "title_ui/Pack/PostResident"));
+        CHECK(hos_title_ui_romfs("RSDB/UIScreen.Product.110.rstbl.byml.zs", path, sizeof path) && strstr(path, "title_ui/RSDB/"));
+        CHECK(hos_title_ui_romfs("UI/LayoutArchiveCategory.Product.110.byml.zs", path, sizeof path) && strstr(path, "title_ui/UI/"));
         CHECK(hos_title_ui_romfs("Layout/LSwitchBtn.Nin_Ounce_NVN2.blarc.zs", path, sizeof path) &&
               strstr(path, wide ? "title_ui/21x9/Layout/" : "title_ui/16x9/Layout/"));
         CHECK(!hos_title_ui_romfs("Layout/Title.Nin_Ounce_NVN2.blarc.zs", path, sizeof path));
@@ -358,7 +465,7 @@ class Host(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="title-host-") as tmp:
             tmp = Path(tmp)
             game = tmp / "game"
-            for name in (B.PACK, "16x9/" + B.LAYOUT, "21x9/" + B.LAYOUT):
+            for name in (B.PACK, B.SCREENS, B.CATEGORIES, "16x9/" + B.LAYOUT, "21x9/" + B.LAYOUT):
                 B.write(str(game / B.FOLDER / name), b"x")
             B.write(str(game / B.FOLDER / B.STAMP), (B.VERSION + "\n").encode())
             source = (ROOT / "host/wonder_title_button.c").read_text(encoding="utf-8")

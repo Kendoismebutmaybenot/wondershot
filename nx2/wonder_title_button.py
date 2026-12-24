@@ -4,12 +4,14 @@ The Switch 2 Edition's title screen has a button that launches the Nintendo Swit
 "Switch"), which does nothing on a PC. It becomes a cogwheel that opens the game's own Options screen on PC Settings:
 
 - Pack/PostResident.pack.zs: the title's sequence runs its own Options module (UISeq_Option, as the world map and the pause
-  menu do) where it ran the launch confirmation, and returns to the title when that ends. Same size, so the game's
-  resource size table stays as it is;
+  menu do) where it ran the launch confirmation, and returns to the title when that ends;
+- RSDB/UIScreen and UI/LayoutArchiveCategory: the game creates the Options screen, and loads its layouts, only on the world
+  map and in a course; the screen's entry and the title's layout list get the title too (without this the module waits for
+  a screen that is not there). Every file keeps its size, so the game's resource size table stays as it is;
 - Layout/LSwitchBtn: the Switch logo's picture is drawn over with a cogwheel (drawn here, no game art), same size and format;
 - the button's label is changed by nx2/wonder_title_version.py, when this has run.
 
-They are written to <game folder>/title_ui: Pack/, the same for every shape, and <shape>/ (16x9 and wonder_wide_ui.py's).
+They are written to <game folder>/title_ui: Pack/, RSDB/ and UI/, the same for every shape, and <shape>/ (16x9 and wonder_wide_ui.py's).
 host/wonder_title_button.c serves them, and tells the Options screen to open on PC Settings. Every name, hash and size is
 checked first; on anything else (another version of the game) the button stays the game's. Nothing here holds game data.
 
@@ -28,9 +30,17 @@ from wonder_wide_ui import SUFFIX, VARIANTS, compress, decompress, pane_name, sa
 
 FOLDER = "title_ui"
 STAMP = "version.txt"
-VERSION = "1"
+VERSION = "2"
 PACK = "Pack/PostResident.pack.zs"
 LAYOUT = "Layout/LSwitchBtn" + SUFFIX
+SCREENS = "RSDB/UIScreen.Product.110.rstbl.byml.zs"
+CATEGORIES = "UI/LayoutArchiveCategory.Product.110.byml.zs"
+FILES = (PACK, LAYOUT, SCREENS, CATEGORIES)
+SCREEN, SCREEN_CATEGORIES = "Option", ("CourseMap", "WorldMap")
+# (a list the table already has, on another screen: the Options screen's entry is pointed at it)
+WITH_TITLE = ("Title", "CourseMap", "WorldMap")
+# (in the title's list and in Common's, which is always loaded: their places go to the Options screen's layouts)
+SPARE, NEEDED = ("LCmnBtn", "LZanki"), ("Option", "LOptionParts")
 
 SEQUENCE = "Sequence/UISeq_Title_Main.module.ainb"
 OPTION = "Sequence/UISeq_Option.module.ainb"
@@ -138,6 +148,88 @@ def patch_pack(pack):
     out[start:end] = patch_sequence(pack[start:end])
     if len(out) != len(pack):
         raise ValueError("the pack's size changed")
+    return bytes(out)
+
+
+# ---- the screen table and the layout lists (BYML version 7, little endian: just what these two files have)
+class Byml:
+    def __init__(self, data, what):
+        self.data, self.what = data, what
+        self.need(data[:4] == b"YB\x07\x00", "not a BYML of version 7")
+        self.keys, self.strings, self.root = self.table(self.u32(4)), self.table(self.u32(8)), self.u32(12)
+
+    def need(self, ok, message):
+        if not ok:
+            raise ValueError("%s: %s" % (self.what, message))
+
+    def u32(self, at):
+        return struct.unpack_from("<I", self.data, at)[0]
+
+    def count(self, at, kind):
+        head = self.u32(at)
+        self.need(head & 0xFF == kind, "another node type at 0x%x" % at)
+        return head >> 8
+
+    def table(self, at):
+        out = []
+        for i in range(self.count(at, 0xC2)):
+            start = at + self.u32(at + 4 + 4 * i)
+            out.append(self.data[start:self.data.index(0, start)].decode())
+        return out
+
+    def dictionary(self, at):
+        """{key: (value type, where the value is)}"""
+        out = {}
+        for i in range(self.count(at, 0xC1)):
+            head = self.u32(at + 4 + 8 * i)
+            out[self.keys[head & 0xFFFFFF]] = (head >> 24, at + 8 + 8 * i)
+        return out
+
+    def array(self, at):
+        """[(value type, where the value is)]"""
+        n = self.count(at, 0xC0)
+        base = at + 4 + (n + 3 & ~3)
+        return [(self.data[at + 4 + i], base + 4 * i) for i in range(n)]
+
+    def names(self, at):
+        """The strings of an array of strings"""
+        items = self.array(at)
+        self.need(all(kind == 0xA0 for kind, _ in items), "not a list of names at 0x%x" % at)
+        return tuple(self.strings[self.u32(where)] for _, where in items)
+
+
+def patch_screens(data):
+    """The (decompressed) screen table with the Options screen made on the title too: the same size"""
+    t = Byml(data, SCREENS)
+    entry, lists = None, {}
+    for kind, where in t.array(t.root):
+        row = t.dictionary(t.u32(where))
+        t.need("Name" in row and "ArchiveCategory" in row, "a screen with no name or no categories")
+        value = row["ArchiveCategory"][1]
+        lists[t.names(t.u32(value))] = t.u32(value)
+        if t.strings[t.u32(row["Name"][1])] == SCREEN:
+            entry = value
+    t.need(entry is not None, "no %s screen" % SCREEN)
+    t.need(t.names(t.u32(entry)) == SCREEN_CATEGORIES, "%s is in other categories" % SCREEN)
+    t.need(WITH_TITLE in lists, "no list of %s" % ", ".join(WITH_TITLE))
+    out = bytearray(data)
+    struct.pack_into("<I", out, entry, lists[WITH_TITLE])
+    return bytes(out)
+
+
+def patch_categories(data):
+    """The (decompressed) layout lists with the title loading the Options screen's layouts: the same size"""
+    t = Byml(data, CATEGORIES)
+    lists = t.dictionary(t.root)
+    t.need("Title" in lists and "Common" in lists, "no Title or Common list")
+    common = t.names(t.u32(lists["Common"][1]))
+    at = t.u32(lists["Title"][1])
+    title = t.names(at)
+    t.need(all(n in common and n in title for n in SPARE), "%s are not in both lists" % ", ".join(SPARE))
+    t.need(not any(n in title for n in NEEDED) and all(n in t.strings for n in NEEDED), "another Title list")
+    out = bytearray(data)
+    for spare, needed in zip(SPARE, NEEDED):
+        struct.pack_into("<I", out, t.array(at)[title.index(spare)][1], t.strings.index(needed))
     return bytes(out)
 
 
@@ -333,11 +425,13 @@ def same(readers, what):
     return found[0]
 
 
-def generate(packs, layouts, wide, out, say=print):
-    """title_ui/ at out: packs and layouts are the readers of each copy of PACK and LAYOUT the game has"""
+def generate(readers, wide, out, say=print):
+    """title_ui/ at out: readers is {each of FILES: [reader of each copy the game has]}"""
     shutil.rmtree(out, ignore_errors=True)
-    pack = patch_pack(decompress(same(packs, PACK)))
-    layout = same(layouts, LAYOUT)
+    pack = patch_pack(decompress(same(readers[PACK], PACK)))
+    screens = patch_screens(decompress(same(readers[SCREENS], SCREENS)))
+    categories = patch_categories(decompress(same(readers[CATEGORIES], CATEGORIES)))
+    layout = same(readers[LAYOUT], LAYOUT)
     cog = draw_cog()
     made = {"16x9": patch_layout(decompress(layout), cog)}
     for shape in VARIANTS:
@@ -348,7 +442,8 @@ def generate(packs, layouts, wide, out, say=print):
                     made[shape] = patch_layout(decompress(f.read()), cog)
             else:
                 made[shape] = made["16x9"]
-    write(os.path.join(out, PACK), compress(pack))
+    for rel, data in ((PACK, pack), (SCREENS, screens), (CATEGORIES, categories)):
+        write(os.path.join(out, rel), compress(data))
     for shape, data in made.items():
         write(os.path.join(out, shape, LAYOUT), compress(data))
     # (last: the host takes the folder only with it, so a run that stopped half way is not read)
@@ -359,7 +454,7 @@ def generate(packs, layouts, wide, out, say=print):
 def game_files(game):
     """({rel: [reader of each copy]}, closer) of a game folder: romfs and dlc, or the .nup's through its indexes"""
     import nup
-    readers, opened = {PACK: [], LAYOUT: []}, []
+    readers, opened = {rel: [] for rel in FILES}, []
     for folder, index in (("romfs", nup.ROMFS_INDEX), ("dlc", nup.DLC_INDEX)):
         path = os.path.join(game, index)
         if os.path.isfile(path):   # (direct reads: no romfs folder)
@@ -386,7 +481,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     readers, close = game_files(args.game)
     try:
-        generate(readers[PACK], readers[LAYOUT], os.path.join(args.game, "wide_ui"), os.path.join(args.game, FOLDER))
+        generate(readers, os.path.join(args.game, "wide_ui"), os.path.join(args.game, FOLDER))
     finally:
         close()
     return 0
