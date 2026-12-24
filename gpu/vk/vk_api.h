@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 54
+#define MKWVK_API_VERSION 55
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -72,12 +72,17 @@ enum { HOS_OPT_WONDER_MENU = 901 };
 enum { HOS_OPT_WONDER_PLAYER_DAMAGE = 902, HOS_OPT_WONDER_ONLINE, HOS_OPT_WONDER_LIVES, HOS_OPT_WONDER_INVINCIBLE,
        HOS_OPT_WONDER_MOON_JUMP, HOS_OPT_WONDER_DOUBLE_SPEED, HOS_OPT_WONDER_DUPLICATE_CHARACTERS,
        /* + a character (0 Mario, Luigi, Peach, Daisy, Rosalina, Blue Toad, Yellow Toad, 7 Green Yoshi, Red, Yellow, 10 Light blue):
-          the main colour chosen for it, 0xRRGGBB; -1 the game's own, as every one but the Yoshis' is while playing online.
+          the main colour shown for it, 0xRRGGBB; -1 the game's own.
           Then 11 + Mario to Rosalina: the overalls' or trim's */
        HOS_OPT_WONDER_LOOK_COLOUR = 909, HOS_OPT_WONDER_LOOK_COLOUR_END = 925,
        /* + 16 * (0, 1, 2) + a colour as above: the second, third and fourth player's of that character */
        HOS_OPT_WONDER_DUPLICATE_COLOUR = 926, HOS_OPT_WONDER_DUPLICATE_COLOUR_END = 974 };
 enum { HOS_OPT_WONDER_SPEED_FACTOR = 975 };   /* (Super Speed: 2 to 10 times the normal speed) */
+/* The skins and colours while playing online (host/wonder_looks.h WonderLook's order: five skins, their Custom colours, the Toads'
+   spots, the Yoshis' bodies). Read: what this PC's player chose. Set: what is shown, once LOOKS_SHARED is set to 1
+   (2: an Online Campaign session, whose looks stay) */
+enum { HOS_OPT_WONDER_SHOWN_LOOK = 976, HOS_OPT_WONDER_SHOWN_LOOK_END = 997, HOS_OPT_WONDER_LOOKS_SHARED = 998 };
+enum { HOS_OPT_WONDER_SESSION_TICKS = 999 };   // (1: an Online Campaign session holds the game's ticks: nothing in the renderer waits to pace them)
 /* Gameplay's vertical field of view, percent of the game's current angle; 100 is unchanged. */
 /* Walk mode and Walk speed use 49 and 50. */
 enum { HOS_OPT_FOV = 51 };
@@ -212,7 +217,7 @@ enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 /* (Wondershot, version 49) one line of a PC Settings page (MkwVkRenderer pc_menu_item): its kind, its texts in the menu's
    language as UTF-8 (label; value, the value's text; note, why it is greyed, that it waits for a restart, or its help) and
    what the game's page shows of it (flags) */
-enum { MKWVK_PCM_LIST = -1, MKWVK_PCM_SUBPAGE = 100 };
+enum { MKWVK_PCM_LIST = -1, MKWVK_PCM_SUBPAGE = 100, MKWVK_PCM_COOP = 102 /* the Online button's page */ };
 /* (Wondershot) The texture ids the PC Settings row's icon picture (and, blank, the icon pictures of the rows of PC Settings'
    own pages; MKWVK_PCM_CATEGORY_TEXTURE + n, the n-th category's row's on the category list; MKWVK_PCM_SWATCH_TEXTURE + v,
    the v-th Yoshi's colour row's, a square of its colour as it is now) are drawn with
@@ -238,7 +243,8 @@ enum { MKWVK_PCM_LEFT, MKWVK_PCM_RIGHT, MKWVK_PCM_ACTIVATE, MKWVK_PCM_RESET };
 enum { MKWVK_PCM_DID_CHANGE = 1, MKWVK_PCM_DID_OPEN = 2, MKWVK_PCM_DID_ASK = 4, MKWVK_PCM_DID_REFUSE = 8, MKWVK_PCM_DID_ACT = 16,
        MKWVK_PCM_DID_LISTEN = 32   /* waiting for a control's new input: pc_menu_listen each frame until it gives 0 */ };
 /* (Wondershot, version 54) The texts of the pause menus' Quit Game button: its label, its question and what the question warns of */
-enum { MKWVK_QUIT_LABEL, MKWVK_QUIT_ASK, MKWVK_QUIT_WARN };
+enum { MKWVK_QUIT_LABEL, MKWVK_QUIT_ASK, MKWVK_QUIT_WARN, MKWVK_CAMPAIGN_LABEL, MKWVK_CAMPAIGN_HELP, MKWVK_CAMPAIGN_OFF,
+       MKWVK_ROOMS_RELAY, MKWVK_ROOMS_RELAY_BEST, MKWVK_ROOMS_RELAY_HELP, MKWVK_ROOMS_DIRECT, MKWVK_ROOMS_DIRECT_BEST, MKWVK_ROOMS_DIRECT_HELP };
 typedef struct MkwVkPcItem {
     char key[48], label[160], value[160], note[384];
     int kind, flags, raw, lo, hi;
@@ -467,6 +473,9 @@ typedef struct MkwVkHost {
     /* Version 53: the finite budget of this native present, captured on the game's thread.
        Zero means uncapped or not a game present. Read before handing work to another thread. */
     int64_t (*native_present_period_ns)(void);
+    /* Version 55: an Online Campaign session's present: how long ago the time was that its picture shows (it is shown that
+       time and one same delay later: gpu/vk/present_pace.h shown), -1 without a session. */
+    int64_t (*native_present_shows_ago_ns)(void);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

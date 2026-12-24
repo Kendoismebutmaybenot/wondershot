@@ -114,6 +114,7 @@
 #include "compute_pin.h"
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV: the indirect mesh draws' ring slots and the batch at the game's barriers)
 #include "wonder_plan.h"   // (private live-size spike: the menu plan)
+#include "vrs.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -2867,6 +2868,17 @@ uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, Vk
 
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)
 void predicted_use(int how);
+/// (longshot #3979) AMD's proprietary driver can key its cache on a blend equation the draw sets itself (one of a target with
+/// blending off): a draw that missed for a pipeline left to it asks once more with the note's equation, as the load would
+/// have. From the caches alone, nothing compiled. Null: no note, the note is not this key's, the same equation, or no cache
+static VkPipeline deferred_from_note(const Program& p, uint64_t key, const NvnState& s, VkPrimitiveTopology topo) {
+    auto note = std::make_unique<PipeNote>();
+    if (!programs_deferred_note(p, key, note.get())) return VK_NULL_HANDLE;
+    if (pipeline_key(p, note->s, note_targets(*note), topo) != key) return VK_NULL_HANDLE;
+    if (!std::memcmp(note->s.blend, s.blend, note->n * sizeof s.blend[0])) return VK_NULL_HANDLE;
+    bool cold = false;
+    return pipeline_from_caches(p, *note, &cold);
+}
 PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]) {
     // the key: what is baked into it (the rest is dynamic state)
     // (longshot: and which variant: p.key is the same for all the variants of a program by its textures' types, and a draw of
@@ -2932,7 +2944,11 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         if (deferred && dev.vk13.pipelineCreationCacheControl) {
             bool cold = false;
             const quick_pipe::Raise asking(ask_start_first);
-            if (const VkPipeline pl = build_graphics(p, s, at, topo, -1, &cold)) {
+            gate_busy = false;
+            VkPipeline pl = build_graphics(p, s, at, topo, -1, &cold);
+            if (!pl && cold && !gate_busy && dev.eds3_blend && dev.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY)
+                pl = deferred_from_note(p, key, s, topo);
+            if (pl) {
                 e->pipeline = pl;
                 e->ready.store(true, std::memory_order_release);
                 return remember(e);
@@ -3165,6 +3181,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         dyn.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT);
         dyn.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
     }
+    if (dev.vrs) dyn.push_back(VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR);
     if (dev.eds3_polygon) dyn.push_back(VK_DYNAMIC_STATE_POLYGON_MODE_EXT);
     if (dev.eds3_clamp) dyn.push_back(VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT);
     if (dev.eds3_a2c) dyn.push_back(VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT);
@@ -6758,6 +6775,12 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     if (at.depth && d.dt && at.n && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
         at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && wonder_active())
         wonder_jitter(d.vp, at.width, at.height);
+    if (dev.vrs) {   // (every draw: a pipeline of the renderer's own, bound in between, makes the dynamic rate unset)
+        const VkExtent2D size = vrs::rate(at.depth != nullptr, d.dt, at.color_format[0], at.depth_format, at.width, at.height);
+        const VkFragmentShadingRateCombinerOpKHR keep[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+                                                            VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+        vkCmdSetFragmentShadingRateKHR(cmd, &size, keep);
+    }
     if (DYN_CHANGED(vp)) vkCmdSetViewportWithCount(cmd, 1, &d.vp);
     if (DYN_CHANGED(sc)) vkCmdSetScissorWithCount(cmd, 1, &d.sc);
     if (DYN_CHANGED(blend)) vkCmdSetBlendConstants(cmd, d.blend);
@@ -8474,7 +8497,7 @@ bool mesh_ring_make() {
             si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &csi;
             std::lock_guard qk(dev.present_mu);   // (one queue: submits and presents take turns)
             queue_flush_locked();
-            sent = vkQueueSubmit2(dev.queue, 1, &si, fence) == VK_SUCCESS;
+            sent = submit_or_retry(si, fence) == VK_SUCCESS;
         }
     }
     // (a fill that is not known done keeps its pool and fence: the GPU may still run it)
@@ -11912,8 +11935,14 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         computes.erase(std::remove_if(computes.begin(), computes.end(),
                                       [&](uint64_t k) { return plan.none || !plan.keys.count(k); }),
                        computes.end());
+    // (longshot #3986: a program drawn through the mesh fallback is listed as graphics, and its note builds only its graphics
+    // pipeline. On AMD's proprietary driver the preparation builds its compute stages too, after the compute programs)
+    const size_t ordinary = computes.size();
+    if (env_on("LONGSHOT_PREPARE_ONLY") && dev.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY && dev.uses_mesh_fallback(true) &&
+        !plan.none && !plan.learned_only)
+        program_cache_add_fallback_keys(computes);
     const size_t all_n = total + computes.size();
-    std::atomic<size_t> done{0}, built{0}, failed{0}, no_program{0};
+    std::atomic<size_t> done{0}, built{0}, failed{0}, no_program{0}, mesh_stages{0}, mesh_failed{0};
     const std::string notes_path = pipe_notes_path();
     auto log_at = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     std::chrono::steady_clock::time_point save_at{};   // (warm_save_tick: the cache written as it goes)
@@ -11949,6 +11978,18 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         static thread_local bool off = (ub_thread_off(), true);
         (void)off;
         program_cache_borrow(computes[i], [&](Program& p) {
+            if (i >= ordinary) {
+                if (!p.fallback || stop()) return;
+                ensure_layout(p);
+                if (p.failed || !p.layout || !fallback_compute_pipelines(p)) {
+                    mesh_failed++;
+                    return;
+                }
+                for (VkPipeline made : p.fallback_compute)   // (in the cache now: that is all they were built for)
+                    if (made) vkDestroyPipeline(dev.device, made, nullptr), mesh_stages++;
+                p.fallback_compute.clear();
+                return;
+            }
             if (!p.compute || p.failed || p.stages.empty() || !p.stages[0].module || stop() || taau_key(code_key(p))) return;
             ensure_layout(p);
             VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (as a dispatch and a load ask for it)
@@ -11992,10 +12033,13 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         driver_env_note();
         crash_markers::end(warming);
     }
+    if (computes.size() != ordinary)
+        logf("vk: precompile: %zu mesh fallback compute stages built for %zu keys, %zu variants failed", mesh_stages.load(),
+             computes.size() - ordinary, mesh_failed.load());
     logf("vk: precompile: %zu noted pipelines of %zu programs and %zu compute pipelines of %zu compute programs built into the "
          "pipeline cache and let go (%zu and %zu not made, %zu whose program variant is not kept), on %u threads in %.1f s (the "
          "compute ones %.1f s; the notes' file walked %d times this start so far)%s", built.load(), progs.size(),
-         computes_built.load(), computes.size(), failed.load(), computes_failed.load(), no_program.load(), threads,
+         computes_built.load(), ordinary, failed.load(), computes_failed.load(), no_program.load(), threads,
          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
          std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count(), start_note_refs_kept.walks,
          !all || stop() ? "; stopped before the end: the next start goes on"
@@ -13312,9 +13356,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
         logf("%s", line);
     }
-    // (dispatches after other work wait for it: the WebGPU renderer's dispatches were ordered the same way by
-    // wgpu's own tracking, and MKW's compute chains read what the one before wrote)
-    if (work_since_barrier) full_barrier(cmd, "barrier (dispatch)");
+    // (dispatches after other work wait for it; after dispatches of the game's alone, the game's own barriers order them)
+    if (work_since_barrier) dispatch_start_barrier(cmd);
+    const DispatchOwedEnd owed_end;   // (a barrier left out is owed to the renderer's own work from here to the game's dispatch)
     work_since_barrier = true;
     if (!p.stages.empty() && p.stages[0].info.uses_cooperative_matrix) {   // (the game's networks, once each: what they read and write)
         static std::mutex mu;
@@ -13396,8 +13440,10 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         if (indirect) {
             BufferRef args = gpu_buffer_bind(indirect, 12, false);
             if (!args) SKIP_HERE();
-            if (grid_patch_at != UINT64_MAX) {   // the grid as the GPU has it, into the program's c0 (the full barrier
-                // above: the pass that wrote the arguments is done)
+            if (grid_patch_at != UINT64_MAX) {   // the grid as the GPU has it, into the program's c0. It reads what the
+                // dispatch reads: a pass that wrote the arguments is done at the full barrier above, and where that one was left
+                // out none of the run's dispatches wrote them (the game's barrier would stand here: dispatch_start_barrier)
+                const DispatchArgsRead args_read;
                 const VkBufferCopy gc{args.offset, grid_patch_at, 12};
                 vkCmdCopyBuffer(cmd, args.buffer, grid_patch_buf, 1, &gc);
                 VkMemoryBarrier2 gb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
@@ -13415,8 +13461,10 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                          (unsigned long long)indirect);
                 dump_buffer(cmd, args.buffer, args.offset, 12, what);
             }
+            const GameDispatch game(cmd);
             vkCmdDispatchIndirect(cmd, args.buffer, args.offset);
         } else {
+            const GameDispatch game(cmd);
             vkCmdDispatch(cmd, x, y, z);
         }
     }
@@ -13741,8 +13789,7 @@ void pipeline_cache_save(bool force) {
             return;
         }
         if (!force) return;
-        while (busy.load()) Sleep(1);   // (the one under way, then this one)
-        busy = true;
+        while (busy.exchange(true)) Sleep(1);   // (the one under way, then this one)
     }
     auto save = [force, between, built] {
         struct Done { ~Done() { busy = false; } } done;

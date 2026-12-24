@@ -2336,7 +2336,7 @@ def main():
     online_libs = []
     if LINUX and with_online and not vk_only:
         online_libs = [standalone.linux_online_archive(), "-Wl,--export-dynamic-symbol=wonder_online_ui",
-                       "-Wl,-u,wonder_online_ui", "-static-libstdc++", "-static-libgcc"]
+                       "-Wl,-u,wonder_online_ui", "-Wl,--export-dynamic-symbol=wonder_coop_ui", "-Wl,-u,wonder_coop_ui", "-static-libstdc++", "-static-libgcc"]
     if a.standalone and not vk_only and not LINUX:
         import wonder_online
         try:

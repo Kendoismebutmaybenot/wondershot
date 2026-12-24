@@ -46,13 +46,19 @@ static uint64_t program_cache_stamp() { return 42; }
 static bool pipelines_stamp_ok(uint64_t stamp) { return stamp == 42; }
 static std::string precompile_built_path() { return "notes.built"; }
 static bool env_on(const char*) { return preparing; }
+// (the mesh fallback's compute stages in a preparation on AMD's proprietary driver: test_fallback_prepare.py has that list)
+constexpr int VK_DRIVER_ID_AMD_PROPRIETARY = 1;
+static struct { int driver_id = 0; bool uses_mesh_fallback(bool) const { return true; } } dev;
+static void program_cache_add_fallback_keys(std::vector<uint64_t>& keys) { keys.push_back(99); }
 @WRITE@
 @READ@
 std::vector<uint64_t> program_cache_compute_keys() { return {11, 22, 33, 44}; }
 
 
 std::vector<uint64_t> warm_keys() {
+    [[maybe_unused]] const size_t total = 0;
 @CUT@
+    (void)ordinary;
     return computes;
 }
 
@@ -111,6 +117,11 @@ int main() {
     check(precompile_covers_notes(), "ordinary start discarded its legacy marker");
 
     std::printf(fails ? "precompile warm computes: FAILED\n" : "precompile warm computes: ok\n");
+    plan_now = {};
+    plan_now.all = true;
+    preparing = true;
+    dev.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY;
+    check(is(warm_keys(), {11, 22, 33, 44, 99}), "a preparation on AMD: the fallback programs' compute stages not listed");
     return fails ? 1 : 0;
 }
 '''

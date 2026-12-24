@@ -350,6 +350,7 @@ void text_set(TextField& f, const char* t) {
 }
 
 #include "../../host/wonder_online/menu.inc"
+#include "../../host/wonder_online/coop_menu.inc"
 
 // (#1633) This file's own rows: the core module's (MENU_MODULE(core) below). The menu draws `rows`, these and the rows
 // modules describe, in the order the model works out
@@ -1764,7 +1765,8 @@ struct FieldRow {
     TextField* field;
     const char* (*apply)();
 };
-const FieldRow field_rows[] = {{"Custom output size", &output_field, output_field_apply}, {"Display name", &online_name_field, online_name_apply}};
+const FieldRow field_rows[] = {{"Custom output size", &output_field, output_field_apply}, {"Display name", &online_name_field, online_name_apply},
+                              {"Join with a code", &coop_code_field, coop_code_apply}};
 // (the Yoshi colours' hex fields, one a Yoshi: module rows, told apart by their key)
 bool hex_char(char c) { return c == '#' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 const char* hex_pad_chars(const TextField&) { return "0123456789ABCDEF"; }
@@ -4774,11 +4776,14 @@ std::atomic<int> wonder_menu_sdr{1};   // (Wonder build, HOS_OPT_WONDER_MENU: th
 bool wonder_menu_sdr_now() { return wonder_menu_sdr.load(std::memory_order_relaxed) != 0; }
 std::atomic<int> wonder_online_active{0};   // (HOS_OPT_WONDER_ONLINE: the Cheats tab's rows are locked)
 bool menu_wonder_online() { return wonder_online_active.load(std::memory_order_relaxed) != 0; }
+std::atomic<int> wonder_coop_session{0};   // (HOS_OPT_WONDER_LOOKS_SHARED, 2: the looks are an Online Campaign session's)
+bool menu_coop_session() { return wonder_coop_session.load(std::memory_order_relaxed) != 0; }
+std::atomic<int> wonder_coop_ticks{0};
+bool menu_coop_ticks() { return wonder_coop_ticks.load(std::memory_order_relaxed) != 0; }
 void menu_option_set(int id, int value) {
     if (id == HOS_OPT_WONDER_ONLINE) {
         const int active = value != 0;
         const int was = wonder_online_active.exchange(active, std::memory_order_relaxed);
-        outfit_colour::set_hidden(active != 0);   // (the skins and Toad colours rest; their choices stay)
         if (active) {
             // (before session entry: lock both menus, clear the five new options and persist the cleared options file)
             std::lock_guard lk(menu_mu);
@@ -4791,6 +4796,23 @@ void menu_option_set(int id, int value) {
             menu_refresh = true;
         }
         return;
+    }
+    if (id == HOS_OPT_WONDER_SESSION_TICKS) {
+        wonder_coop_ticks.store(value != 0);
+        return;
+    }
+    if (id == HOS_OPT_WONDER_LOOKS_SHARED) {   // (host/wonder_looks.c: the players' skins and colours, by character)
+        outfit_colour::set_shared(value != 0), yoshi_colour::set_shared(value != 0);
+        wonder_coop_session.store(value == 2), menu_refresh = true;
+        return;
+    }
+    if (id >= HOS_OPT_WONDER_SHOWN_LOOK && id < HOS_OPT_WONDER_SHOWN_LOOK_END) {
+        using namespace outfit_colour;
+        int i = id - HOS_OPT_WONDER_SHOWN_LOOK;
+        if (i < kSkinned) return set_their_skin(i, value);
+        if ((i -= kSkinned) < kSkinned * kParts) return set_their_custom(i / kParts, i % kParts, value);
+        if ((i -= kSkinned * kParts) < kToads) return set_their_spots(i, value);
+        return yoshi_colour::set_theirs(i - kToads, value);
     }
     if (id == HOS_OPT_WONDER_MENU) {
         if (wonder_menu_sdr.exchange(value, std::memory_order_relaxed) != value)
@@ -5037,7 +5059,7 @@ const char* pcs_heading(const char* id) {
             if (it.heading && it.key && !strcmp(it.key, id)) return it.label;
     return nullptr;
 }
-enum : int { PCS_FPS_DETAILS = MKWVK_PCM_SUBPAGE, PCS_BINDINGS = MKWVK_PCM_SUBPAGE + 1, PCS_RESET_BINDINGS = -2 };
+enum : int { PCS_FPS_DETAILS = MKWVK_PCM_SUBPAGE, PCS_BINDINGS = MKWVK_PCM_SUBPAGE + 1, PCS_COOP = MKWVK_PCM_COOP, PCS_RESET_BINDINGS = -2 };
 // (the Buttons and Keys page: each control's column shown, Left and Right change it; the control waiting for its new input)
 int pcs_col[kControls];
 int pcs_listen_ctl = -1, pcs_listen_col = 0;
@@ -5072,6 +5094,9 @@ std::vector<PcsLine> pcs_lines(int page) {
     if (page == PCS_FPS_DETAILS) {   // (the Insert menu's page of the FPS counter's lines, as it has them)
         for (int i : row_order(TAB_FPS_DEV))
             if (!rows[i].heading) all.push_back({MKWVK_PCM_CHOICE, i});
+    } else if (page == PCS_COOP) {   // (the Online button's: coop_menu.inc)
+        for (size_t i = 0; i < rows.size(); i++)
+            if (rows[i].setting && rows[i].setting->key && !strncmp(rows[i].setting->key, "coop_", 5)) all.push_back({MKWVK_PCM_CHOICE, (int)i});
     } else if (page == PCS_BINDINGS) {   // (the Insert menu's Controls grid, a control a row, then Reset to defaults)
         if (!can_bind()) return out;
         for (int i = 0; i < ctl_n(); i++) out.push_back({MKWVK_PCM_BIND, -1, controls[i].name, i});
@@ -5119,10 +5144,16 @@ bool pcs_default(const Row& r, int* out) {
     memcpy(out, (const char*)&defaults + (v - (const char*)&opts), sizeof(int));
     return true;
 }
+/// A heading that says what goes on, over the rows (Online Campaign's): its text is its label
+bool pcs_says(const Row& r) { return r.setting && r.setting->key && !strncmp(r.setting->key, "coop_says_", 10); }
+/// A choice of two that is no setting of ours: Left and Right change it too
+bool pcs_two_ways(const Row& r) { return r.setting && r.setting->key && (!strcmp(r.setting->key, "coop_connection") || !strcmp(r.setting->key, "coop_input")); }
 int pcs_kind(const Row& r) {
     if (field_row(r)) return MKWVK_PCM_TEXT;
     if (!r.setting) return r.value ? MKWVK_PCM_CHOICE : MKWVK_PCM_ACTION;
     if (r.setting->key && !strcmp(r.setting->key, "wonder_playing_as")) return MKWVK_PCM_LINE;
+    if (pcs_says(r)) return MKWVK_PCM_HEADING;
+    if (r.setting->key && !strncmp(r.setting->key, "coop_", 5) && !r.setting->on_activate) return MKWVK_PCM_LINE;
     switch (r.setting->kind) {
     case menu::Kind::Toggle: return MKWVK_PCM_TOGGLE;
     case menu::Kind::Slider: return MKWVK_PCM_SLIDER;
@@ -5182,6 +5213,9 @@ void pcs_fill(const PcsLine& l, MkwVkPcItem* out) {
         pcs_copy(out->value, sizeof out->value, online_name_field.text);   // not an i18n id
     else if (r.setting && r.setting->key && !strcmp(r.setting->key, "wonder_picture_choose"))
         pcs_copy(out->value, sizeof out->value, i18n::tr(r.setting->text(0).c_str()));
+    else if (r.setting && r.setting->key && r.setting->text && !strncmp(r.setting->key, "coop_", 5))
+        pcs_copy(pcs_says(r) ? out->label : out->value, pcs_says(r) ? sizeof out->label : sizeof out->value,
+                 r.setting->text(0));   // (names, codes and what goes on: text already finished)
     std::string note;
     const char* locked = r.setting && r.setting->locked ? r.setting->locked() : nullptr;
     if (pcs_locked(r)) out->flags |= MKWVK_PCM_GREY;
@@ -5298,7 +5332,7 @@ int pc_menu_input(int page, int index, int input, int* open) {
         return MKWVK_PCM_DID_REFUSE;
     } else if (input == MKWVK_PCM_ACTIVATE && is_fps_dev_row(r)) {
         return *open = PCS_FPS_DETAILS, MKWVK_PCM_DID_OPEN;
-    } else if (input == MKWVK_PCM_ACTIVATE && !r.value) {
+    } else if (!r.value && (input == MKWVK_PCM_ACTIVATE || pcs_two_ways(r))) {   // (Reset is above)
         if (locked || field_row(r) || !r.setting || !r.setting->on_activate) return MKWVK_PCM_DID_REFUSE;   // (a text field: typed in the Insert menu)
         r.setting->on_activate();
         did = MKWVK_PCM_DID_ACT;
@@ -5324,6 +5358,7 @@ const char* pc_menu_title(int page) {
     if (page >= 0 && page < pcs::kCategoryCount) return i18n::tr(pcs::kCategories[page].label);
     if (page == PCS_FPS_DETAILS) return i18n::tr("FPS counter details");
     if (page == PCS_BINDINGS) return i18n::tr("Buttons and Keys");
+    if (page == PCS_COOP) return i18n::tr("Online Campaign");
     return i18n::tr("PC Settings");
 }
 void pc_menu_save() {
@@ -5332,6 +5367,15 @@ void pc_menu_save() {
     menu_refresh = true;
 }
 const char* quit_text(int which) {
+    if (which == MKWVK_CAMPAIGN_LABEL) return i18n::tr_game("Online Campaign");
+    if (which == MKWVK_CAMPAIGN_HELP) return i18n::tr_game("Play the campaign together with one shared camera.");
+    if (which == MKWVK_ROOMS_RELAY) return i18n::tr_game("Private relay");
+    if (which == MKWVK_ROOMS_RELAY_HELP) return i18n::tr_game("Your IP address stays hidden from other players.");
+    if (which == MKWVK_ROOMS_RELAY_BEST) return i18n::tr_game("Private relay (best for public rooms)");
+    if (which == MKWVK_ROOMS_DIRECT) return i18n::tr_game("Direct connection");
+    if (which == MKWVK_ROOMS_DIRECT_HELP) return i18n::tr_game("Less delay, but the other players in your room can learn your IP address.");
+    if (which == MKWVK_ROOMS_DIRECT_BEST) return i18n::tr_game("Direct connection (best for private rooms)");
+    if (which == MKWVK_CAMPAIGN_OFF) return i18n::tr_game("Offline");
     return i18n::tr_game(which == MKWVK_QUIT_ASK ? "Quit the game?" : which == MKWVK_QUIT_WARN ? "(Unsaved progress will be lost.)" : "Quit Game");
 }
 void quit_game() {   // (confirmed on the game's own question: as the Quit row's second press)

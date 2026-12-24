@@ -86,8 +86,11 @@ static int pcm_skip_dir;
 static char pcm_cursor_key[48];
 static int pcm_cursor_at = -1;
 
+/* (not in an Online Campaign session: every PC's Options follow the same presses there, and one player would set all the others'
+   PCs. The Insert menu is each PC's own) */
+int hos_coop_session(void);
 static int pcm_is_options(Ctx *c, uint64_t screen) {
-    return screen && recomp_load64(c, screen) == PCM_OPTION_VTABLE;
+    return screen && !hos_coop_session() && recomp_load64(c, screen) == PCM_OPTION_VTABLE;
 }
 
 /* A function of the game's, called from here: x0..x4, its w0/x0 back. The caller's registers are kept */
@@ -635,12 +638,12 @@ static void pcm_switch(Ctx *c, uint64_t screen) {
         /* (a page shown fresh whose first rows are headings: its first other row asked of the list's update as a row returned
            to is, in this frame. Through state 4 and pcm_cursor a few frames later, the part the cursor was on, given to the
            heading, kept its yellow until then: High FPS and latency on Performance) */
-        int go = returning, at = pcm_go_pos;
+        int go = returning, at = pcm_go_pos, headed = 0;
         if (!returning && hos_pcm_custom && pcm_page != PCM_STOCK && pcm_go_pos == 0) {
             MkwVkPcItem h;
             int first = 0;
             while (first < pcm_count && rx_pc_menu_item(pcm_page, first, &h) && h.kind == MKWVK_PCM_HEADING) first++;
-            if (first > 0 && first < pcm_count) go = 1, at = first, pcm_go_top = -1, pcm_fresh_page = 0;
+            if (first > 0 && first < pcm_count) go = 1, at = first, headed = first <= 2, pcm_go_top = -1, pcm_fresh_page = 0;
         }
         if (go) {
             const uint64_t list = recomp_load64(c, screen + 0x690);
@@ -658,7 +661,9 @@ static void pcm_switch(Ctx *c, uint64_t screen) {
                    pages are laid out for the scroll, the row's node focused). No state 4, whose focus restore gave the cursor
                    back to the node focused before, the page's first row, for a frame) */
                 pcm_call(c, PCM_F_INVALIDATE, list, 0, 0, 0, 0);
-                pcm_call(c, PCM_F_SCROLL, list, (uint64_t)top, 0, kept ? 0 : 1, 1);
+                /* (headings first: centred on row 2, the page's own top. By mode 1 the first row that is no heading was the top
+                   one shown, and the heading over it was cut off) */
+                pcm_call(c, PCM_F_SCROLL, list, (uint64_t)(headed ? 2 : top), 0, kept || headed ? 0 : 1, 1);
                 recomp_store32(c, list + 0xc0, (uint32_t)want);
                 pcm_focus_want = -1, pcm_hold_row = want, pcm_hold_frames = 30;
             }
@@ -666,6 +671,14 @@ static void pcm_switch(Ctx *c, uint64_t screen) {
         if (!go) recomp_store32(c, screen + 0x760, PCM_STATE_TOP);
     }
 }
+/* (pcm_cursor: a row just asked for whose node the focus cursor is on already takes its highlight all the same) */
+static void pcm_focus_again(Ctx *c, uint64_t list) {
+    const uint64_t layer = recomp_load64(c, recomp_load64(c, list + 0x20) + 0x80);
+    const uint64_t ctl = pcm_ptr_ok(layer) ? recomp_load64(c, recomp_load64(c, layer + 0x20) + 0x40) : 0;
+    const uint64_t cur = pcm_ptr_ok(ctl) ? recomp_load64(c, ctl + 0x28) : 0;
+    if (pcm_ptr_ok(cur) && recomp_load64(c, cur + 0x60) == recomp_load64(c, cur + 0x58)) recomp_store64(c, cur + 0x58, 0);
+}
+static int pcm_coop_was = -1;   /* (Online Campaign shown again with other rows: the row the cursor was on) */
 static volatile int pcm_focus_calls;   /* (the screen's focus callbacks so far: pcm_cursor's heading skip waits for one) */
 /* (the screen's update, a page shown) The cursor to the row it is to go to once the list shows the page (scrolled to it,
    then on it, its highlight played), and past a heading */
@@ -701,11 +714,7 @@ static void pcm_cursor(Ctx *c, uint64_t screen) {
                    is not the entry it has at +0x58 (the one before goes to +0x68). A page's first row can be on the node the
                    cursor was on, PC Settings' row then Display: no move, no highlight. Only then: on another entry, a heading
                    at the page's top, the move away from it is what takes its highlight off. Not for the same page shown again) */
-                const uint64_t layer = recomp_load64(c, recomp_load64(c, list + 0x20) + 0x80);
-                const uint64_t ctl = pcm_ptr_ok(layer) ? recomp_load64(c, recomp_load64(c, layer + 0x20) + 0x40) : 0;
-                const uint64_t cur = pcm_ptr_ok(ctl) ? recomp_load64(c, ctl + 0x28) : 0;
-                if (pcm_ptr_ok(cur) && recomp_load64(c, cur + 0x60) == recomp_load64(c, cur + 0x58))
-                    recomp_store64(c, cur + 0x58, 0);
+                pcm_focus_again(c, list);
                 pcm_fresh_page = 0;
             }
             pcm_focus_want = -1;
@@ -722,7 +731,11 @@ static void pcm_cursor(Ctx *c, uint64_t screen) {
         if (--pcm_hold_frames <= 0) pcm_hold_row = -1;
         else if (pcm_hold_frames < 27 && on >= 0 && on != pcm_hold_row && hos_pcm_custom) {   /* (after the focus callback's frames) */
             pcm_call(c, PCM_F_FOCUS, list, (uint64_t)pcm_hold_row, 0, 0, 0);
+        } else if (pcm_hold_frames == 24 && pcm_coop_was == pcm_hold_row && pcm_page == MKWVK_PCM_COOP) {
+            /* (the same place on the page as before: no move, and its highlight went with the row that was there) */
+            if (pcm_call(c, PCM_F_FOCUS, list, (uint64_t)pcm_hold_row, 0, 0, 0) & 1) pcm_focus_again(c, list);
         }
+        if (pcm_hold_frames < 24) pcm_coop_was = -1;
     }
     if (!pcm_skip_dir || !hos_pcm_custom) return;
     /* (the focused part read only once the game's focus callback came for the key's move: read before, it was the row the
@@ -793,10 +806,22 @@ static void pcm_sync_rows(Ctx *c, uint64_t screen) {
             snprintf(pcm_cursor_key, sizeof pcm_cursor_key, "%s", it.key);
     }
     int n = 0;
+    /* (Online Campaign: the row pressed is gone, as other rows took the place of all of them: the page from its top) */
+    if (pcm_page == MKWVK_PCM_COOP && pcm_cursor_key[0]) {
+        int found = -1;
+        if (rx_pc_menu_locate(pcm_page, pcm_cursor_key, &found) > 0 && found < 0) {
+            pcm_held_stop = 1, pcm_go_top = -1, pcm_coop_was = at;
+            pcm_cursor_at = -1, pcm_cursor_key[0] = 0;
+            pcm_queue(pcm_page, 0);
+            return;
+        }
+    }
     const int to = pcm_follow_row(pcm_page, at, pcm_count, pcm_cursor_key, &n);
     if (to >= 0) pcm_repage(c, screen, at, to, n, pcm_cursor_key);
 }
 
+static int pcm_coop_asked, pcm_coop_direct;
+void hos_pcm_coop_ask(void) { pcm_coop_asked = 1; }   /* (wonder_quit_button.c: the screen opens on Online Campaign) */
 void hos_pcm_open(Ctx *c, uint64_t screen) {
     if (!pcm_is_options(c, screen)) return;
     pcm_screen = screen;
@@ -807,6 +832,8 @@ void hos_pcm_open(Ctx *c, uint64_t screen) {
         pcm_page = PCM_STOCK, pcm_depth = 0;
         pcm_title(c, screen, PCM_STOCK);
     }
+    pcm_coop_direct = pcm_coop_asked, pcm_coop_asked = 0;
+    if (pcm_coop_direct) pcm_queue(MKWVK_PCM_COOP, 0);
 }
 void hos_pcm_destroy(Ctx *c, uint64_t screen) {
     (void)c;
@@ -824,6 +851,10 @@ int hos_pcm_no_value(Ctx *c, uint64_t screen) {
 static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
     const int option = pcm_focused_option(c, screen);
     const int at = option >= PCM_ID ? option - PCM_ID : -1;
+    if (key == PCM_KEY_B && pcm_page == MKWVK_PCM_COOP && !pcm_depth) {   /* (opened by Online Campaign: back to the Main Menu) */
+        rx_pc_menu_save();
+        return 0;
+    }
     if (key == PCM_KEY_B) {
         pcm_sound(c, screen, PCM_SND_BACK);
         pcm_back();

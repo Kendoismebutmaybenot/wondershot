@@ -33,6 +33,7 @@ from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
@@ -202,14 +203,14 @@ def main():
     fps = fps[:fps.index(block(vi, "static int fps_max(void) {")) + len(block(vi, "static int fps_max(void) {"))]
     movie = block(vi, "uint32_t hos_movie_frames(")
     carries = vi[vi.index(movie) + len(movie):vi.index("volatile uint64_t hos_res_module")]   # (frame_whole, loop_step and theirs)
-    host = "\n".join([block(vi, "static float text_scale("), block(vi, "static float camera_scale("), fps, carries] +
+    host = "\n".join([block(vi, "static float text_scale("), block(vi, "static float camera_scale("), fps, block(vi, "static int fps_step("), carries] +
                      [block(vi, m) for m in ("static int wonder_transition_play_ready(", "static int wonder_transition_render_ready(", "static int realtime_rate(", "static void realtime_step(")])
     opts = "\n".join(re.findall(r"enum \{ HOS_OPT_[^}]*\};", (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")))
     fixture = FIXTURE.replace("@OPTS@", opts).replace("@HOST@", host)
     with tempfile.TemporaryDirectory(prefix="frame-carry-") as tmp:
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture.exe"
-        c.write_text(fixture, encoding="utf-8")
+        c.write_text(COOP_STUBS + fixture, encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         "-I", str(ROOT / "host"), str(c), "-o", str(exe)], check=True)
         failed = []

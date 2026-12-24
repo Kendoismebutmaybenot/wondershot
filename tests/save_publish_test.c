@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <signal.h>
 #include <sys/wait.h>
+int hos_rewind_on;   /* (no online co-op session) */
 #include "../host/nn_fs.c"
 
 void hos_log(const char *fmt, ...) { (void)fmt; }

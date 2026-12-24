@@ -1,5 +1,5 @@
-"""The Cheats tab's character skins and Toad colours: what is recoloured and what is not (gpu/vk/outfit_colour.h), the online
-rest, the texture table's shape and the rows both menus show. Made-up pixels only; no game data."""
+"""The Cheats tab's character skins and Toad colours: what is recoloured and what is not (gpu/vk/outfit_colour.h), the players'
+own looks while playing online, the texture table's shape and the rows both menus show. Made-up pixels only; no game data."""
 import os
 import re
 import shutil
@@ -202,16 +202,24 @@ int main() {
         }
     }
 
-    // the choices: the game's by default, an unknown one too; at rest online, and back afterwards
+    // the choices: the game's by default, an unknown one too; online whoever plays the character's, and back afterwards
     for (int who = 0; who < kWho; who++) CHECK(look(who) == 0);
     g_skin[Mario] = 3, g_skin[Luigi] = 99, g_skin[Peach] = -4;
     set_spots(1, 0x000000);   // (black is a colour, not "unset")
     CHECK(look(Mario) == 3 && look(Luigi) == 0 && look(Peach) == 0 && look(YellowToad) != 0 && look(BlueToad) == 0);
-    set_hidden(true);
+    set_shared(true);
     for (int who = 0; who < kWho; who++) CHECK(look(who) == 0);
     CHECK(g_skin[Mario] == 3 && spots(1) == 0);
-    set_hidden(false);
-    CHECK(look(Mario) == 3 && look(YellowToad) != 0);
+    set_their_skin(Luigi, 5), set_their_skin(Peach, 99), set_their_spots(0, 0x123456);
+    CHECK(look(Luigi) == 5 && look(Peach) == 0 && look(Mario) == 0 && (look(BlueToad) & 0xffffff) == 0x123456 && look(YellowToad) == 0);
+    CHECK(skin(Luigi) == 0 && spots(0) == -1);   // (this PC's own choice is not theirs)
+    set_their_skin(Daisy, kSkins[Daisy]), set_their_custom(Daisy, 0, 0x204060), set_their_custom(Daisy, 1, -1);
+    const uint32_t daisy = look(Daisy);
+    CHECK((daisy & kCustomLook) && look_colour(Daisy) == 0x204060 && look_second_colour(Daisy) == -1 && custom(Daisy, 0) == -1);
+    set_their_custom(Daisy, 0, 0x204061);
+    CHECK(look(Daisy) != daisy);                  // (uploaded again)
+    set_shared(false);
+    CHECK(look(Mario) == 3 && look(YellowToad) != 0 && look(Luigi) == 0 && look(Daisy) == 0);
     {   // look 0 leaves every byte
         Img a(16, kCloth[Mario]), b = a;
         recolour(a.px.data(), 16, 16, Mario, Cap, 0, 0u);
@@ -333,7 +341,7 @@ class Skins(unittest.TestCase):
         for key in ("skin_mario", "skin_luigi", "skin_peach", "skin_daisy", "skin_rosalina", "skin_duplicates", "toad_blue_hex", "toad_yellow_hex"):
             self.assertIn('{"%s"}' % key, layout)
         menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-        self.assertIn("outfit_colour::set_hidden(active != 0);", menu)
+        self.assertIn("outfit_colour::set_shared(value != 0), yoshi_colour::set_shared(value != 0);", menu)
 
 
 if __name__ == "__main__":

@@ -289,6 +289,42 @@ static DWORD WINAPI keyboard_thread(void *parameter) {
 static const WCHAR KEYS_DIGITS[]=L"12345\n67890";
 static const WCHAR KEYS_HEX[]=L"01234567\n89ABCDEF";
 static const WCHAR KEYS_TEXT[]=L"1234567890\nQWERTYUIOP\nASDFGHJKL-\nZXCVBNM_. ";
+#else
+#include <stdio.h>
+/* (wonder_text_dialog_gtk.inc: the same window with GTK) */
+int hos_text_dialog(const char *title, const char *guide, const char *initial, const char *keys, unsigned minimum, unsigned maximum,
+                    int masked, int numeric, char *out, size_t cap);
+static const char KEYS_DIGITS[]="12345\n67890";
+static const char KEYS_HEX[]="01234567\n89ABCDEF";
+static const char KEYS_TEXT[]="1234567890\nQWERTYUIOP\nASDFGHJKL-\nZXCVBNM_. ";
+static void utf8_of(const uint16_t *in, unsigned count, char *out, size_t cap) {
+    size_t n=0;
+    for (unsigned i=0;i<count && in[i] && n+5<cap;i++) {
+        uint32_t v=in[i];
+        if (v>=0xd800 && v<0xdc00 && i+1<count && in[i+1]>=0xdc00 && in[i+1]<0xe000) v=0x10000+((v-0xd800)<<10)+(in[++i]-0xdc00u);
+        if (v<0x80) out[n++]=(char)v;
+        else if (v<0x800) out[n++]=(char)(0xc0|v>>6), out[n++]=(char)(0x80|(v&63));
+        else if (v<0x10000) out[n++]=(char)(0xe0|v>>12), out[n++]=(char)(0x80|(v>>6&63)), out[n++]=(char)(0x80|(v&63));
+        else out[n++]=(char)(0xf0|v>>18), out[n++]=(char)(0x80|(v>>12&63)), out[n++]=(char)(0x80|(v>>6&63)), out[n++]=(char)(0x80|(v&63));
+    }
+    out[n]=0;
+}
+/* UTF-16 of valid UTF-8 (GTK's); 0 when it does not fit */
+static int utf16_of(const char *in, uint16_t *out, size_t cap) {
+    const unsigned char *s=(const unsigned char *)in;
+    size_t n=0;
+    while (*s) {
+        const int more=*s<0x80 ? 0 : *s<0xe0 ? 1 : *s<0xf0 ? 2 : 3;
+        uint32_t v=more ? *s&(0x3f>>more) : *s;
+        s++;
+        for (int i=0;i<more;i++) { if ((*s&0xc0)!=0x80) return 0; v=v<<6|(*s++&63); }
+        if (n+3>cap) return 0;
+        if (v>=0x10000) v-=0x10000, out[n++]=(uint16_t)(0xd800|v>>10), out[n++]=(uint16_t)(0xdc00|(v&0x3ff));
+        else out[n++]=(uint16_t)v;
+    }
+    out[n]=0;
+    return 1;
+}
 #endif
 
 static void show_keyboard(Ctx *c) {
@@ -334,12 +370,42 @@ static void show_keyboard(Ctx *c) {
     hos_log("swkbd: PC text input %s",result ? "cancelled" : "accepted");
     RET(result);
 #else
-    RET(0x29f);
+    const unsigned char *settings=GP(config);
+    unsigned maximum=config_read(settings,940), minimum=config_read(settings,944);
+    unsigned capacity=settings[957] ? (unsigned)(bytes-1) : (unsigned)(bytes/2-1);
+    if (capacity>500) capacity=500;
+    if (!maximum || maximum>capacity) maximum=capacity;
+    if (minimum>maximum) { RET(0x29f); return; }
+    const int numeric=config_read(settings,0)==1;
+    uint16_t wide[257];
+    char title[256], guide[1024], text[1024];
+    memcpy(wide,settings+36,65*2); utf8_of(wide,65,title,sizeof title);
+    memcpy(wide,settings+424,257*2); utf8_of(wide,257,guide,sizeof guide);
+    if (numeric && minimum==maximum) snprintf(guide,sizeof guide,"Enter exactly %u digits (0-9). Letters are not accepted.",maximum);
+    else if (numeric) snprintf(guide,sizeof guide,"Use numbers 0-9. Enter %u to %u digits.",minimum,maximum);
+    const int away=hos_vcore_away();
+    const int ok=hos_text_dialog(title,guide,"",numeric ? KEYS_DIGITS : KEYS_TEXT,minimum,maximum,config_read(settings,948)!=0 || numeric,numeric,text,sizeof text);
+    if (away) hos_vcore_back();
+    uint64_t result=0x29f;
+    if (ok) {
+        if (settings[957]) { if (strlen(text)<bytes) { hos_guest_copy(buffer,text,strlen(text)+1); result=0; } }
+        else {
+            uint16_t units[1002];
+            if (utf16_of(text,units,1002)) {
+                size_t length=0;
+                while (units[length]) length++;
+                if ((length+1)*2<=bytes) { hos_guest_copy(buffer,units,(length+1)*2); result=0; }
+            }
+            explicit_bzero(units,sizeof units);
+        }
+    }
+    explicit_bzero(text,sizeof text);
+    RET(result);
 #endif
 }
 /* (Wondershot) The same window for a text the host itself asks for (host/wonder_pc_menu.c: a PC Settings text row, as a Yoshi's
    hex colour): title, guide and initial text in UTF-8, at most maximum characters, its keys hex digits when hex. 1 and *out (UTF-8) when it is accepted, 0
-   cancelled (or the window already open, or no window on this platform) */
+   cancelled (or the window already open; Linux: or no GTK 3) */
 int hos_text_input(const char *title, const char *guide, const char *initial, unsigned maximum, int hex, char *out, size_t cap) {
     if (!out || !cap) return 0;
     out[0]=0;
@@ -361,8 +427,11 @@ int hos_text_input(const char *title, const char *guide, const char *initial, un
     SecureZeroMemory(&state,sizeof state); InterlockedExchange(&keyboard_busy,0);
     return ok;
 #else
-    (void)title; (void)guide; (void)initial; (void)maximum; (void)hex;
-    return 0;
+    const int away=hos_vcore_away();
+    const int ok=hos_text_dialog(title,guide,initial,hex ? KEYS_HEX : KEYS_TEXT,0,maximum && maximum<500 ? maximum : 500,0,0,out,cap);
+    if (away) hos_vcore_back();
+    if (!ok) out[0]=0;
+    return ok;
 #endif
 }
 

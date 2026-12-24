@@ -73,6 +73,7 @@ from srccut import between, block  # noqa: E402
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8") + "#define obj_note(o) ((void)(o))\n"   # (a session's undo)
 HLE = {"@LOCK@": "HLE(_ZN2nn2os9LockMutexEPNS0_9MutexTypeE) {",
        "@UNLOCK@": "HLE(_ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE) {",
        "@SIGNAL@": "HLE(_ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE) {",
@@ -937,7 +938,7 @@ def main():
         for key, part in parts.items():
             text = text.replace(key, changed.get(key, part))
         c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
-        c.write_text(text, encoding="utf-8")
+        c.write_text(COOP_STUBS + text, encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-value",
                         "-pthread", "-I", str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)], check=True)
         return exe
@@ -957,7 +958,7 @@ def main():
             for key, part in dict(bury, **{"@BURY@": body}).items():
                 text = text.replace(key, part)
             c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
-            c.write_text(text, encoding="utf-8")
+            c.write_text(COOP_STUBS + text, encoding="utf-8")
             subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I",
                             str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)], check=True)
             r = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60)

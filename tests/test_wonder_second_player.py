@@ -56,6 +56,8 @@ MAIN = r'''
 const char hos_main_build_id[] = WONDER_CHEAT_BUILD_ID;
 static int online;
 int hos_wonder_online_now(void) { return online; }
+static int plays[3];
+void hos_looks_plays(uint32_t number, uint32_t character, int here) { plays[0] = (int)number, plays[1] = (int)character, plays[2] = here; }
 uint64_t hos_region_try_alloc(uint64_t size, uint64_t align) { (void)size, (void)align; return 0; }
 void hos_gpu_track(uint64_t at, uint64_t size, int on) { (void)at, (void)size, (void)on; }
 void rx_nvn_pool_created(uint64_t at, uint64_t size) { (void)at, (void)size; }
@@ -278,6 +280,7 @@ int main(void) {
     /* online: the game's own */
     online = 1, tick(0);
     CHECK(bind(model_at(1, 0), 0x82336470) == USUAL);
+    CHECK(plays[0] == 0 && plays[1] >= 0 && plays[1] <= 12 && plays[2] == 1);   /* (but whose look a character has: wonder_looks.c) */
     online = 0, tick(0), tick(1);
     CHECK(bind(model_at(1, 0), 0x82336470) == SECOND);
     /* the first player leaves: the other is no second one */
@@ -323,8 +326,9 @@ int main() {
     CHECK(look_colour(Mario) == kSkin[0][2].cap && look_second_colour(Mario) == kSkin[0][2].overalls);
     CHECK(look_colour(Luigi) == -1 && look_second_colour(Luigi) == -1 && look_second_colour(BlueToad) == -1);
     g_duplicates = 1;
-    set_hidden(true);
+    yoshi_colour::set_shared(true), set_shared(true);                        // (online: whoever plays each character's, and none here has chosen)
     for (int who = 0; who < kWho; who++) CHECK(!duplicate_look(who, 1));
+    CHECK(duplicate_yoshi(0, 1) == -1);
     static_assert(MKWVK_SECOND_TEXTURE >= MKWVK_SECOND_TEXTURE_IDS && (int)MKWVK_SECOND_TEXTURE_END <= (int)MKWVK_PCM_ICON_TEXTURE);
     static_assert(MKWVK_SECOND_TEXTURE + kMaxDuplicates * MKWVK_SECOND_TEXTURE_IDS == MKWVK_SECOND_TEXTURE_END);
     uint8_t spike[8] = {219, 77, 123, 255, 219, 77, 123, 9};

@@ -36,6 +36,7 @@
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "vk_gpu_clock.h"
+#include "vrs.h"
 #include "vk_progress.h"
 #include "vk_programs.h"
 #include "mesh_mode.h"
@@ -426,6 +427,8 @@ bool create_device() {
     optional(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, dev.external_memory_fd);   // (guest memory as udmabufs: vk_memory.cpp import_dma_buf)
     if (dev.external_memory_fd) optional(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, dev.dma_buf_import);
     optional(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME, dev.pipeline_library);
+    bool vrs_ext = false;   // (RX_VK_VRS, vrs.h: nothing asked of the device unless it is set)
+    if (vrs::wanted(getenv("RX_VK_VRS"))) optional(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, vrs_ext);
     bool module_id = false;   // (not a field of dev: vk_state.h is part of the translator's stamp)
     optional(VK_EXT_SHADER_MODULE_IDENTIFIER_EXTENSION_NAME, module_id);
     if (dev.pipeline_library) optional(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME, dev.graphics_pipeline_library);
@@ -570,6 +573,8 @@ bool create_device() {
     if (dev.null_descriptor) *tail = &robust2, tail = &robust2.pNext;
     if (dev.index_uint8) *tail = &u8, tail = &u8.pNext;
     if (dev.dynamic_state3) *tail = &eds3, tail = &eds3.pNext;
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsr_rate{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    if (vrs_ext) *tail = &fsr_rate, tail = &fsr_rate.pNext;
     if (dev.custom_border_color) *tail = &border, tail = &border.pNext;
     if (dev.depth_clip_control) *tail = &clip, tail = &clip.pNext;
     if (dev.conditional_rendering) *tail = &cond, tail = &cond.pNext;
@@ -656,6 +661,10 @@ bool create_device() {
     dev.host_query_reset = f12.hostQueryReset == VK_TRUE;
     dev.custom_border_color = dev.custom_border_color && border.customBorderColors && border.customBorderColorWithoutFormat;
     dev.depth_clip_control = dev.depth_clip_control && clip.depthClipControl;
+    dev.vrs = vrs_ext && fsr_rate.pipelineFragmentShadingRate;
+    fsr_rate.primitiveFragmentShadingRate = fsr_rate.attachmentFragmentShadingRate = VK_FALSE;   // (the pipeline rate alone)
+    if (vrs::wanted(getenv("RX_VK_VRS")))
+        logf("vk: RX_VK_VRS: 3D scene draws at %s", dev.vrs ? "one shade for 2x2 pixels" : "full rate (no pipeline shading rate here)");
     dev.graphics_pipeline_library = dev.graphics_pipeline_library && gpl.graphicsPipelineLibrary;
     if (dev.graphics_pipeline_library) {
         VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT lp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};

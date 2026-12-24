@@ -42,6 +42,8 @@ void menu_quit_game();      // (the game's window closed, as the player would; t
 const char* menu_version();   // (this build's version: nx2/build.py gives it to gpu/vk/vk_version.cpp alone)
 void menu_save_options();
 bool menu_wonder_online();   // (Wonder: online play is active)
+bool menu_coop_session();    // (Wonder: an Online Campaign session is played)
+bool menu_coop_ticks();      // (Wonder: that session paces the game's ticks itself, HOS_OPT_WONDER_SESSION_TICKS)
 void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)
 bool menu_on_tab(const char* tab);   // (the menu is open on this tab (its id), not on a page of it)
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)

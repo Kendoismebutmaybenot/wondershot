@@ -7,6 +7,8 @@
    hos_romfs_dir and hos_user_dir are set by hos_main.c. Reads are positional (ReadFile with an offset), so any number
    of guest threads can read one file at once. Results: switchbrew "Error codes" (module 2 = fs). */
 #include "hos.h"
+#include "wonder_coop.h"
+#include "wonder_coop_room.h"
 #include "romfs.h"
 #include "wonder_palette.h"
 #include <stdio.h>
@@ -269,10 +271,138 @@ static Handle *get_handle(Ctx *c, uint64_t id) {
     if (!h) hos_fatal(c, "fs: bad handle %#llx", (unsigned long long)id);
     return h;
 }
+/* (Wondershot, wonder_rewind.c) A file closed in a tick that may be undone stays open until that tick is a while ago */
+static struct { Handle *h; uint32_t tick; } closed[256];
+static int nclosed;
+static uint32_t closed_tick;
+static void handle_end(Handle *fh) {
+    if (fh->rom) hos_romfs_file_close(fh->rom);
+    else if (fh->h != INVALID_HANDLE_VALUE) CloseHandle(fh->h);
+    if (fh->extras) free(fh->extras);
+    free(fh->morph);
+    free(fh);
+}
+static int close_later(Handle *fh) {   /* 0: close it now */
+    if (!hos_rewind_on || fh->writable) return 0;
+    AcquireSRWLockExclusive(&handle_lock);
+    const int kept = nclosed < (int)(sizeof closed / sizeof *closed);
+    if (kept) closed[nclosed].h = fh, closed[nclosed++].tick = closed_tick;
+    ReleaseSRWLockExclusive(&handle_lock);
+    return kept;
+}
+/* Between two ticks. keep: this is `tick`, and none before `oldest` is asked for any more */
+void hos_fs_rewind(uint32_t tick, uint32_t oldest, int back) {
+    enum { PLACES = 16 };
+    static Handle *(*kept)[4096];
+    if (!kept) kept = hos_xcalloc(PLACES, sizeof *kept, "rewind: files");
+    Handle **k = kept[tick % PLACES];
+    AcquireSRWLockExclusive(&handle_lock);
+    if (!back) {
+        memcpy(k, handles, sizeof handles);
+        int n = 0;
+        for (int i = 0; i < nclosed; i++)
+            if (closed[i].tick <= oldest) handle_end(closed[i].h);
+            else closed[n++] = closed[i];
+        nclosed = n, closed_tick = tick + 1;
+    } else {
+        for (int i = 0; i < 4096; i++) {
+            Handle *h = handles[i];
+            if (h == k[i]) continue;
+            if (h && !h->writable) handle_end(h);   /* (opened since) */
+            handles[i] = k[i];
+        }
+        int n = 0;
+        for (int i = 0; i < nclosed; i++) {
+            if (closed[i].tick <= tick) { closed[n++] = closed[i]; continue; }
+            int there = 0;   /* (opened and closed since: in no slot) */
+            for (int s = 0; s < 4096 && !there; s++) there = handles[s] == closed[i].h;
+            if (!there) handle_end(closed[i].h);
+        }
+        nclosed = n, closed_tick = tick + 1;
+    }
+    ReleaseSRWLockExclusive(&handle_lock);
+}
 static void free_handle(uint64_t id) {
     AcquireSRWLockExclusive(&handle_lock);
     if (id && id <= 4096) handles[id - 1] = NULL;
     ReleaseSRWLockExclusive(&handle_lock);
+}
+
+/* ---- the game's own file unreadable (Longshot #4411). The .nup is read in place, so a bad block of its drive is met only
+   when the game asks for what is there: the game then waited for good on a black, white or loading screen, with nothing in
+   the log on why. The log has the place and the system's error, and the player is told what to do, once a run */
+/* (whose fault it is. OURS: the process's own, such as no memory for the read: the log alone) */
+enum { FAULT_OURS, FAULT_DRIVE, FAULT_AWAY, FAULT_LOCKED, FAULT_OTHER, FAULTS };
+static const char *game_file_fault(int windows, unsigned long error, int *fault) {
+    *fault = FAULT_DRIVE;
+    if (windows) switch (error) {
+        case 23: return "a read failed its data check";
+        case 27: return "the drive could not find a sector";
+        case 30: return "the drive could not read";
+        case 31: return "the drive stopped responding";
+        case 121: return "the drive did not answer in time";
+        case 483: case 1117: return "the drive reported an I/O error";
+        case 1392: return "the file is corrupted and unreadable";
+        case 21: case 433: case 1006: case 1167: *fault = FAULT_AWAY; return "the drive is not ready (unplugged, or asleep)";
+        case 32: case 33: *fault = FAULT_LOCKED; return "another program has that part of the file locked";
+        /* (ERROR_NOT_ENOUGH_MEMORY, _OUTOFMEMORY, _COMMITMENT_LIMIT) */
+        case 8: case 14: case 1455: *fault = FAULT_OURS; return "there was no memory for it";
+        /* (ERROR_INVALID_HANDLE, _INVALID_PARAMETER, _OPERATION_ABORTED, _NOACCESS, _NO_SYSTEM_RESOURCES,
+           _WORKING_SET_QUOTA, _NOT_ENOUGH_QUOTA) */
+        case 6: case 87: case 995: case 998: case 1450: case 1453: case 1816: *fault = FAULT_OURS; break;
+        default: *fault = FAULT_OTHER;
+    }
+    else switch (error) {
+        case 5: return "the drive reported an I/O error";   /* (EIO) */
+        case 6: case 19: *fault = FAULT_AWAY; return "the drive is not ready (unplugged, or asleep)";   /* (ENXIO, ENODEV) */
+        case 12: *fault = FAULT_OURS; return "there was no memory for it";   /* (ENOMEM) */
+        case 4: case 9: case 14: case 22: *fault = FAULT_OURS; break;   /* (EINTR, EBADF, EFAULT, EINVAL) */
+        default: *fault = FAULT_OTHER;
+    }
+    return "the system refused the read";
+}
+static void game_file_text(char *out, size_t cap, int windows, unsigned long error) {
+    int fault;
+    const char *why = game_file_fault(windows, error, &fault), *todo;
+    if (fault == FAULT_LOCKED) todo = "Close backup, sync and antivirus programs that may be using the file, then start Wondershot again.";
+    else if (fault == FAULT_AWAY) todo = "Reconnect the drive that holds the game file, then start Wondershot again.";
+    else if (fault == FAULT_DRIVE)   /* (EIO, and some of Windows', come from a drive unplugged too) */
+        todo = "Close Wondershot and check that the drive that holds the game file is connected. Then copy the game file to "
+               "another drive, and build Wondershot again from the copy.\n\n"
+               "If the copy fails with the drive connected, the drive may be failing: back up your saves and other files from "
+               "it, and dump the game again onto another drive.";
+    else todo = "Close any program that may be using the file, then start Wondershot again. If this comes back, copy the game "
+                "file to another drive and build Wondershot again from the copy.";
+    snprintf(out, cap, "Wondershot could not read part of your game file: %s (error %lu). The game may now stay on a black, "
+                       "white or loading screen.\n\n%s", why, error, todo);
+}
+#ifdef _WIN32
+enum { ON_WINDOWS = 1 };
+#else
+enum { ON_WINDOWS = 0 };
+#endif
+static char told_text[768];   /* (the notice's: written by the one thread that shows it, before it starts) */
+static DWORD WINAPI game_file_notice(LPVOID unused) {
+    (void)unused;
+    MessageBoxA(NULL, told_text, "Wondershot: the game file can't be read", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+    return 0;
+}
+/* the times a line about a failing read is written: the first 8, then one in 256 (the game may ask many times a second) */
+static int say_failed(LONG n) { return n <= 8 || (n & 255) == 0; }
+void hos_romfs_unreadable(uint64_t at, uint64_t n, unsigned long error) {
+    static volatile LONG times[FAULTS], told;   /* (each kind counted alone: many of one leave another's first in the log) */
+    int fault;
+    const char *why = game_file_fault(ON_WINDOWS, error, &fault);
+    const LONG k = InterlockedIncrement(&times[fault]);
+    if (say_failed(k))
+        hos_log("romfs: the game file could not be read at %llu MB (%llu bytes at %llu): %s (error %lu) (%ld so far)",
+                (unsigned long long)(at >> 20), (unsigned long long)n, (unsigned long long)at, why, error, (long)k);
+    if (fault == FAULT_OURS || env_on("HOS_HEADLESS") || InterlockedCompareExchange(&told, 1, 0)) return;
+    game_file_text(told_text, sizeof told_text, ON_WINDOWS, error);
+    /* (on a thread of its own: the reading thread is the game's) */
+    HANDLE t = CreateThread(NULL, 0, game_file_notice, NULL, 0, NULL);
+    hos_log("romfs: %s", t ? "the player is told that the game file can't be read" : "no thread to tell the player that the game file can't be read");
+    if (t) CloseHandle(t);
 }
 
 /* (longshot, ported from Hookshot 7d22d4fb, pixl27) Whether the game is writing a file now: one is open for writing and
@@ -453,11 +583,26 @@ static int user_mount(const char *name, const char *sub) {
     return ok;
 }
 
+/* (Wondershot) The player's save folder. An online co-op session's save is in a folder of its own: while one is on, no path of
+   the game's leads to the player's (wonder_coop_room.c) */
+static void save_sub(char *sub, size_t cap, uint64_t high, uint64_t low) {
+    const char *session = hos_coop_save_dir();
+    if (session) snprintf(sub, cap, "%s", session);
+    else snprintf(sub, cap, "save\\%016llx%016llx", (unsigned long long)high, (unsigned long long)low);
+}
+#ifdef WONDER_WITH_ONLINE
+int hos_fs_own_save(char *out, size_t cap) {   /* (wonder_coop_room.c) this PC's player's, whether or not a session is on */
+    const uint64_t *id = wonder_profile_save_uid();
+    snprintf(out, cap, "%s/save/%016llx%016llx", hos_user_dir, (unsigned long long)id[1], (unsigned long long)id[0]);
+    return 1;
+}
+#endif
+
 /* nn::fs::IsSaveDataExisting(ApplicationId, account::Uid const&) -> bool */
 HLE(_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE) {
-    char root[HOS_FS_PATH];
-    snprintf(root, sizeof root, "%s\\save\\%016llx%016llx", hos_user_dir, (unsigned long long)SAVE_UID_WORD(1, 1),
-             (unsigned long long)SAVE_UID_WORD(1, 0));
+    char root[HOS_FS_PATH], sub[64];
+    save_sub(sub, sizeof sub, SAVE_UID_WORD(1, 1), SAVE_UID_WORD(1, 0));
+    snprintf(root, sizeof root, "%s\\%s", hos_user_dir, sub);
     RET(GetFileAttributesA(root) != INVALID_FILE_ATTRIBUTES);
 }
 /* (longshot, Wonder Switch 2) the Uid-only overloads: always "exists", MountSaveData creates the folder.
@@ -473,13 +618,13 @@ HLE(_ZN2nn2fs18IsSaveDataExistingEPbRKNS_7account3UidE) {
 /* MountSaveData(char const*, account::Uid const&) */
 HLE(_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE) {
     char sub[64];
-    snprintf(sub, sizeof sub, "save\\%016llx%016llx", (unsigned long long)SAVE_UID_WORD(1, 1), (unsigned long long)SAVE_UID_WORD(1, 0));
+    save_sub(sub, sizeof sub, SAVE_UID_WORD(1, 1), SAVE_UID_WORD(1, 0));
     RET(user_mount(gstr(ARG(0)), sub) ? 0 : R_NOT_MOUNTED);
 }
 /* MountSaveDataReadOnly(char const*, ApplicationId, account::Uid const&) */
 HLE(_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE) {
     char sub[64];
-    snprintf(sub, sizeof sub, "save\\%016llx%016llx", (unsigned long long)SAVE_UID_WORD(2, 1), (unsigned long long)SAVE_UID_WORD(2, 0));
+    save_sub(sub, sizeof sub, SAVE_UID_WORD(2, 1), SAVE_UID_WORD(2, 0));
     RET(user_mount(gstr(ARG(0)), sub) ? 0 : R_NOT_MOUNTED);
 }
 HLE(_ZN2nn2fs21MountTemporaryStorageEPKc) { RET(user_mount(gstr(ARG(0)), "temp") ? 0 : R_NOT_MOUNTED); }
@@ -528,6 +673,7 @@ HLE(_ZN2nn2fs6CommitEPKc) {
         return;
     }
 #endif
+    if (!strcmp(gstr(ARG(0)), "save")) hos_coop_saved();
     RET(0);
 }
 HLE(_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE) {}
@@ -547,6 +693,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     const char *g = gstr(ARG(1));
     void hos_wonder_scene_open(const char *p);   /* (nn_vi.c: Wonder's load/scene timing hooks) */
     hos_wonder_scene_open(g);
+    hos_wonder_coop_note("open", g);
     /* (mkw-recomp 16bc3bc: the host's file calls block, so the virtual core goes to another thread meanwhile, as
        Horizon would run another while this one waits for the file system. OoT's ARes loaders held it up to 250 ms.)
        (longshot) From before host_path: the first open of a button-prompt file builds it there (prompts.c,
@@ -690,7 +837,8 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
         }
     } else if (fh->rom) {   /* (a positional read from the .nup, or from its decoded copy: no lock) */
         const int64_t got = off < 0 ? 0 : hos_romfs_file_read(fh->rom, (uint64_t)off, GP(buf), size);
-        if (got < 0) hos_log("fs: read %s at %lld: the .nup could not be read", fh->path, (long long)off);
+        static volatile LONG failed;
+        if (got < 0 && say_failed(InterlockedIncrement(&failed))) hos_log("fs: read %s at %lld: the .nup could not be read", fh->path, (long long)off);
         done = got > 0 ? (uint64_t)got : 0;
     } else while (done < size) {
         OVERLAPPED ov = {0};
@@ -800,7 +948,8 @@ HLE(_ZN2nn2fs9CloseFileENS0_10FileHandleE) {
         if (away) hos_vcore_back();
     } else
 #endif
-    if (fh->rom) hos_romfs_file_close(fh->rom);
+    if (close_later(fh)) { free_handle(ARG(0)); return; }
+    else if (fh->rom) hos_romfs_file_close(fh->rom);
     else CloseHandle(fh->h);
     if (fh->writable) __atomic_sub_fetch(&writes_open, 1, __ATOMIC_RELAXED);
     free_handle(ARG(0));

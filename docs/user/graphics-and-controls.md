@@ -78,6 +78,7 @@ Main settings are listed in menu order, followed by selected Debug, Cheats and C
 |  | Colour vision correction | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 |  | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 |  | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
+|  | GPU performance | Steam Deck with the Linux build only: System managed, Balanced (1300 MHz), Maximum (1600 MHz, which asks SteamOS for it and uses 1300 MHz where it cannot) (after a restart) | Balanced |
 |  | Low-end mode | Off or On (reduces texture memory after a restart) | Off |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 |  | Mute in background | Off, On | Off |
@@ -120,15 +121,15 @@ Main settings are listed in menu order, followed by selected Debug, Cheats and C
 |  | Super Speed | Off or On (offline only, every local player; unavailable while playing online) | Off |
 |  | Speed | How many times the normal speed Super Speed is, 2x to 10x; shown while it is on | 2x |
 |  | Duplicate characters | Off or On (offline only, every local player; unavailable while playing online) | Off |
-| Character customisation | Mario skin | Default, White, Blue, Wario, Black, Green, Custom (the game's own look while playing online) | Default |
-|  | Luigi skin | Default, Orange, Pink, Light blue, White, Waluigi, Custom (the game's own look while playing online) | Default |
-|  | Peach skin | Default, Daisy, Red, Blue, Green, White, Custom (the game's own look while playing online) | Default |
-|  | Daisy skin | Default, Green, Pink, Blue, Red, Purple, White, Black, Custom (the game's own look while playing online) | Default |
-|  | Rosalina skin | Default, Pink, Yellow, Green, Red, Purple, Black, White, Custom (the game's own look while playing online) | Default |
-|  | Part | Custom skin colours, shown while a skin is set to Custom: which character's hat and shirt, overalls, dress or trim, then its preset, hex colour, hue, saturation and brightness (unavailable while playing online) | The game's colours |
-|  | Different colours for duplicates | Off or On: with Duplicate characters, the second, third and fourth local player of one character each wear another skin or colour (the game's own look while playing online) | On |
-|  | Blue Toad colour | Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (unavailable while playing online) | Off |
-|  | Yellow Toad colour | Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (unavailable while playing online) | Off |
+| Character customisation | Mario skin | Default, White, Blue, Wario, Black, Green, Custom (seen by everyone online; locked during Online Campaign) | Default |
+|  | Luigi skin | Default, Orange, Pink, Light blue, White, Waluigi, Custom (seen by everyone online; locked during Online Campaign) | Default |
+|  | Peach skin | Default, Daisy, Red, Blue, Green, White, Custom (seen by everyone online; locked during Online Campaign) | Default |
+|  | Daisy skin | Default, Green, Pink, Blue, Red, Purple, White, Black, Custom (seen by everyone online; locked during Online Campaign) | Default |
+|  | Rosalina skin | Default, Pink, Yellow, Green, Red, Purple, Black, White, Custom (seen by everyone online; locked during Online Campaign) | Default |
+|  | Part | Custom skin colours, shown while a skin is set to Custom: which character's hat and shirt, overalls, dress or trim, then its preset, hex colour, hue, saturation and brightness (seen by everyone online; locked during Online Campaign) | The game's colours |
+|  | Different colours for duplicates | Off or On: with Duplicate characters, the second, third and fourth local player of one character each wear another skin or colour (not used online, where two players of one character share one look) | On |
+|  | Blue Toad colour | Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (seen by everyone online; locked during Online Campaign) | Off |
+|  | Yellow Toad colour | Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (seen by everyone online; locked during Online Campaign) | Off |
 
 For a live preview while adjusting Custom HUD placement, use the compact menu. Right Shift switches to it by default.
 

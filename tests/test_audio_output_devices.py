@@ -42,8 +42,10 @@ def source_contracts():
     assert 'DRV_QUERYFUNCTIONINSTANCEID' in devices and 'calloc(total ? total : 1' in devices
     assert 'waveOutOpen' not in devices and 'SDL_OpenAudio' not in devices
     mixer = audio[audio.index('static DWORD WINAPI renderer_main'):]
-    assert mixer.index('output_route_update();') < mixer.index('render_frame(pcm, out_channels);')
-    assert mixer.index('render_frame(pcm, out_channels);') < mixer.index('output_frame(pcm);')
+    for mixed in ('mix_frame(pcm, out_channels)', 'tick_play(pcm, out_channels)'):   # (by this PC's clock; a session's, by the ticks)
+        assert mixer.index('output_route_update();') < mixer.index(mixed) < mixer.index('output_frame(pcm);')
+    mix_frame = audio[audio.index('static void mix_frame(int16_t *pcm, int channels) {'):]
+    assert 'render_frame(pcm, channels);' in mix_frame[:mix_frame.index('\n}\n')]
     output_frame = audio[audio.index('static void output_frame('):audio.index('/* ---- parameter updates')]
     assert output_frame.index('const int mixed = out_channels;') < output_frame.index('output_open_default();')
     guard = output_frame.index('if (out_channels != mixed) return;')
@@ -179,7 +181,7 @@ def main():
     parser.add_argument('--cc', default='clang')
     parser.add_argument('--cxx', default='clang++')
     args = parser.parse_args()
-    menu = source_contracts()
+    source_contracts()
     if args.source_only:
         print('PASS: playback/menu source contracts only; native fixtures and runtime remain unverified')
         return
@@ -190,7 +192,8 @@ def main():
         header = ROOT / 'host'
         src, exe = work/'parser.c', work/'parser.exe'
         src.write_text(PARSER, encoding='utf-8')
-        run([args.cc,'-std=c11','-D_CRT_SECURE_NO_WARNINGS','-Wall','-Wextra','-Werror','-I',ROOT,'-I',header,src,'-o',exe]);run([exe])
+        run([args.cc,'-std=c11','-D_CRT_SECURE_NO_WARNINGS','-Wall','-Wextra','-Werror','-I',ROOT,'-I',header,src,'-o',exe])
+        run([exe])
         # (the playback row's code: the Audio module's, gpu/vk/menu/audio.cpp, #1633)
         module = (ROOT / 'gpu/vk/menu/audio.cpp').read_text(encoding='utf-8')
         pick = re.search(r'^int output_pick = 0;.*\n', module, re.M)
@@ -199,10 +202,12 @@ def main():
         helpers=module[module.index('void refresh_outputs()'):module.index('void mic_tell_host()')]
         src,exe=work/'menu.cpp',work/'menu.exe'
         src.write_text(MENU.replace('@GLOBALS@',globals_text).replace('@HELPERS@',helpers),encoding='utf-8')
-        run([args.cxx,'-std=c++17','-Wall','-Wextra','-Werror','-I',header,src,'-o',exe]);run([exe])
+        run([args.cxx,'-std=c++17','-Wall','-Wextra','-Werror','-I',header,src,'-o',exe])
+        run([exe])
         if os.name=='nt':
             exe=work/'metadata.exe'
-            run([args.cc,'-std=c11','-D_CRT_SECURE_NO_WARNINGS','-Wall','-Wextra','-Werror',ROOT/'tests/audio_output_devices_test.c','-lole32','-o',exe]);run([exe])
+            run([args.cc,'-std=c11','-D_CRT_SECURE_NO_WARNINGS','-Wall','-Wextra','-Werror',ROOT/'tests/audio_output_devices_test.c','-lole32','-o',exe])
+            run([exe])
     print('PASS: playback settings parser, menu selection and applicable metadata fixtures')
 
 if __name__=='__main__':

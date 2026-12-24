@@ -56,7 +56,25 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 #define SPLICE_AFTER_EACH(addr, anchor) void splice_##addr(Ctx *c)
 #define ARG(n) (c->x[n])
 #define RET(v) (c->x[0] = (uint64_t)(v))
-#define GP(a) ((void *)A64_PTR(a))           /* host pointer of a guest address */
+/* host pointer of a guest address. In a session that goes back in time (host/wonder_rewind.c) the page counts as written: the
+   host fills in a structure of the game's behind it, or only reads one */
+#if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
+#ifdef _WIN32
+extern __declspec(selectany) int hos_rewind_on = 0;
+#else
+__attribute__((weak)) int hos_rewind_on;
+#endif
+#define HOS_REWIND_END 0x1100000000ULL   /* (above it are the renderer's own regions) */
+extern uint8_t hos_rewind_marks[];
+static inline void *hos_gp(uint64_t a) {
+    /* (not the renderer's mark: it would take every texture that is only read for a new one) */
+    if (__builtin_expect(hos_rewind_on, 0) && a < HOS_REWIND_END) hos_rewind_marks[a >> 12] = 1, hos_rewind_marks[(a + 511) >> 12] = 1;
+    return (void *)A64_PTR(a);
+}
+#define GP(a) hos_gp(a)
+#else
+#define GP(a) ((void *)A64_PTR(a))
+#endif
 #define G64(a) (*(uint64_t *)GP(a))
 #define G32(a) (*(uint32_t *)GP(a))
 
@@ -187,6 +205,7 @@ void hos_mem_init(uint64_t image_end);
 int hos_output_page_change_begin(uint64_t addr, uint64_t size);
 void hos_output_page_change_end(void);
 void hos_output_boot_region(uint64_t *addr, uint64_t *size);
+uint64_t hos_region_lowest(void);   /* (HOS_GUEST_SPACE: there are none) */
 extern uint64_t hos_heap_size, hos_heap_used, hos_total_memory, hos_program_size;
 
 /* ---- threads (hos_thread.c) */
@@ -217,6 +236,29 @@ int hos_cores(void);
    better waiter that asked */
 int hos_vcores_on(void);
 int hos_vcore_away(void);
+/* (Wondershot) Which guest threads have nothing to do (hos_thread.c): a thread notes what it sleeps on around an untimed
+   wait, so that one already signalled but not running yet does not pass for idle. hos_threads_settle waits until every
+   thread `which` names is, for at most limit_ns: the ns it took, -1 for a time-out (the first busy one's name in *busy) */
+enum { HOS_IDLE_NO, HOS_IDLE_WHILE_ZERO, HOS_IDLE_WHILE_ASLEEP, HOS_IDLE_WHILE_OWNED, HOS_IDLE_WHILE_SET, HOS_IDLE_JOINS, HOS_IDLE_POLLING, HOS_IDLE_OVER };
+void hos_idle_begin(int how, const volatile void *at, uint64_t gen);
+void hos_idle_end(void);
+/* after such a wait, no lock held: a thread `held` names goes on only between hos_threads_hold(2) and hos_threads_hold(1),
+   or once the rest of the game waits for it (every thread `frame` names is idle) */
+void hos_idle_woke(void);
+/* what such a thread waited for is there, but a frame runs: it leaves it there (the frame may be undone) and waits here */
+int hos_idle_shut(void);
+void hos_idle_park(void);
+void hos_idle_took(void);   /* the calling thread took a piece of work (the object's lock still held) */
+/* `turns`: those of the held ones that go on one at a time, in an order that does not depend on the PC. `late`: those that go on
+   only while hos_threads_late(1) says so as well (what they do is not undone) */
+void hos_threads_hold_classes(int (*held)(const char *name), int (*frame)(const char *name), int (*turns)(const char *name), int (*late)(const char *name));
+void hos_threads_late(int open);
+const char *hos_threads_late_waits(void);   /* one of them that has something to do (the others settled), NULL: none */
+void hos_threads_hold_away(int on);
+void hos_threads_hold(int how);   /* 0: nothing held, 1: held, 2: they run (their turns kept) */
+void hos_threads_idle_log(void);
+void hos_threads_wakes(char *out, size_t cap);
+int64_t hos_threads_settle(int (*which)(const char *name), int64_t limit_ns, const char **busy);
 void hos_vcore_back(void);
 void hos_vcore_checkpoint(void);
 /* HOS_CHAIN=<path> (hos_chain.c, diagnostic): blocks, wake-ups, sleeps and presents of the guest threads for
@@ -226,7 +268,8 @@ enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HO
 extern volatile int hos_chain_on;
 void hos_chain_note(int kind, uint64_t key, uint64_t lr);
 #define HOS_CHAIN(kind, key) do { if (__builtin_expect(hos_chain_on, 0)) hos_chain_note((kind), (key), 0); } while (0)
-void hos_vcore_yield(void);
+int hos_vcore_yield(void);   /* 0: the calling thread held no virtual core to offer */
+int hos_vcore_has_waiter(void);   /* 1 while the calling thread holds a core and another waits for one */
 int hos_cv_sleep(void *cv, void *srw_lock, unsigned ms);   /* SleepConditionVariableSRW (exclusive) for guest threads */
 void hos_thread_boost(int level);
 void hos_thread_stack(HosThread *t, uint64_t *addr, uint64_t *size);
@@ -238,6 +281,7 @@ uint32_t hos_thread_handle(HosThread *t);
 HosThread *hos_thread_by_handle(uint32_t h);
 int hos_thread_prio(HosThread *t);
 void hos_thread_wait(HosThread *t, int64_t timeout_ns, int *timed_out);   /* < 0: forever */
+void hos_thread_wait_lock(HosThread *t, int *timed_out);   /* (for a lock: no idling, hos_idle_begin) */
 void hos_thread_wake(HosThread *t);
 
 /* ---- for host-side devices: game files by guest path (nn_fs.c), guest events (nn_os_sync.c) */

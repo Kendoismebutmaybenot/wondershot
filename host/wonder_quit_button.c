@@ -68,7 +68,9 @@ int hos_quit_ui_romfs(const char *rel, char *out, size_t cap) {
 /* (rx_backend.c) the texts, in the game's language, and PC Settings' Quit Game */
 const char *rx_quit_text(int which);
 void rx_quit_game(void);
+int hos_wonder_coop_pressed(int button);   /* (wonder_coop.c) */
 /* (wonder_pc_menu.c) */
+void hos_pcm_coop_ask(void);
 uint64_t hos_pcm_pane(Ctx *c, uint64_t pane, const char *name);
 int hos_pcm_ptr_ok(uint64_t p);
 void hos_pcm_box_text(Ctx *c, uint64_t box, const char *utf8);
@@ -88,12 +90,115 @@ static void guest_string_set(Ctx *c, uint64_t at, const char *s) {
     do recomp_store8(c, at++, (uint8_t)*s); while (*s++);
 }
 
+#ifdef WONDER_WITH_ONLINE
+/* (issue #58) The game's Connection Status window (the Main Menu's network button): Nintendo's Simple Online is not here. Its
+   button is Online Campaign, whose lobby is a page of the Options screen (wonder_pc_menu.c). The window can only go back to the
+   Main Menu, so it does, and there the same network button is pressed once more, which then opens the Options */
+void hos_hid_tap(const char *presses);   /* (nn_hid.c) */
+int wonder_online_node(void);
+#include "wonder_coop_room.h"
+static int64_t campaign_until;   /* (the press to come is that one, until then) */
+static uint64_t last_cursor;     /* (hos_quit_ui_links) */
+static const char *part_name(Ctx *c, uint64_t part, char *name, size_t cap);
+/* Game Rooms' two buttons: Nintendo's play with friends is not here either, and Local Wireless goes over the internet
+   (nn_wonder_ldn.c). They are the two ways to connect, both of them on to Local Wireless */
+static int rooms_seen, rooms_done;
+int wonder_profile_set_privacy(int hidden);
+int wonder_profile_set_enabled(int on);
+static int campaign_result(Ctx *c, uint64_t buf, int first) {
+    char name[32];
+    guest_string(c, buf, name, sizeof name);
+    const int friends = !strcmp(name, "Friend"), local = !strcmp(name, "Local");
+    if (rooms_seen && (friends || local)) {
+        if (rooms_done && local) { rooms_done = 0; return 1; }   /* (the one of the two calls that comes second) */
+        wonder_profile_set_enabled(1), wonder_profile_set_privacy(friends);
+        if (friends) guest_string_set(c, buf, "Local");
+        rooms_done = first;
+        return 1;
+    }
+    if (!strcmp(name, "Connect")) {
+        guest_string_set(c, buf, "OK");
+        if (hos_coop_session()) return 1;   /* (it is on: the window closes) */
+        campaign_until = hos_now_ns() + 5000000000LL;
+        hos_hid_tap("1.2:A/100");
+        return 1;
+    }
+    if (strcmp(name, "NetworkSetting") || hos_now_ns() >= campaign_until) return 0;
+    campaign_until = 0;
+    guest_string_set(c, buf, "Option");
+    hos_pcm_coop_ask();
+    return 1;
+}
+/* text with a line break where a line gets too long for the window (a wide letter, as Japanese's, counts two) */
+static void wrapped(char *out, size_t cap, const char *text) {
+    enum { LINE = 42 };
+    size_t n = 0, space = 0;
+    int wide = 0, since = 0;   /* (the line's width, and that since its last space) */
+    for (const unsigned char *p = (const unsigned char *)text; *p && n + 6 < cap;) {
+        const int bytes = *p < 0x80 ? 1 : *p < 0xe0 ? 2 : *p < 0xf0 ? 3 : 4, w = bytes > 2 ? 2 : 1;
+        if (*p == '\n') wide = since = 0, space = 0;
+        else if (wide + w > LINE && space) out[space] = '\n', wide = since, space = 0;
+        else if (wide + w > LINE && bytes > 2) out[n++] = '\n', wide = since = 0;
+        if (*p == ' ') space = n, since = 0;
+        else if (*p != '\n') since += w;
+        if (*p != '\n') wide += w;
+        for (int i = 0; i < bytes && *p; i++) out[n++] = (char)*p++;
+    }
+    out[n] = 0;
+}
+/* A text of that window's just set: the button's name, what it says of it, and the state shown without a room */
+static int campaign_text(Ctx *c, uint64_t box, const char *name) {
+    const int txt = !strcmp(name, "T_Txt"), says = !strcmp(name, "T_Explanation"), state = !strcmp(name, "T_State");
+    uint64_t at = box;
+    char pane[25];
+    for (int up = 0; up < 16; up++) {
+        const uint64_t parent = recomp_load64(c, at + 0x18);
+        if (!hos_pcm_ptr_ok(parent)) break;
+        at = parent;
+        guest_string(c, at + 0xb0, pane, sizeof pane);
+        if (!strncmp(name, "T_BtnName", 9) && (!strcmp(pane, "L_FriendBtn") || !strcmp(pane, "L_LocalBtn"))) {
+            rooms_seen = 1;
+            hos_pcm_box_text(c, box, rx_quit_text(pane[2] == 'F' ? MKWVK_ROOMS_RELAY : MKWVK_ROOMS_DIRECT));
+            return 1;
+        }
+        if (!says && !state && !strcmp(pane, "L_WorldMatchBtn00")) {
+            hos_pcm_box_text(c, box, rx_quit_text(MKWVK_CAMPAIGN_LABEL));
+            return 1;
+        }
+    }
+    const uint64_t button = last_cursor ? recomp_load64(c, last_cursor + 0x58) : 0;
+    pane[0] = 0;
+    if (hos_pcm_ptr_ok(button)) part_name(c, recomp_load64(c, button + 0x18), pane, sizeof pane);
+    if (txt && hos_pcm_pane(c, at, "L_FriendBtn") && hos_pcm_pane(c, at, "L_LocalBtn")) {
+        const int direct = !strcmp(pane, "L_LocalBtn");
+        char text[512], lines[540];
+        snprintf(text, sizeof text, "%s\n%s", rx_quit_text(direct ? MKWVK_ROOMS_DIRECT_BEST : MKWVK_ROOMS_RELAY_BEST),
+                 rx_quit_text(direct ? MKWVK_ROOMS_DIRECT_HELP : MKWVK_ROOMS_RELAY_HELP));
+        wrapped(lines, sizeof lines, text);
+        hos_pcm_box_text(c, box, lines);
+        return 1;
+    }
+    if ((!says && !state) || !hos_pcm_pane(c, at, "L_WorldMatchBtn00")) return 0;
+    if (state) {
+        WonderCoopView view = {0};   /* (its lobby stays open behind the window) */
+        if (hos_coop_session() || (wonder_coop_ui(COOP_UI_VIEW, &view, sizeof view) && view.phase >= COOP_LOBBY)) hos_pcm_box_text(c, box, rx_quit_text(MKWVK_CAMPAIGN_LABEL));
+        else if (wonder_online_node() < 0) hos_pcm_box_text(c, box, rx_quit_text(MKWVK_CAMPAIGN_OFF));
+        return 1;
+    }
+    if (!strcmp(pane, "L_WorldMatchBtn00"))
+        hos_pcm_box_text(c, box, rx_quit_text(MKWVK_CAMPAIGN_HELP));
+    return 1;
+}
+#endif
 /* (f_80834160, nx2/oot_patches.py) A button's result, before the game looks its name up among its own: buf holds it (64
    bytes). Quit Game's becomes the one of the button above it */
 void hos_quit_ui_name(Ctx *c, uint64_t screen, uint64_t buf) {
     static const char *const results[][2] = {{"QuitGameOut", "Out"}, {"QuitGameTitle", "BackToTitle"}};
     char name[32];
     quit_renamed = 0;
+#ifdef WONDER_WITH_ONLINE
+    if (campaign_result(c, buf, 1)) return;
+#endif
     if (!quit_ui_dir[0]) return;
     guest_string(c, buf, name, sizeof name);
     if (screen == quit_from) quit_from = 0;
@@ -109,6 +214,9 @@ void hos_quit_ui_name(Ctx *c, uint64_t screen, uint64_t buf) {
 /* (the same, after it) The result about to be written: the dialog's, or another button's */
 void hos_quit_ui_result(Ctx *c, uint64_t buf) {
     char name[32];
+#ifdef WONDER_WITH_ONLINE
+    if (campaign_result(c, buf, 0)) return;   /* (that window's buttons come only here) */
+#endif
     if (!quit_ui_dir[0]) return;
     if (quit_renamed) {
         quit_renamed = 0;
@@ -120,7 +228,7 @@ void hos_quit_ui_result(Ctx *c, uint64_t buf) {
     guest_string(c, buf, name, sizeof name);
     if (strcmp(name, "Choice2")) return;
     guest_string_set(c, buf, "Choice1");   /* (Back: the dialog closes and the course goes on until the game has closed) */
-    rx_quit_game();
+    if (hos_wonder_coop_pressed(0)) rx_quit_game();   /* (in a session, for the player who pressed it alone) */
 }
 
 /* (f_808683d0, from hos_pcm_key) A key for a screen: the menu has them again, so its dialog is gone or none came */
@@ -133,8 +241,12 @@ void hos_quit_ui_key(uint64_t screen) {
    A pane's parent is at +0x18, its name at +0xb0 */
 void hos_quit_ui_text(Ctx *c, uint64_t box) {
     char name[25];
-    if (!quit_ui_dir[0] || !hos_pcm_ptr_ok(box)) return;
+    if (!hos_pcm_ptr_ok(box)) return;
     guest_string(c, box + 0xb0, name, sizeof name);
+#ifdef WONDER_WITH_ONLINE
+    if (campaign_text(c, box, name)) return;
+#endif
+    if (!quit_ui_dir[0]) return;
     if (!strcmp(name, "T_Text")) {
         quit_asking = quit_menu != 0;
         if (!quit_asking) return;
@@ -176,6 +288,9 @@ void hos_quit_ui_links(Ctx *c, uint64_t cursor) {
     enum { UP = 0x28, DOWN = 0x30, LEFT = 0x38, RIGHT = 0x40 };
     uint64_t items[64], title = 0, quit = 0;
     int n = 0;
+#ifdef WONDER_WITH_ONLINE
+    last_cursor = cursor;
+#endif
     if (!quit_ui_dir[0]) return;
     const uint64_t at = recomp_load64(c, cursor + 0x58);
     const uint64_t screen = hos_pcm_ptr_ok(at) ? recomp_load64(c, at + 0x20) : 0;

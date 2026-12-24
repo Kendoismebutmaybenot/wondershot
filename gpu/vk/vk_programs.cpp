@@ -355,6 +355,18 @@ PipelineSource& pipeline_source() {
     return caches;
 }
 
+/// The note the start's index holds for that program's variant and pipeline key, read from the notes file (the replay's thread)
+bool programs_deferred_note(const Program& p, uint64_t key, PipeNote* out) {
+    if (!index_ready.load(std::memory_order_acquire)) return false;
+    const auto it = index_notes.find(p.key);
+    if (it == index_notes.end()) return false;
+    for (const NoteAt& ref : it->second)
+        if (ref.key == key && ref.variant == p.variant)
+            return pipe_note_at(own_handle(pipe_notes_file(), 1), ref.at, out) && out->key == key && out->prog == p.key &&
+                   out->variant == p.variant;
+    return false;
+}
+
 /// RX_VK_LOAD, or the default (load_default.h): create where no earlier session's first uses waited too long for loads (with
 /// mesh shaders or through the compute fallback), start otherwise. Decided once the device is up (vk_main.cpp); start until then
 std::atomic<int> load_mode{-1};

@@ -43,6 +43,7 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 CASES = ("foreground", "script-background", "script-background-switch", "headless", "noactivate", "live-background",
          "no-script-background", "exclusive-foreground", "exclusive-background", "pads-env", "pads-menu", "pads-off",
          "frame-hold", "live-frame", "reuse-frame", "wall", "zero", "empty", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle",
@@ -160,7 +161,7 @@ static void player_menu_gate(int pl, uint64_t raw, uint64_t* buttons, int32_t st
         folder = Path(tmp).resolve()
         assert folder.parent == Path(tempfile.gettempdir()).resolve() and folder.name.startswith("input-background-")
         (folder / "input_constants.inc").write_text(constants, encoding="utf-8")
-        (folder / "input_actual.inc").write_text(actual, encoding="utf-8")
+        (folder / "input_actual.inc").write_text(COOP_STUBS + "#define hos_guest_copy(to, from, n) memcpy(GP(to), (from), (n))\n" + actual, encoding="utf-8")
         exe = folder / "fixture.exe"
         # Production's button table deliberately leaves its unused axis fields zero-initialized.
         cc = parse_compiler(a.cc) if a.cc else compiler_command("CC", "gcc", "clang")

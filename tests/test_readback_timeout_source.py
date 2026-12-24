@@ -34,6 +34,7 @@ FIXTURE = r"""
 #include <set>
 #include <unordered_map>
 #include <vector>
+#define submit_or_retry(si, fence) vkQueueSubmit2(dev.queue, 1, &(si), fence)   // (submit_retry.h: test_submit_retry.py)
 
 typedef int VkResult;
 enum { VK_SUCCESS = 0, VK_TIMEOUT = 2 };

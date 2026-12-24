@@ -67,7 +67,7 @@ MENU_MODULE(wonder_online) {
     auto page = menu::tab("online");
     menu::Setting enabled;
     enabled.key = "wonder_online_enabled"; enabled.label = "Online multiplayer";
-    enabled.help = "Use Play via Local Wireless in the game to create or find online rooms. Leave the current room before changing connection settings.";
+    enabled.help = "Use the network button in the game's Main Menu to create or find online rooms. Leave the current room before changing connection settings.";
     enabled.kind = menu::Kind::Toggle; enabled.value = &online_enabled; enabled.lo = 0; enabled.hi = 1;
     enabled.on_change = [](int v) { if (auto fn = online_call()) fn(WONDER_UI_ENABLE, &v, sizeof v); };
     page.row(std::move(enabled));

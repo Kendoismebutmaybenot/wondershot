@@ -38,6 +38,7 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 PARTS = {"@HANDOFF@": "static int handoff_on(void) {", "@COUNTIN@": "static void cv_count_in(Obj *cv) {",
          "@ENTER@": "static void cv_enter(Obj *cv, Obj *m) {",
          "@SAME@": "static int cv_same_life(Obj *cv, unsigned life) {", "@LEAVE@": "static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {", "@RESERVE@": "static void cv_reserve(Obj *cv) {",
@@ -85,7 +86,7 @@ typedef struct Obj {
     CONDITION_VARIABLE cv;
     unsigned life;
     uint64_t gen;   /* (from here on: what obj_lookup clears, remake) */
-    int cv_waiting, cv_in, cv_owed, cv_mixed;
+    int cv_waiting, cv_in, cv_owed, cv_mixed, cv_woken;
     struct Obj *cv_mutex, *cv_owed_mutex[8];
     uint64_t cv_owed_gen[8];
     int sem;
@@ -389,7 +390,7 @@ def main():
         for key, part in dict(parts, **{"@UNTIL@": wait}).items():
             text = text.replace(key, changed.get(key, part))
         c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
-        c.write_text(text, encoding="utf-8")
+        c.write_text(COOP_STUBS + text, encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I",
                         str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)], check=True)
         return exe

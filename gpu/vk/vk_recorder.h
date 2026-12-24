@@ -93,7 +93,7 @@ void logf(const char* fmt, ...);        // (vk_main.cpp)
     V(vkCmdSetDepthBiasEnable) V(vkCmdSetLineWidth) V(vkCmdSetDepthBoundsTestEnable) V(vkCmdSetCullMode) V(vkCmdSetFrontFace)       \
     V(vkCmdSetPrimitiveTopology) V(vkCmdSetPrimitiveRestartEnable) V(vkCmdSetDepthTestEnable) V(vkCmdSetDepthWriteEnable)           \
     V(vkCmdSetDepthCompareOp) V(vkCmdSetStencilTestEnable) V(vkCmdSetRasterizerDiscardEnable) V(vkCmdSetPolygonModeEXT)             \
-    V(vkCmdSetDepthClampEnableEXT) V(vkCmdSetAlphaToCoverageEnableEXT)                                                             \
+    V(vkCmdSetDepthClampEnableEXT) V(vkCmdSetAlphaToCoverageEnableEXT) A(vkCmdSetFragmentShadingRateKHR)                           \
     A(vkCmdSetColorBlendEnableEXT) A(vkCmdSetColorBlendEquationEXT) A(vkCmdSetColorWriteMaskEXT)                                   \
     V(vkCmdWriteBufferMarkerAMD) A(vkCmdSetCheckpointNV) V(vkCmdWriteTimestamp2) V(vkCmdResetQueryPool) V(vkCmdCopyQueryPoolResults)
 
@@ -185,9 +185,9 @@ inline bool g_idle_wait = false;
 /// (THREAD) RX_VK_RECORDER_PARTS: the hand-off by part (the header's comment). mode_init sets it from the switch, on unless =0;
 /// false until then, so the checks that set a mode themselves keep a boundary's drain unless they turn it on
 inline std::atomic<bool> g_parts{false};
-/// (THREAD, parts) a part's packets published in chunks of this many bytes while it is translated (a part of 512 draws is
-/// ~100-200 KB: most go over at their end, in one batch; a longer one is begun on by the recorder before its end). Tests change it
-inline size_t g_chunk_bytes = size_t(256) << 10;
+/// (THREAD, parts) a part's packets published in chunks of this many bytes while it is translated (48 KB keeps the active
+/// chunk in L2 and lets the recorder encode beside the translation before the part ends; RX_VK_RECORDER_CHUNK_KB). Tests change it
+inline size_t g_chunk_bytes = size_t(48) << 10;
 constexpr uint64_t kPartsSpin = 10000;   // (parts: the recorder's spin with nothing to run before it waits on W, ns)
 /// (set by vk_replay.cpp: WaitOnAddress and WakeByAddressSingle, which need windows.h; tests set fakes)
 inline bool (*g_wait_on_address)(volatile void* addr, void* compare, size_t size, uint32_t ms) = nullptr;
@@ -218,6 +218,8 @@ inline int mode_init() {
     if (m == THREAD) {
         if (const char* mb = getenv("RX_VK_RECORDER_RING_MB"))
             if (atoi(mb) > 0) g_ring_bytes = size_t(std::min(atoi(mb), 1024)) << 20;
+        if (const char* kb = getenv("RX_VK_RECORDER_CHUNK_KB"))
+            if (atoi(kb) > 0) g_chunk_bytes = size_t(std::clamp(atoi(kb), 4, 4096)) << 10;
         if (const char* s = getenv("RX_VK_RECORDER_STATS")) g_stats_log = atoi(s) != 0;
         if (const char* s = getenv("RX_VK_RECORDER_SPIN_US")) g_spin_ns = (uint64_t)std::max(1, atoi(s)) * 1000;
         g_own = env_on("RX_VK_RECORDER_OWN");
@@ -1556,6 +1558,16 @@ RX_REC_PACKER void pk_vkCmdSetBlendConstants(VkCommandBuffer cb, const float ble
     e.emit(OP_vkCmdSetBlendConstants, [=] { ::vkx::vkCmdSetBlendConstants(cb, c); }, [&] { ::vkx::vkCmdSetBlendConstants(cb, blend); });
 }
 inline constexpr auto& rx_vkCmdSetBlendConstants = Route<::vkx::vkCmdSetBlendConstants, pk_vkCmdSetBlendConstants>::call;
+
+RX_REC_PACKER void pk_vkCmdSetFragmentShadingRateKHR(VkCommandBuffer cb, const VkExtent2D* size,
+                                                     const VkFragmentShadingRateCombinerOpKHR ops[2]) {
+    Enc e;
+    const VkExtent2D* s = e.dup(size, 1);
+    const VkFragmentShadingRateCombinerOpKHR* o = e.dup(ops, 2);
+    e.emit(OP_vkCmdSetFragmentShadingRateKHR, [=] { ::vkx::vkCmdSetFragmentShadingRateKHR(cb, s, o); },
+           [&] { ::vkx::vkCmdSetFragmentShadingRateKHR(cb, size, ops); });
+}
+inline constexpr auto& rx_vkCmdSetFragmentShadingRateKHR = Route<::vkx::vkCmdSetFragmentShadingRateKHR, pk_vkCmdSetFragmentShadingRateKHR>::call;
 
 RX_REC_PACKER void pk_vkCmdSetColorBlendEnableEXT(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBool32* en) {
     Enc e;

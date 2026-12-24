@@ -16,6 +16,7 @@ from srccut import between, block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 
 STUBS = r'''
 #include <cstdio>
@@ -340,9 +341,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pacing-policy-") as tmp:
         source = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / "fixture.exe"
-        source.write_text(fixture, encoding="utf-8")
+        source.write_text('#include "' + (ROOT / "host" / "wonder_step_filter.h").as_posix() + '"\n' + COOP_STUBS + fixture, encoding="utf-8")
         for windows in (0, 1):
-            subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
+            subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-unused-function",
                             f"-DTEST_WINDOWS={windows}", "-I", str(ROOT), str(source), "-o", str(exe)], check=True)
             subprocess.run([exe, "modes"], env=env, check=True)
         subprocess.run([exe, "timeline"], env=env, check=True)

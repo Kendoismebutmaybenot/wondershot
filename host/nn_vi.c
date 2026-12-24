@@ -2,6 +2,9 @@
    layer, and the display's vsync event, signaled at 60 Hz by a host thread. HDR and VRR are reported unsupported,
    so the game takes its SDR path. Frames are paced at the native NVN layer's window acquire (the end of this file). */
 #include "hos.h"
+#include "wonder_rewind.h"
+#include "wonder_coop.h"
+#include "slow_stretch.h"   /* (a slow stretch's line in the log: each present counted) */
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_HDR_*, HOS_OPT_CAMERA_SPEED: the Insert menu's HDR and Camera speed, answered by the renderer) */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -463,6 +466,8 @@ void hos_wonder_online_room(int active) {
     void hos_wonder_cheats_clear(void);
     if (active) hos_wonder_cheats_clear();   /* (only this host's cheat tracking: no game/player state) */
     rx_option_set(HOS_OPT_WONDER_ONLINE, active);   /* (both menus lock; nonzero clears and persists options off) */
+    void hos_looks_online(int active);
+    hos_looks_online(active);   /* (wonder_looks.c) */
     hos_log("vi: Local Wireless %s", active ? "in use" : "stopped");
 }
 int hos_wonder_online_now(void) { return wonder_online_hold; }
@@ -518,6 +523,7 @@ void hos_wonder_pause_exit(Ctx *c, uint64_t node) {
 }
 static int fps_max(void) {
     if (!fps_now) fps_refresh();
+    if (hos_wonder_coop_on()) return hos_wonder_coop_rate() ? hos_wonder_coop_rate() : FPS_UNCAPPED;   /* (wonder_coop.c: a tick, and pictures between two) */
     if (wonder_exit_native_hold()) return 60;
     if (fps_now > 60 && wonder_pause_hold()) return 60;
     if (wonder_load_native_hold()) {
@@ -533,7 +539,16 @@ static int fps_max(void) {
     }
     return fps_now;
 }
+/* the rate the frame being made steps by, for the hooks on the game's own code: in a session a whole tick is one of 60, on
+   every PC, whatever it shows between two */
+static int fps_step(void) { return hos_wonder_coop_on() && hos_wonder_coop_whole() ? 60 : fps_max(); }
+int hos_vi_wanted(void) { fps_max(); return fps_now; }
 static int64_t next_frame_at, window_start, frames_in_window;
+/* (Wondershot, wonder_coop_net.c; any thread) a session's ticks from the next on, this much later: only wonder_coop.c, which paces
+   them, may take it */
+static int64_t frames_later;
+void hos_vi_frame_later(int64_t ns) { __atomic_fetch_add(&frames_later, ns, __ATOMIC_RELAXED); }
+int64_t hos_vi_frames_later(void) { return __atomic_exchange_n(&frames_later, 0, __ATOMIC_RELAXED); }   /* (wonder_coop.c: it paces its ticks itself) */
 static volatile LONG64 presents;
 int hos_vi_native_interval(Ctx *c, int requested) {
     (void)c;
@@ -566,7 +581,7 @@ void hos_vi_native_acquire(int active) {
     static int no_pacing = -1, double_buffered = -1;
     if (no_pacing < 0) no_pacing = env_on("HOS_NO_PACING");
     if (double_buffered < 0) double_buffered = env_on("HOS_VI_DOUBLE");
-    if (no_pacing || !next_frame_at) return;
+    if (no_pacing || !next_frame_at || hos_wonder_coop_on()) return;   /* (a session paces its ticks before the controllers are read) */
     int64_t until = next_frame_at;
     if (!double_buffered && active >= 2) {
         const int64_t n = shown_count, frame = n - active + 1;   /* (the frame whose showing frees this texture) */
@@ -836,7 +851,7 @@ static float wonder_camera_load_float(Ctx *c, uint64_t at) {
    The vertical target is already proportional to step; applying step again makes the camera too slow.
    Apply it in both directions, including the descent after a Wonder effect has ended. */
 uint64_t hos_wonder_camera_scroll_owner(Ctx *c, uint64_t node) {
-    if(fps_max()<=60) return 0;
+    if(fps_step()<=60) return 0;
     const uint64_t actor=wonder_node_actor(c,node);
     const uint64_t impl=actor?recomp_load64(c,actor+0x1f0):0;
     const uint64_t comps=impl?recomp_load64(c,impl+0x210):0;
@@ -868,7 +883,7 @@ void hos_wonder_camera_scroll_after(Ctx *c, uint64_t node, uint32_t speed_bits) 
    for the target (+34), view update and both controller outputs (+328,
    +330). Correct once before publication so every consumer gets the same Y. */
 void hos_wonder_camera_position(Ctx *c, uint64_t node, uint64_t pcam, uint64_t position) {
-    if (fps_max() <= 60) return;
+    if (fps_step() <= 60) return;
     const float ratio = wonder_camera_load_float(c, node + 0x104);
     if (!(ratio > 0.01f && ratio < 0.99f)) return;
     const float overshoot = wonder_camera_load_float(c, node + 0xac);
@@ -1056,7 +1071,7 @@ void hos_wonder_actor_ticks_reset(uint64_t node, uint32_t kind) {
 uint32_t hos_wonder_actor_ticks(uint64_t node, uint32_t kind, uint32_t bits, uint32_t stock) {
     float step;
     memcpy(&step, &bits, sizeof step);
-    const int timed = __atomic_load_n(&fps_now, __ATOMIC_RELAXED) > 60
+    const int timed = fps_step() > 60
                       && __atomic_load_n(&hos_frame_seconds_bits, __ATOMIC_RELAXED) != 0;
     AcquireSRWLockExclusive(&wonder_actor_ticks_lock);
     uint32_t whole = wonder_actor_ticks(&wonder_actor_state, node, kind, step, stock, timed);
@@ -1139,7 +1154,7 @@ void hos_wonder_pendulum_restore(Ctx *c, uint64_t key, uint32_t remainder) {
     const int frozen = wonder_pendulum_slots[i].frozen;
     wonder_pendulum_slots[i].used = ++wonder_pendulum_calls;
     ReleaseSRWLockExclusive(&wonder_pendulum_lock);
-    if (fps_max() <= 60) return;
+    if (fps_step() <= 60) return;
     if (frozen) frac = 0.0;
     uint32_t bits = (uint32_t)c->vreg[11][0];
     float value;
@@ -1253,7 +1268,7 @@ void hos_wonder_rotation_roll_result(uint64_t at) {
 }
 int hos_wonder_rotation_roll_leave(void) {
     if (!__atomic_load_n(&wonder_rotation_live, __ATOMIC_ACQUIRE)) return 1;
-    const int fps = fps_max();
+    const int fps = fps_step();
     int32_t whole = 0;
     const int clock_ok = fps > 60 && wonder_rotation_whole(&whole);
     int allow = 1;
@@ -1267,7 +1282,7 @@ int hos_wonder_rotation_roll_leave(void) {
     return allow;
 }
 int hos_wonder_rotation_stop(void) {
-    if (fps_max() <= 60) {
+    if (fps_step() <= 60) {
         AcquireSRWLockExclusive(&wonder_rotation_lock);
         wonder_rotation_clear_locked();
         ReleaseSRWLockExclusive(&wonder_rotation_lock);
@@ -1433,6 +1448,7 @@ int64_t hos_exb_step_int(uint64_t at, uint32_t bits, uint64_t pc) {
    the frozen Zoras would twitch above a 60 cap), and at a cap of 60 while the step is not a whole frame (carry_fractions).
    Anything else, and a whole step, as the game has it. */
 #include "loop_step.h"
+#include "wonder_step_filter.h"
 static LoopStep loop_step_state;
 static SRWLOCK loop_step_lock = SRWLOCK_INIT;   /* (the game's update threads) */
 uint32_t hos_loop_step(uint64_t at, uint32_t step_bits, uint32_t start_bits, uint32_t end_bits) {
@@ -1591,6 +1607,12 @@ static int wonder_transition_render_ready(int64_t now) {
 }
 
 static void realtime_step(int64_t now, int64_t step_at, int frame_cap) {
+    {   /* (longshot #4491) the renderer is told whether a session paces the ticks: its Reflex sleep must not wait then */
+        void rx_option_set(int id, int value);
+        static int told;
+        const int ticks = hos_wonder_coop_on() != 0;
+        if (ticks != told) rx_option_set(HOS_OPT_WONDER_SESSION_TICKS, told = ticks);
+    }
     /* Keep all load/pause/watchdog checks on wall time. Only the simulation's delta uses the paced display timeline. */
     if (__atomic_exchange_n(&wonder_pause_armed, 0, __ATOMIC_RELAXED))
         __atomic_store_n(&wonder_pause_at, now, __ATOMIC_RELAXED);   /* (its hold starts at the first present after the press) */
@@ -1637,12 +1659,11 @@ static void realtime_step(int64_t now, int64_t step_at, int frame_cap) {
     if (!hos_gfx_module && hos_wonder_step_probe) {
         /* (Wonder) Its governor asks for a rate of 30 whenever a frame runs past 15.8 ms and then steps 1/30 s a frame; shown at
            the cap that ran the game twice as fast, and any cap above 60 ran it fps / 60 times too fast. With Game speed Real time
-           its one step divide (60 / rate) becomes 60 * the frames' own time: the last 5 frames averaged, snapped to the cap when
+           its one step divide (60 / rate) becomes 60 * the frames' own time: filtered (wonder_step_filter.h), snapped to the cap when
            within 6% of it, between 1/240 s (1/cap uncapped) and 1/15 s. After SuperWonders' real-time step (games/wonder). Per
            frame at a cap of 60: the game's own step. */
         static int64_t wlast;
-        static double ws[5];
-        static unsigned wc, wn;
+        static WonderStepFilter filter;   /* (reset wherever the frames' times before it say nothing of the next one's) */
         const double dt = (step_at - wlast) / 1e9;
         wlast = step_at;
         /* The governor (f_801dbee0, its object the framework + 0x258: the frame function's x0 + 0x258) picks 1 or 2 vsyncs a
@@ -1651,6 +1672,12 @@ static void realtime_step(int64_t now, int64_t step_at, int frame_cap) {
         int *most = (int *)GP(hos_wonder_step_probe + 0x258 + 4);
         static int saved_most;
         static int was_load_hold;
+        if (hos_wonder_coop_on()) {   /* (wonder_coop.c) every frame one whole tick, whatever the PC managed */
+            wonder_step_reset(&filter, frame_cap);
+            if (*most > 1 && *most <= 4) saved_most = *most, *most = 1;
+            __atomic_store_n(&hos_frame_seconds_bits, hos_wonder_coop_step(), __ATOMIC_RELAXED);
+            return;
+        }
         const int prewarm = wonder_transition_play_ready(now);
         const int pictured = wonder_transition_render_ready(now);
         const int exit_hold = wonder_exit_native_hold();
@@ -1681,7 +1708,7 @@ static void realtime_step(int64_t now, int64_t step_at, int frame_cap) {
             const float secs = load_hold ? 1.0f / 60.0f : 1.0f / fps_max();
             uint32_t bits;
             memcpy(&bits, &secs, sizeof bits);
-            wc = wn = 0;
+            wonder_step_reset(&filter, frame_cap);
             __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
             if (release) hos_log("vi: Wonder load timing released: fresh game step, cap %d", fps_max());
             return;
@@ -1690,19 +1717,13 @@ static void realtime_step(int64_t now, int64_t step_at, int frame_cap) {
             const float secs = 1.0f / 60.0f;
             uint32_t bits;
             memcpy(&bits, &secs, sizeof bits);
-            wc = wn = 0;
+            wonder_step_reset(&filter, frame_cap);
             __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
             return;
         }
-        if (dt <= 0 || dt > 0.25) { wc = wn = 0; return; }   /* (a load: the average starts again, the last step stays) */
-        ws[wn++ % 5] = dt;
-        if (wc < 5) wc++;
-        double secs = 0;
-        for (unsigned i = 0; i < wc; i++) secs += ws[i];
-        secs /= wc;
+        if (dt <= 0 || dt > 0.25) { wonder_step_reset(&filter, frame_cap); return; }   /* (a load: the filter starts again, the last step stays) */
         const double target = 1.0 / frame_cap, shortest = 1.0 / (frame_cap > 240 ? frame_cap : 240);
-        if (secs > target * 0.94 && secs < target * 1.06) secs = target;
-        secs = secs > 1.0 / 15.0 ? 1.0 / 15.0 : secs < shortest ? shortest : secs;
+        const double secs = wonder_step_update(&filter, dt, frame_cap, shortest, target);
         const float f = (float)secs;
         uint32_t bits;
         memcpy(&bits, &f, 4);
@@ -1817,33 +1838,89 @@ int hos_vi_present_trace_enabled(void) {
     }
     return enabled;
 }
+/* (the rows not written yet, and whether a second of them is due: a writer thread writes them. The presenting thread holds a
+   guest core, and an fflush to a busy disk held it for hundreds of milliseconds, the frame waiting behind it) */
+static SRWLOCK present_trace_lock = SRWLOCK_INIT;
+static SRWLOCK present_trace_write_lock = SRWLOCK_INIT;   /* (the file's writes in order: the writer's and the end's) */
+static CONDITION_VARIABLE present_trace_due_cv = CONDITION_VARIABLE_INIT;
+static FILE *present_trace_file;
+static char *present_trace_rows;
+static size_t present_trace_len, present_trace_cap;
+static int present_trace_due, present_trace_looked;
+
+/* The rows so far to the file; end: the file closed too, and later presents left out */
+static void present_trace_write(int end) {
+    AcquireSRWLockExclusive(&present_trace_write_lock);
+    AcquireSRWLockExclusive(&present_trace_lock);
+    char *rows = present_trace_rows;
+    const size_t n = present_trace_len;
+    FILE *f = present_trace_file;
+    present_trace_rows = NULL, present_trace_len = present_trace_cap = 0, present_trace_due = 0;
+    if (end) present_trace_looked = 1, present_trace_file = NULL;
+    ReleaseSRWLockExclusive(&present_trace_lock);
+    if (f && n) fwrite(rows, 1, n, f);
+    if (f && end) fclose(f);
+    else if (f) fflush(f);
+    free(rows);
+    ReleaseSRWLockExclusive(&present_trace_write_lock);
+}
+/* The rows still held, at an exit (ExitProcess runs no atexit: those ways out call this). A second call does nothing */
+void hos_vi_present_trace_end(void) { present_trace_write(1); }
+static void present_trace_at_exit(void) { present_trace_write(1); }
+static DWORD WINAPI present_trace_main(void *p) {
+    (void)p;
+    for (;;) {
+        AcquireSRWLockExclusive(&present_trace_lock);
+        while (!present_trace_due) SleepConditionVariableSRW(&present_trace_due_cv, &present_trace_lock, INFINITE, 0);
+        ReleaseSRWLockExclusive(&present_trace_lock);
+        present_trace_write(0);
+    }
+    return 0;
+}
 static void present_trace(int64_t frame, int64_t now, const int64_t phases[4]) {
-    static FILE *file;
-    static char buffer[64 * 1024];
-    static int looked;
     static int64_t last, flushed;
-    if (!looked) {
+    static int write_here;   /* (no writer thread: written here, as before) */
+    if (!hos_vi_present_trace_enabled()) return;
+    int write_now = 0;
+    AcquireSRWLockExclusive(&present_trace_lock);
+    if (!present_trace_looked) {
         const char *path = getenv("HOS_PRESENT_TRACE");
-        looked = 1;
-        if (path && *path) {
-            file = fopen(path, "w");
-            if (!file) hos_log("vi: could not open present trace %s", path);
-        }
-        if (file) {
-            setvbuf(file, buffer, _IOFBF, sizeof buffer);
-            fputs("frame,return_ns,interval_ns,present_begin_ns,renderer_begin_ns,renderer_end_ns,vcore_back_ns\n", file);
+        present_trace_looked = 1;
+        present_trace_file = fopen(path, "w");
+        if (!present_trace_file) hos_log("vi: could not open present trace %s", path);
+        else {
+            fputs("frame,return_ns,interval_ns,present_begin_ns,renderer_begin_ns,renderer_end_ns,vcore_back_ns\n",
+                  present_trace_file);
             flushed = now;
+            const HANDLE writer = CreateThread(NULL, 0, present_trace_main, NULL, 0, NULL);
+            if (writer) CloseHandle(writer);
+            else write_here = 1;
+            atexit(present_trace_at_exit);
         }
     }
-    if (!file) return;
-    fprintf(file, "%lld,%lld,%lld,%lld,%lld,%lld,%lld\n", (long long)frame, (long long)now,
-            (long long)(frame > 1 ? now - last : 0), (long long)phases[0], (long long)phases[1],
-            (long long)phases[2], (long long)phases[3]);
-    last = now;
-    if (now - flushed >= 1000000000LL) {
-        fflush(file);
-        flushed = now;
+    if (present_trace_file) {
+        char row[192];
+        const int k = snprintf(row, sizeof row, "%lld,%lld,%lld,%lld,%lld,%lld,%lld\n", (long long)frame, (long long)now,
+                               (long long)(frame > 1 ? now - last : 0), (long long)phases[0], (long long)phases[1],
+                               (long long)phases[2], (long long)phases[3]);
+        if (present_trace_len + (size_t)k > present_trace_cap) {   /* (a stuck writer: the rows wait in memory) */
+            const size_t cap = present_trace_cap ? 2 * present_trace_cap : 64 * 1024;
+            char *grown = (char *)realloc(present_trace_rows, cap);
+            if (grown) present_trace_rows = grown, present_trace_cap = cap;
+            else write_now = 1;   /* (no memory: this row is lost, the rows held are written here) */
+        }
+        if (present_trace_len + (size_t)k <= present_trace_cap)
+            memcpy(present_trace_rows + present_trace_len, row, (size_t)k), present_trace_len += (size_t)k;
+        last = now;
+        if (now - flushed >= 1000000000LL) {
+            flushed = now;
+            present_trace_due = 1;
+            WakeConditionVariable(&present_trace_due_cv);
+            write_now |= write_here;
+        }
     }
+    ReleaseSRWLockExclusive(&present_trace_lock);
+    if (write_now) present_trace_write(0);
 }
 /* The renderer snapshots this on the same thread, before it queues or defers the job.
    A menu change or movie beginning mid-present can only change the budget of the next one. */
@@ -1884,6 +1961,11 @@ void hos_vi_native_presented(const int64_t phases[4]) {
     shown_count = count + 1;
     const int64_t n = InterlockedIncrement64(&presents);
     present_trace(n, now, phases);
+    {   /* (Longshot #4460; a movie's last update a second ago or less, a load or a pause: not play) */
+        const uint64_t seen = __atomic_load_n(&movie_seen_at, __ATOMIC_RELAXED);
+        hos_slow_stretch_present(cap, !(seen && now - (int64_t)seen < 1000000000LL) && !wonder_course_load_hold() &&
+                                      !wonder_map_spawn_hold() && !wonder_exit_native_hold() && !wonder_pause_hold());
+    }
     {   /* (hookshot) the mods' cheats that are on, once a presented frame (host/cheats.c) */
         void hos_cheats_frame(void);
         if (!hos_wonder_online_now()) hos_cheats_frame();
@@ -1923,4 +2005,21 @@ void hos_vi_native_presented(const int64_t phases[4]) {
                     (unsigned long long)G64(pacer + 0xe8), G32(pacer + 0x50), G32(pacer + 0x210), *(const uint8_t *)GP(pacer + 0x22c),
                     (unsigned long long)freq);
     }
+}
+/* (wonder_rewind.c) what the counters above carry outside the game's memory: a tick that is undone, or a picture between two,
+   leaves none of it */
+void hos_vi_rewind_state(void) {
+    hos_rewind_host(&frame_whole_state, sizeof frame_whole_state);
+    hos_rewind_host(&exb_whole_state, sizeof exb_whole_state);
+    hos_rewind_host(&loop_step_state, sizeof loop_step_state);
+    hos_rewind_host(&wonder_actor_state, sizeof wonder_actor_state);
+    hos_rewind_host(wonder_float_players, sizeof wonder_float_players);
+    hos_rewind_host(&wonder_float_serial, sizeof wonder_float_serial);
+    hos_rewind_host(wonder_pendulum_slots, sizeof wonder_pendulum_slots);
+    hos_rewind_host(&wonder_pendulum_calls, sizeof wonder_pendulum_calls);
+    hos_rewind_host(&wonder_rotation_latch, sizeof wonder_rotation_latch);
+    hos_rewind_host((void *)&wonder_rotation_live, sizeof wonder_rotation_live);
+    hos_rewind_host((void *)&wonder_seed_actor, sizeof wonder_seed_actor);
+    hos_rewind_host(&wonder_seed_started, sizeof wonder_seed_started);
+    hos_rewind_host(&wonder_seed_landed, sizeof wonder_seed_landed);
 }

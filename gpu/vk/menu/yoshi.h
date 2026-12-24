@@ -12,7 +12,7 @@ namespace mkwvk {
 
 /// The colour pickers: the four Yoshis' bodies, then Blue Toad's and Yellow Toad's cap spots, then the Custom skins' (one picker for
 /// the part g_skin_part says: a character's first or other colour, outfit_colour::g_custom). The Toads' lines are
-/// toad_colour_<name>, the skins' skin_colour_<name>, and their colours rest while playing online (outfit_colour.h)
+/// toad_colour_<name>, the skins' skin_colour_<name>
 constexpr int kSkinPicker = yoshi_colour::kVariants + outfit_colour::kToads, kColourPickers = kSkinPicker + 1;
 constexpr int kSkinParts = outfit_colour::kSkinned * outfit_colour::kParts;
 inline int g_skin_part;   // (a character's place times two, plus the part)

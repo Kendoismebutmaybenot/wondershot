@@ -81,6 +81,8 @@ struct Texture {   // (the fields the code cut out uses, as gpu/vk/vk_texture.h 
     std::vector<Run> runs;
     uint32_t runs_maps_gen = ~0u;
     bool gpu_written = false, only_cleared = false;
+    std::vector<std::pair<uint64_t, uint64_t>> retry_dirty;
+    uint64_t retry_frame = 0;
     uint64_t gpu_draw_value = 0;
     uint32_t gpu_gen = 0;
     bool released = false;
@@ -365,8 +367,8 @@ int main() {
 # the check of a texture already uploaded, and the check of one the GPU owns
 SEED = "    if (!tex->uploaded && tex->gpu >= (1ull << 40) && tex->page_map.empty()) {"
 SINCE = "    const uint64_t since = "
-CHECK = "    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;"
-LIVE = "if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;"
+CHECK = "    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty) && tex->retry_dirty.empty()) return tex;"
+LIVE = "if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu) && tex->retry_dirty.empty()) return tex;"
 
 # (C++ comments, and the string and character literals that may hold what looks like one: blanked, each character but a
 # newline a space, so that offsets and line numbers stay)

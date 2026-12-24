@@ -19,8 +19,19 @@ extern thread_local uint64_t work_epoch;   // (vk_texture.cpp)
 /// copy, a fill or update, a blit or resolve, a clear of a whole image, a query pool's results copied. Draws, the passes'
 /// begins and ends, their attachments' clears and queries are the draw passes' own
 extern thread_local bool other_work_since_barrier;
-inline void note_work() { work_epoch++; }
-inline void note_other_work() { work_epoch++, other_work_since_barrier = true; }
+/// (vk_texture.cpp dispatch_start_barrier) A dispatch of the game's whose barrier was left out, its own command not recorded yet.
+/// The game's barriers speak for the game's dispatches only: whatever the renderer records of its own before that command (a
+/// stand-in, an effect, a fill of its own buffers) gets the barrier first, here, before the command that counts
+extern thread_local bool dispatch_barrier_owed;
+void dispatch_owed_barrier();
+inline void note_work() {
+    if (dispatch_barrier_owed) dispatch_owed_barrier();
+    work_epoch++;
+}
+inline void note_other_work() {
+    if (dispatch_barrier_owed) dispatch_owed_barrier();
+    work_epoch++, other_work_since_barrier = true;
+}
 /// (vk_gprof.cpp, RX_VK_PASS_TIMING=3: diag) A command recorded outside every named span of the GPU profile is timed as a
 /// span of its own, "glue: <command>", from its recording to the end of the statement: what the profile's spans leave out
 /// (the time between them) by what was recorded there. Nothing when the level is lower: one load of a static
@@ -75,7 +86,7 @@ struct GprofGlue {
 // (diag, RX_VK_CALL_COUNT=1) The replay's Vulkan calls counted by kind (vk_replay.cpp logs them a frame and a draw): which calls a
 // draw still makes once the repeats are skipped, the per-call cost being the driver's (about twice NVIDIA's on AMD's)
 namespace mkwvk {
-enum CallKind : int { CK_BindPipeline, CK_PushDescriptorSetKHR, CK_PushConstants, CK_BindDescriptorSets, CK_BindVertexBuffers2, CK_BindIndexBuffer, CK_SetViewportWithCount, CK_SetScissorWithCount, CK_SetViewport, CK_SetScissor, CK_SetBlendConstants, CK_SetStencilReference, CK_SetStencilCompareMask, CK_SetStencilWriteMask, CK_SetDepthBias, CK_SetDepthBiasEnable, CK_SetLineWidth, CK_SetDepthBoundsTestEnable, CK_SetCullMode, CK_SetFrontFace, CK_SetPrimitiveTopology, CK_SetPrimitiveRestartEnable, CK_SetDepthTestEnable, CK_SetDepthWriteEnable, CK_SetDepthCompareOp, CK_SetStencilTestEnable, CK_SetStencilOp, CK_SetRasterizerDiscardEnable, CK_SetDepthClampEnableEXT, CK_SetPolygonModeEXT, CK_SetColorBlendEnableEXT, CK_SetColorBlendEquationEXT, CK_SetColorWriteMaskEXT, CK_SetAlphaToCoverageEnableEXT, CK_SetCheckpointNV, kCallKinds };
+enum CallKind : int { CK_BindPipeline, CK_PushDescriptorSetKHR, CK_PushConstants, CK_BindDescriptorSets, CK_BindVertexBuffers2, CK_BindIndexBuffer, CK_SetViewportWithCount, CK_SetScissorWithCount, CK_SetViewport, CK_SetScissor, CK_SetBlendConstants, CK_SetStencilReference, CK_SetStencilCompareMask, CK_SetStencilWriteMask, CK_SetDepthBias, CK_SetDepthBiasEnable, CK_SetLineWidth, CK_SetDepthBoundsTestEnable, CK_SetCullMode, CK_SetFrontFace, CK_SetPrimitiveTopology, CK_SetPrimitiveRestartEnable, CK_SetDepthTestEnable, CK_SetDepthWriteEnable, CK_SetDepthCompareOp, CK_SetStencilTestEnable, CK_SetStencilOp, CK_SetRasterizerDiscardEnable, CK_SetDepthClampEnableEXT, CK_SetPolygonModeEXT, CK_SetColorBlendEnableEXT, CK_SetColorBlendEquationEXT, CK_SetColorWriteMaskEXT, CK_SetAlphaToCoverageEnableEXT, CK_SetFragmentShadingRateKHR, CK_SetCheckpointNV, kCallKinds };
 extern const char* const call_kind_names[kCallKinds];
 bool call_count_on();
 extern std::atomic<uint64_t> call_counts[kCallKinds];
@@ -94,6 +105,7 @@ inline void call_count(int k) {
 #define vkCmdSetViewport(...) (::mkwvk::call_count(::mkwvk::CK_SetViewport), ::mkwvk::rec::rx_vkCmdSetViewport(__VA_ARGS__))
 #define vkCmdSetScissor(...) (::mkwvk::call_count(::mkwvk::CK_SetScissor), ::mkwvk::rec::rx_vkCmdSetScissor(__VA_ARGS__))
 #define vkCmdSetBlendConstants(...) (::mkwvk::call_count(::mkwvk::CK_SetBlendConstants), ::mkwvk::rec::rx_vkCmdSetBlendConstants(__VA_ARGS__))
+#define vkCmdSetFragmentShadingRateKHR(...) (::mkwvk::call_count(::mkwvk::CK_SetFragmentShadingRateKHR), ::mkwvk::rec::rx_vkCmdSetFragmentShadingRateKHR(__VA_ARGS__))
 #define vkCmdSetStencilReference(...) (::mkwvk::call_count(::mkwvk::CK_SetStencilReference), ::mkwvk::rec::rx_vkCmdSetStencilReference(__VA_ARGS__))
 #define vkCmdSetStencilCompareMask(...) (::mkwvk::call_count(::mkwvk::CK_SetStencilCompareMask), ::mkwvk::rec::rx_vkCmdSetStencilCompareMask(__VA_ARGS__))
 #define vkCmdSetStencilWriteMask(...) (::mkwvk::call_count(::mkwvk::CK_SetStencilWriteMask), ::mkwvk::rec::rx_vkCmdSetStencilWriteMask(__VA_ARGS__))

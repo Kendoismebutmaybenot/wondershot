@@ -8,6 +8,7 @@ python -I -B tests/test_gpu_clock.py [--cxx g++]
 import argparse
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -39,38 +40,50 @@ def check_source():
     need("create_device", create, [call])
     if not create.index("vkCreateDevice(") < create.index(call):
         raise SystemExit("create_device: the GPU clock is asked for before the device is made")
-    # (the Deck as auto_profile tells it: the same names, the same flag)
+    # (the Deck by auto_profile's names)
     profile = body(main, "void auto_profile() {")
-    need("auto_profile", profile, ['"Custom GPU 0405"', '"Custom GPU 0932"', 'getenv("SteamDeck")'])
+    need("auto_profile", profile, ['"Custom GPU 0405"', '"Custom GPU 0932"'])
     rules = (ROOT / "gpu/vk/gpu_clock.h").read_text(encoding="utf-8")
     need("gpu_clock.h", rules, ['"Custom GPU 0405"', '"Custom GPU 0932"'])
 
     clock = (ROOT / "gpu/vk/vk_gpu_clock.cpp").read_text(encoding="utf-8")
-    held = body(clock, "void gpu_clock_device_created(bool drm) {")
+    held = body(clock, "void hold(const Node& node, gpu_clock::Facts f) {")
+    made = body(clock, "void gpu_clock_device_created(bool drm) {")
     need("vk_gpu_clock.cpp", clock, ["static_assert(sizeof(Ctx) == 16", "kOpAllocCtx = 1;", "kOpSetStablePstate = 6;",
                                      "_IOWR('d', 0x40 + 0x02, Ctx)", "O_RDWR | O_CLOEXEC"])
-    need("gpu_clock_device_created", held, ["VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT", "power_dpm_force_performance_level",
-                                            'getenv("RX_VK_GPU_CLOCK")', 'getenv("SteamDeck")', "makedev("])
+    need("hold", held, ["makedev("])
+    need("gpu_clock_device_created", made, ["VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT", "power_dpm_force_performance_level",
+                                            'getenv("RX_VK_GPU_CLOCK")', "gpu_clock::setting_word(opts.wonder_gpu_clock)",
+                                            "gpu_clock::measured_deck(", 'gpu_clock::firmware_names_other("/sys/devices/virtual/dmi/id")',
+                                            "VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU", "gpu_clock::after_release("])
     # (the level read before the choice: a level someone chose stays theirs)
     if not held.index("f.level = read_line(") < held.index("gpu_clock::choose(f)"):
-        raise SystemExit("gpu_clock_device_created: the power level must be read before the choice")
+        raise SystemExit("hold: the power level must be read before the choice")
     # (held: after the state is set, nothing closes the file; the driver puts the level back at the process's end)
     after = held[held.index("a.in.op = kOpSetStablePstate"):]
     after = after[after.index("!= 0) {"):]
     after = after[after.index("}") + 1:]
     if "close(fd)" in after:
-        raise SystemExit("gpu_clock_device_created: the render node's file must stay open once the state is held")
-    # (on by default on the Steam Deck only: elsewhere nothing is opened or read unless RX_VK_GPU_CLOCK asks for it)
-    if not held.index("gpu_clock::looked_at(f)") < held.index("vkGetPhysicalDeviceProperties2("):
-        raise SystemExit("gpu_clock_device_created: off the Deck and unset, it must return before anything is asked or read")
-    if not held.index("f.deck_apu = gpu_clock::deck_apu(p.deviceName);") < held.index("gpu_clock::looked_at(f)"):
-        raise SystemExit("gpu_clock_device_created: the Deck's APU must be known before the default is chosen")
-    need("gpu_clock_device_created", held, ["VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"])
-    need("auto_profile", profile, ["hw.integrated"])
+        raise SystemExit("hold: the render node's file must stay open once the state is held")
+    # (off the Deck, or System managed: it returns before anything is asked or read)
+    if not made.index("gpu_clock::looked_at(f)") < made.index("vkGetPhysicalDeviceProperties2("):
+        raise SystemExit("gpu_clock_device_created: off the Deck, it must return before anything is asked or read")
+    if not made.index("f.deck = gpu_clock::measured_deck(") < made.index("gpu_clock::looked_at(f)"):
+        raise SystemExit("gpu_clock_device_created: the Deck must be known before anything else")
+    # (Maximum: the level checked before SteamOS is asked, the peak state where it cannot be had)
+    if not made.index('strcmp(level, "auto")') < made.index("gpu_clock::deck_maximum(") < made.index("hold(node, f);"):
+        raise SystemExit("gpu_clock_device_created: Maximum checks the level, asks SteamOS, then falls back")
+    # (the row: a Deck only, by default Balanced, after a restart)
+    row = (ROOT / "gpu/vk/menu/gpu.cpp").read_text(encoding="utf-8")
+    row = row[row.index('.row({.key = "wonder_gpu_clock"'):row.index('.row({.key = "low_end_mode"')]
+    need("the GPU performance row", row, ['.label = "GPU performance"', ".lo = 0, .hi = 2", ".restart = true",
+                                          ".shown = MENU_HOOK(gpu_clock_row_shown)", 'getenv("RX_VK_GPU_CLOCK")'])
+    need("vk_menu.h", (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8"), ["int wonder_gpu_clock = 1;"])
+    need("vk_gpu_clock.cpp", clock, ["row_shown = f.amd && f.deck;", "bool gpu_clock_row_shown() { return false; }"])
     # (its documentation is its row in gpu/vk/switches.def, which names the value that holds the peak clock)
     row = next((l for l in (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8").splitlines()
                 if l.startswith("SW(RX_VK_GPU_CLOCK,")), "")
-    need("gpu/vk/switches.def: RX_VK_GPU_CLOCK's row", row, ["1, peak or standard"])
+    need("gpu/vk/switches.def: RX_VK_GPU_CLOCK's row", row, ["1, peak or standard", "Steam Deck only"])
 
 
 STABLE_PSTATE_DEFINE = re.compile(r"^#define\s+AMDGPU_CTX_(?:OP_(?:GET|SET)_STABLE_PSTATE|STABLE_PSTATE_\w+)\b.*$",
@@ -104,10 +117,10 @@ def old_header(drm_dir, into):
     return old
 
 
-def build_and_run(cxx, exe, extra=()):
+def build_and_run(cxx, exe, extra=(), cwd=None):
     subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", *extra,
                     str(ROOT / "tests/test_gpu_clock.cpp"), "-o", str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
+    subprocess.run([str(exe)], check=True, cwd=cwd)
 
 
 def main():
@@ -116,14 +129,19 @@ def main():
     args = parser.parse_args()
     check_source()
     with tempfile.TemporaryDirectory(prefix="gpu-clock-") as tmp:
-        build_and_run(args.cxx, Path(tmp) / "gpu-clock")
+        build_and_run(args.cxx, Path(tmp) / "gpu-clock", cwd=tmp)
+        if sys.platform == "linux":   # (the SteamOS service: its script run with shell functions for the controls, no systemd)
+            service = Path(tmp) / "deck-clock"
+            subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-pthread",
+                            str(ROOT / "tests/test_deck_clock.cpp"), "-o", str(service)], check=True)
+            subprocess.run([str(service)], check=True, cwd=tmp)
         # (the same with an amdgpu_drm.h from before the stable power states: the check must still build there)
         drm_dir = system_drm_dir(args.cxx)
         if drm_dir is None:
             print("gpu clock: no <drm/amdgpu_drm.h> here, so no older one to make from it")
             return
         old = old_header(drm_dir, Path(tmp))
-        build_and_run(args.cxx, Path(tmp) / "gpu-clock-old-header", ["-isystem", str(old)])
+        build_and_run(args.cxx, Path(tmp) / "gpu-clock-old-header", ["-isystem", str(old)], cwd=tmp)
 
 
 if __name__ == "__main__":

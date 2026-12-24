@@ -4,9 +4,13 @@
 
 namespace mkwvk {
 
-/// Once, after the device is made: when RX_VK_GPU_CLOCK asks for it, read the device's power level and, where gpu_clock::choose
-/// says so, hold amdgpu's stable power state until the game ends (Linux; elsewhere nothing). drm: the device has
-/// VK_EXT_physical_device_drm, which says which render node is its own. One log line either way on an AMD GPU when asked
+/// Once, after the device is made: on a Steam Deck, unless GPU performance is System managed or RX_VK_GPU_CLOCK=0, read the
+/// device's power level and, where gpu_clock::choose says so, hold amdgpu's stable power state (or, Maximum, SteamOS's
+/// 1600 MHz) until the game ends (Linux; elsewhere nothing). drm: the device has VK_EXT_physical_device_drm, which says
+/// which render node is its own
 void gpu_clock_device_created(bool drm);
+
+/// The GPU performance row is shown: a Steam Deck, the Linux build (set by gpu_clock_device_created)
+bool gpu_clock_row_shown();
 
 } // namespace mkwvk

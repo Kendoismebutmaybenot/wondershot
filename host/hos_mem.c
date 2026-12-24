@@ -45,6 +45,7 @@ static uint64_t region_floor = ~0ULL;   /* the lowest region (none yet: the wind
 /* Free address space below the heap that regions may also use (web: the window is tight): above the null guard
    to the system region, and from the image's end to the heap. */
 static uint64_t low_hole[2][2];
+uint64_t hos_region_lowest(void) { return __atomic_load_n(&region_floor, __ATOMIC_RELAXED) > HOS_GUEST_SPACE ? HOS_GUEST_SPACE : region_floor; }   /* (wonder_rewind.c) */
 
 void hos_mem_init(uint64_t image_end) {
 #ifdef _WIN32

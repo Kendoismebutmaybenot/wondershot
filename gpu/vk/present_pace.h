@@ -64,6 +64,8 @@ struct Line {
     int paced = 0, waited = 0, came_late = 0, restarts = 0, stops = 0;   // (restarts: a period or more late)
     int let_go = 0;           // (frames out as they came: the game's thread held in its present)
     int64_t wait_ns = 0;
+    int uneven = 0;           // (shown: over 2 ms more or less after the one before than the time between what they show)
+    int64_t uneven_ns = 0, shown_last = 0;   // (shown: that difference, of all; when the last one went out)
 };
 
 /// FIFO already paces at refresh. Unknown refresh, generated frames and the host's uncapped
@@ -144,6 +146,49 @@ inline int64_t due(Line& l, int64_t now, int64_t game_at, int64_t game_wait, int
     if (++l.block == kBlock) l.least_was = l.least, l.least = INT64_MAX, l.block = 0;
     l.late = l.late << 1 | (late ? 1u : 0u);
     if (std::popcount(l.late) >= kLateMost) l.off = true, l.calm = 0, l.stops++;
+    return at;
+}
+
+/// (Wondershot, an Online Campaign session) The game makes a tick 60 times a second and pictures between two, each of a time of
+/// its own (`moment`, on the same clock), done after a varying time and at no fixed rate: when the picture ready at `now` goes
+/// out, all the same delay after the time they show. What moves is then where it belongs, at any frame rate and one that
+/// changes all the time. The delay is the slowest's (a tick's): it grows to a later one and shrinks as `due`'s offset does
+constexpr int64_t kWholeNs = 1000000000 / 60;
+constexpr int kLateRow = 6;                // (so many over a tick late one after the other: no hitch, the delay is theirs)
+inline int64_t shown(Line& l, int64_t now, int64_t moment) {
+    if (l.period != -1) {
+        l = Line{};
+        l.period = -1;
+    }
+    l.paced++;
+    const bool first = !l.place || moment < l.place || moment - l.place > 100000000;
+    const int64_t between = moment - l.place;
+    l.place = moment;
+    if (first) l.offset = now - moment, l.calm = 0, l.least = INT64_MAX, l.least_was = 0, l.block = 0;
+    int64_t wait = moment + l.offset - now;
+    if (wait < 0) {
+        l.came_late++, l.least = 0;
+        if (wait > -kWholeNs || ++l.calm >= kLateRow) l.offset -= wait, l.calm = 0;
+        else l.restarts++;
+        wait = 0;
+    } else {
+        l.calm = 0;
+        if (wait > kWholeNs) l.restarts++, l.offset -= wait, wait = 0;
+        const int64_t room = std::min(l.least_was, wait) - kSpareNs;
+        if (room > 0) {
+            const int64_t earlier = std::min(room, kEarlierNs);
+            wait -= earlier, l.least_was -= earlier, l.offset -= earlier;
+        }
+        l.least = std::min(l.least, wait);
+        if (wait) l.waited++, l.wait_ns += wait;
+    }
+    if (++l.block == kBlock) l.least_was = l.least, l.least = INT64_MAX, l.block = 0;
+    const int64_t at = now + wait;
+    if (!first) {
+        const int64_t off = at - l.shown_last - between, size = off < 0 ? -off : off;
+        l.uneven_ns += size, l.uneven += size > 2000000;
+    }
+    l.shown_last = at;
     return at;
 }
 

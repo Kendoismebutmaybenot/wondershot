@@ -21,7 +21,7 @@ bool loaded;
 bool unavailable;
 uint64_t uid[2], saveUid[2] = {1, 0x5a3c9e1f0b7d2468ULL};
 std::string name = "Player";
-int enabled = 1, privacy = 1;
+int enabled = 1, privacy = 1, chosen = 0;   // (chosen: the player has said how to connect)
 std::filesystem::path path;
 std::string encode(const uint64_t *value) {
     char buffer[33]; std::snprintf(buffer, sizeof buffer, "%016llx%016llx", (unsigned long long)value[1], (unsigned long long)value[0]); return buffer;
@@ -49,7 +49,7 @@ bool save() {
         auto temp = path; temp += ".tmp-" + std::to_string(getpid());
 #endif
         nlohmann::json data = {{"version",1},{"network_id",encode(uid)},{"save_id",encode(saveUid)},
-                               {"name",name},{"enabled",enabled},{"hide_ip",privacy}};
+                               {"name",name},{"enabled",enabled},{"hide_ip",privacy},{"connection_chosen",chosen}};
         { std::ofstream file(temp, std::ios::binary | std::ios::trunc); file << data.dump(2) << '\n'; file.flush(); if (!file) return false; }
 #ifdef _WIN32
         return MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
@@ -70,6 +70,7 @@ void load() {
         const auto savedName = data.value("name", std::string("Player"));
         if (validName(savedName.c_str())) name = savedName;
         enabled = data.value("enabled", 1) != 0; privacy = data.value("hide_ip", 1) != 0;
+        chosen = data.value("connection_chosen", 0) != 0;
     } else {
 #ifdef _WIN32
         if (BCryptGenRandom(nullptr, (PUCHAR)uid, sizeof uid, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0 || !(uid[0] || uid[1]))
@@ -104,6 +105,7 @@ extern "C" void wonder_profile_name(char *out, unsigned capacity) {
 }
 extern "C" int wonder_profile_enabled() { std::lock_guard<std::mutex> lock(mutex); loadSafe(); return enabled; }
 extern "C" int wonder_profile_privacy() { std::lock_guard<std::mutex> lock(mutex); loadSafe(); return privacy; }
+extern "C" int wonder_profile_chosen() { std::lock_guard<std::mutex> lock(mutex); loadSafe(); return chosen || unavailable; }
 extern "C" int wonder_profile_set_name(const char *value) {
     if (!validName(value)) return 0;
     std::lock_guard<std::mutex> lock(mutex); loadSafe(); auto old = name; name = value;
@@ -114,8 +116,8 @@ extern "C" int wonder_profile_set_enabled(int value) {
     if (!unavailable && save()) return 1; enabled = old; return 0;
 }
 extern "C" int wonder_profile_set_privacy(int value) {
-    std::lock_guard<std::mutex> lock(mutex); loadSafe(); auto old = privacy; privacy = !!value;
-    if (!unavailable && save()) return 1; privacy = old; return 0;
+    std::lock_guard<std::mutex> lock(mutex); loadSafe(); auto old = privacy, before = chosen; privacy = !!value; chosen = 1;
+    if (!unavailable && save()) return 1; privacy = old; chosen = before; return 0;
 }
 extern "C" void wonder_profile_fingerprint(char *out, unsigned capacity) {
     std::lock_guard<std::mutex> lock(mutex); loadSafe();

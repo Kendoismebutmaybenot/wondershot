@@ -91,7 +91,7 @@ constexpr uint32_t kSpots[kToads] = {0x020a96, 0xc4be22};
 // ---- the player's choices: the menu's values, read by the texture uploads. By character, not by player ----
 inline int g_skin[kSkinned];                    // (the menu's own rows write them, on its thread)
 inline std::atomic<uint32_t> g_spots[kToads];   // yoshi_colour::kSet over 0xRRGGBB, 0 the game's
-inline std::atomic<bool> g_hidden{false};       // a Local Wireless or online session: the game's own look, the choices kept
+inline std::atomic<bool> g_shared{false};       // playing online: each character has the look of whoever plays it (host/wonder_looks.c)
 inline int skin(int who) {
     const int v = std::atomic_ref<int>(g_skin[who]).load(std::memory_order_relaxed);
     return v > 0 && v <= kSkins[who] ? v : 0;
@@ -112,37 +112,51 @@ inline void set_custom(int who, int part, int rgb) {
     const uint32_t v = rgb < 0 ? 0 : yoshi_colour::kSet | ((uint32_t)rgb & 0xffffff);
     if (g_custom[who][part].exchange(v) != v) g_custom_serial.fetch_add(1);
 }
+/// What is worn: the player's own choice, or while playing online that of whoever plays the character
+inline std::atomic<int> g_their_skin[kSkinned];
+inline std::atomic<uint32_t> g_their_spots[kToads], g_their_custom[kSkinned][kParts];
+inline void set_their_skin(int who, int v) { g_their_skin[who].store(v > 0 && v <= kSkins[who] ? v : 0); }
+inline void set_their_custom(int who, int part, int rgb) {
+    const uint32_t v = rgb < 0 ? 0 : yoshi_colour::kSet | ((uint32_t)rgb & 0xffffff);
+    if (g_their_custom[who][part].exchange(v) != v) g_custom_serial.fetch_add(1);
+}
+inline void set_their_spots(int toad, int rgb) { g_their_spots[toad].store(rgb < 0 ? 0 : yoshi_colour::kSet | ((uint32_t)rgb & 0xffffff)); }
+inline void set_shared(bool on) { if (g_shared.exchange(on) != on) g_custom_serial.fetch_add(1); }
+inline int worn_skin(int who) { return g_shared.load() ? g_their_skin[who].load() : skin(who); }
+inline int worn_custom(int who, int part) {
+    if (!g_shared.load()) return custom(who, part);
+    const uint32_t v = g_their_custom[who][part].load();
+    return v ? (int)(v & 0xffffff) : -1;
+}
 /// Skin number `chosen` of a plumber, and of a princess
 inline Skin plumber_skin(int who, int chosen) {
     if (chosen < kSkins[who]) return kSkin[who][chosen];
-    const int hat = custom(who, 0);
-    return {hat, hat, hat, custom(who, 1), -1, false, true};
+    const int hat = worn_custom(who, 0);
+    return {hat, hat, hat, worn_custom(who, 1), -1, false, true};
 }
 inline Gown princess_gown(int who, int chosen) {
     if (chosen < kSkins[who]) return kGown[who - kPlumbers][chosen];
-    const int dress = custom(who, 0);
-    return {dress, custom(who, 1), -1, -1, -1, who == Rosalina ? dress : -1, true};
+    const int dress = worn_custom(who, 0);
+    return {dress, worn_custom(who, 1), -1, -1, -1, who == Rosalina ? dress : -1, true};
 }
 /// (look()'s for Custom: this over a count that changes with its colours)
 constexpr uint32_t kCustomLook = 0x80000000;
 inline uint32_t skin_look(int who) {
-    const int v = skin(who);
+    const int v = worn_skin(who);
     return v < kSkins[who] ? (uint32_t)v : kCustomLook | (g_custom_serial.load() & 0x7fffffff);
 }
 inline int chosen_of(int who, uint32_t look) { return look & kCustomLook ? kSkins[who] : (int)look; }
 inline void set_spots(int toad, int rgb) {
     if (toad >= 0 && toad < kToads) g_spots[toad].store(rgb < 0 ? 0 : yoshi_colour::kSet | ((uint32_t)rgb & 0xffffff));
 }
-/// The chosen spots' colour, session or not; -1 the game's
+/// The chosen spots' colour; -1 the game's
 inline int spots(int toad) {
     const uint32_t v = g_spots[toad].load();
     return v ? (int)(v & 0xffffff) : -1;
 }
-inline void set_hidden(bool hidden) { g_hidden.store(hidden); }
 /// What this character's textures are recoloured with now, 0 the game's own look: a texture uploaded with another is uploaded again
 inline uint32_t look(int who) {
-    if (g_hidden.load()) return 0;
-    return who < kSkinned ? skin_look(who) : who < kWho ? g_spots[who - kSkinned].load() : 0;
+    return who < kSkinned ? skin_look(who) : who < kWho ? (g_shared.load() ? g_their_spots : g_spots)[who - kSkinned].load() : 0;
 }
 
 /// Several local players of one character (host/wonder_second.c): the skins the second, third and fourth one wear, unless the
@@ -153,7 +167,7 @@ constexpr int kDuplicate[kSkinned][kMaxDuplicates] = {{3, 2, 4}, {5, 1, 3}, {2, 
 /// And the Toads' spots and the Yoshis
 constexpr uint32_t kDuplicateSpots[kMaxDuplicates] = {0xc81e1e, 0x1e9a3c, 0x8a3cc8};
 constexpr uint32_t kDuplicateYoshi[kMaxDuplicates] = {0xf08a1c, 0x9a50d8, 0xf07ab0};
-inline bool duplicates_differ() { return !g_hidden.load() && std::atomic_ref<int>(g_duplicates).load(std::memory_order_relaxed) != 0; }
+inline bool duplicates_differ() { return !g_shared.load() && std::atomic_ref<int>(g_duplicates).load(std::memory_order_relaxed) != 0; }
 /// Two colours too near to tell two players apart
 inline bool alike(uint32_t a, uint32_t b, int least = 110) {
     int away = 0;
@@ -173,7 +187,7 @@ inline uint32_t duplicate_look(int who, int n) {
 }
 /// The same for a Yoshi's body: 0xRRGGBB, -1 the game's own
 inline int duplicate_yoshi(int variant, int n) {
-    const int first = yoshi_colour::custom(variant);
+    const int first = yoshi_colour::worn(variant);
     if (n < 1 || n > kMaxDuplicates || !duplicates_differ()) return first;
     const uint32_t mine = kDuplicateYoshi[n - 1];
     return first >= 0 && alike((uint32_t)first, mine) ? -1 : (int)mine;

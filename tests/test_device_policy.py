@@ -429,6 +429,10 @@ RULES = [
     ("mbs(policy_rule::wb_shadow_cap(8000 %s, true))" % MB, 512),
     ("mbs(policy_rule::wb_shadow_cap(2048 %s, true))" % MB, 256),
     ("mbs(policy_rule::wb_shadow_cap(16000 %s, false))" % MB, 2000),
+    ("(long long)policy_rule::mirror_sparse(0)", 1),
+    ("(long long)policy_rule::mirror_sparse(14336 * policy_rule::kMB - 1)", 1),
+    ("(long long)policy_rule::mirror_sparse(14336 * policy_rule::kMB)", 0),
+    ("(long long)policy_rule::mirror_sparse(16303 * policy_rule::kMB)", 0),
     ("mbs(policy_rule::mirror_budget(0))", 3072),
     ("mbs(policy_rule::mirror_budget(6656 %s))" % MB, 1700),
     ("mbs(policy_rule::mirror_budget(6660 %s))" % MB, 1665),          # (past 6.5 GB: mirror_budget.h's quarter)

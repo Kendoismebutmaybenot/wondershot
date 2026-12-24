@@ -53,8 +53,12 @@ Things that cost time here:
   A new or reworded menu text goes into all 14 tables (or, with its reason, into `scripts/menu_i18n_allow.txt`):
   `python -I scripts/menu_i18n.py` says what is missing, and CI runs it.
 - A row hidden in `gpu/vk/menu_model.cpp` is never added, so its saved value stays at the default.
-- Do not trust a "feature available" log line to mean the feature runs. DLSS and frame generation are hooks on Ocarina of
-  Time's own passes; Wonder has none of them, so they are not offered.
+- Do not trust a "feature available" log line to mean the feature runs.
+- Wonder **does** have DLSS Super Resolution and DLAA, and FSR: Wondershot's own rows under Graphics → Upscaling
+  (`wonder_renderer`, `wonder_quality`, `wonder_model` in `wonder_options.ini`). DLSS needs the optional NVIDIA SDK at build
+  time (`make_wonder.py --accept-nvidia-license`, or the Builder's DLSS box); the `Wonder DLSS`/`Wonder DLAA` log lines say
+  what ran. Longshot's `dlss` rows are hidden (they hook Ocarina of Time's passes), and there is no frame generation.
+  A renderer change that touches barriers, compute or render targets needs checking with upscaling on.
 
 ## Releases
 

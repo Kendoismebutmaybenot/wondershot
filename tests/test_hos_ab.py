@@ -351,6 +351,7 @@ WIRED = {
     # ring's y and z words are 1 for every value (filled once, slots at 48 bytes): tests/test_mesh_conv.py flips it between
     # recordings)
     "RX_VK_MESH_CONV": "gpu/vk/vk_draw.cpp",
+    "RX_VK_DISPATCH_WAIT": "gpu/vk/vk_texture.cpp",
     # (the renderer's, through MkwVkHost.ab_value: read once a recording, so a recording's parts follow one rule; the feedback's
     # state (the last recording sampled, its level) is kept either way and meaningful under both)
     "RX_VK_PART_ADAPTIVE": "gpu/vk/vk_replay.cpp",

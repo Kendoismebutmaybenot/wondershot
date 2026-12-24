@@ -31,6 +31,7 @@ from srccut import block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
@@ -149,7 +150,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pause-timing-") as tmp:
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture.exe"
-        c.write_text(fixture, encoding="utf-8")
+        c.write_text('#include "' + (ROOT / "host" / "wonder_step_filter.h").as_posix() + '"\n' + COOP_STUBS + fixture, encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         str(c), "-o", str(exe)], check=True)
         for cap in ("60", "144", "1000"):

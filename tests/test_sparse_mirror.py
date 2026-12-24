@@ -36,7 +36,7 @@ def need(text, needles, where):
 def check_source():
     mem = (ROOT / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
     # (on by default: unset is on, =0 / off / false / no off; never where the device can't)
-    need(block(mem, "bool mirror_sparse_on()"), ['getenv("RX_VK_MIRROR_SPARSE")', "const bool asked = !v || !env_value_off(v);",
+    need(block(mem, "bool mirror_sparse_on()"), ['getenv("RX_VK_MIRROR_SPARSE")', "const bool asked = v ? !env_value_off(v) : policy_rule::mirror_sparse(device_vram_bytes());",
                                                  "residencyNonResidentStrict", "sparseResidencyBuffer", "return asked && can;"],
          "mirror_sparse_on()")
     make = block(mem, "bool mirror_make(Pool& pool) {")
@@ -105,7 +105,7 @@ def check_source():
     for submit in ("void queue_flush_locked() {", "void submit_recording(Recording& r,", "void part_submit(const PartSubmit& s) {",
                    "bool replay_flush_upload(VkCommandBuffer cur) {"):
         body = block(replay, submit)
-        if wait not in body or not body.index(wait) < body.find("vkQueueSubmit2("):
+        if wait not in body or not body.index(wait) < body.find("submit_or_retry("):
             raise SystemExit(f"vk_replay.cpp: {submit} does not wait for sparse binds on its GPU submission")
     binds = block(mem, "bool sparse_bind_infos(")
     need(binds, ["si.pSignalSemaphores = &sparse_tl;", "vkQueueBindSparse(dev.queue, 1, &si, VK_NULL_HANDLE)"], "sparse_bind_infos()")

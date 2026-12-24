@@ -5,9 +5,9 @@
 // stable power state (AMDGPU_CTX_OP_SET_STABLE_PSTATE), which the driver applies to the whole device. The file stays open
 // until the process ends: then the driver frees the context and puts back the level it found (auto), whether the game closed
 // or crashed. Nothing is submitted on the context. The level is read from sysfs first (/sys/dev/char/<major>:<minor>/device/
-// power_dpm_force_performance_level, readable by every user), so that a level someone chose is left alone. On the Steam Deck
-// by default, elsewhere only when RX_VK_GPU_CLOCK asks for it (gpu_clock.h looked_at, choose): there, unset, nothing is
-// opened or read.
+// power_dpm_force_performance_level, readable by every user), so that a level someone chose is left alone. All of it on a
+// Steam Deck only (gpu_clock.h measured_deck): elsewhere nothing is opened or read, whatever is set. GPU performance:
+// Maximum asks SteamOS for 1600 MHz first (deck_clock.h), and takes the peak state where that cannot be had.
 #include "vk_gpu_clock.h"
 
 #include <cerrno>
@@ -22,10 +22,12 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
+#include "deck_clock.h"
 #endif
 
 #include "gpu_clock.h"
 #include "vk_internal.h"
+#include "vk_menu.h"
 
 namespace mkwvk {
 
@@ -72,39 +74,29 @@ bool read_line(const char* path, char* out, size_t n) {
 
 } // namespace
 
-void gpu_clock_device_created(bool drm) {
-    const VkPhysicalDeviceProperties& p = dev.props;
-    gpu_clock::Facts f;
-    f.amd = p.vendorID == 0x1002;
-    f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
-    f.deck_apu = gpu_clock::deck_apu(p.deviceName);
-    f.env = getenv("RX_VK_GPU_CLOCK");
-    if (!gpu_clock::looked_at(f)) return;   // (no line: not the Deck and not asked, =0, or another vendor, with no such state)
-    VkPhysicalDeviceDrmPropertiesEXT node{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
-    if (drm) {
-        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        p2.pNext = &node;
-        vkGetPhysicalDeviceProperties2(dev.physical, &p2);
-    }
-    if (!node.hasRender) {
-        logf("vk: GPU clock: the driver's own (the device's render node is not known: no VK_EXT_physical_device_drm)");
-        return;
-    }
-    char path[96], level[48] = "";
-    snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level", (long long)node.renderMajor,
-             (long long)node.renderMinor);
-    f.level = read_line(path, level, sizeof level) ? level : nullptr;
+namespace {
+
+/// The render node's numbers and the power level's file, taken from Vulkan once: the wait for a Maximum service of the game
+/// before this one (deck_clock.h after_release) may run this later, on its own thread
+struct Node {
+    long long major = 0, minor = 0;
+    char level_path[96] = "";
+};
+
+void hold(const Node& node, gpu_clock::Facts f) {
+    char level[48] = "";
+    f.level = read_line(node.level_path, level, sizeof level) ? level : nullptr;
     const gpu_clock::Choice c = gpu_clock::choose(f);
     if (c.pstate == gpu_clock::NONE) {
         logf("vk: GPU clock: the driver's own: %s (the power level: %s)", c.why, f.level ? level : "not read");
         return;
     }
     char node_path[48];
-    snprintf(node_path, sizeof node_path, "/dev/dri/renderD%lld", (long long)node.renderMinor);
+    snprintf(node_path, sizeof node_path, "/dev/dri/renderD%lld", node.minor);
     const int fd = open(node_path, O_RDWR | O_CLOEXEC);
     struct stat st{};
     if (fd < 0 || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||
-        st.st_rdev != makedev((unsigned)node.renderMajor, (unsigned)node.renderMinor)) {
+        st.st_rdev != makedev((unsigned)node.major, (unsigned)node.minor)) {
         logf("vk: GPU clock: the driver's own: %s is not the device's render node (%s)", node_path, fd < 0 ? strerror(errno) : "");
         if (fd >= 0) close(fd);
         return;
@@ -126,12 +118,66 @@ void gpu_clock_device_created(bool drm) {
     }
     // (fd stays open, and the context on it, until the process ends: the driver then puts the level back)
     char now[48] = "";
-    read_line(path, now, sizeof now);
+    read_line(node.level_path, now, sizeof now);
     logf("vk: GPU clock: amdgpu's %s power state held while the game runs (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
          "leaves the clocks to the driver", gpu_clock::name(c.pstate), c.why, f.level ? level : "not read", now[0] ? now : "not read");
 }
 
+bool row_shown = false;
+
+} // namespace
+
+bool gpu_clock_row_shown() { return row_shown; }
+
+void gpu_clock_device_created(bool drm) {
+    const VkPhysicalDeviceProperties& p = dev.props;
+    gpu_clock::Facts f;
+    f.amd = p.vendorID == 0x1002;
+    f.deck = gpu_clock::measured_deck(p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                                      gpu_clock::firmware_names_other("/sys/devices/virtual/dmi/id"), p.deviceName);
+    row_shown = f.amd && f.deck;
+    f.env = getenv("RX_VK_GPU_CLOCK");
+    if (!f.env) f.env = gpu_clock::setting_word(opts.wonder_gpu_clock);
+    if (!gpu_clock::looked_at(f)) return;   // (no line: not the Deck, System managed or =0)
+    VkPhysicalDeviceDrmPropertiesEXT props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
+    if (drm) {
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &props;
+        vkGetPhysicalDeviceProperties2(dev.physical, &p2);
+    }
+    if (!props.hasRender) {
+        logf("vk: GPU clock: the driver's own (the device's render node is not known: no VK_EXT_physical_device_drm)");
+        return;
+    }
+    Node node;
+    node.major = props.renderMajor, node.minor = props.renderMinor;
+    snprintf(node.level_path, sizeof node.level_path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level",
+             node.major, node.minor);
+    static std::jthread pending;
+    char lock[96];
+    snprintf(lock, sizeof lock, "/run/user/%lu/longshot-deck-gpu.lock", (unsigned long)getuid());   // (Longshot's too)
+    const bool maximum = f.env && !strcmp(f.env, "maximum");
+    const bool scheduled = gpu_clock::after_release(lock, pending, [node, f, maximum]() {
+        if (maximum) {
+            char level[48] = "";
+            if (!read_line(node.level_path, level, sizeof level) || strcmp(level, "auto")) {
+                logf("vk: GPU clock: manual or unavailable level, it stays");
+                return;
+            }
+            if (gpu_clock::deck_maximum(node.major, node.minor)) {
+                logf("vk: GPU clock: SteamOS confirmed 1600 MHz");
+                return;
+            }
+            logf("vk: GPU clock: SteamOS manual control unavailable, trying peak");
+        }
+        hold(node, f);
+    });
+    // (a sandbox can deny the runtime directory: no SteamOS service then, the driver's state if the level is still auto)
+    if (!scheduled) hold(node, f);
+}
+
 #else
+bool gpu_clock_row_shown() { return false; }
 void gpu_clock_device_created(bool) {}
 #endif
 

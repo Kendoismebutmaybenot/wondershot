@@ -21,7 +21,8 @@ FIXTURE = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-typedef struct rec_node { uint64_t ctl; struct rec_node *next; } rec_node;
+typedef struct rec_node { uint64_t ctl; struct rec_node *next; uint32_t made; } rec_node;
+static uint32_t rewind_tick;
 static rec_node *slots[1], **rec_buckets = slots;
 enum { REC_BUCKETS = 1, SWEEP_EVERY = 1024 };
 static unsigned rec_shift;
@@ -29,6 +30,7 @@ static size_t ncopies, npins;
 static long long copy_bytes, seg_count, seg_bytes;
 static int copy_lock, core, away_calls, back_calls, debug_sweep;
 static unsigned rec_bucket(uint64_t ctl) { (void)ctl; return 0; }
+/* COPY_BUCKET */
 static void live_handle_add(uint64_t h) { (void)h; }
 static size_t sweep_overwritten_copies(void) { return debug_sweep ? 3 : 0; }
 #define HOS_LOG_DEBUG 0
@@ -75,9 +77,10 @@ def main():
     source = (ROOT / "host/nvn_native.c").read_text()
     func = block(source, "NV(nvnCommandBufferEndRecording)")
     publish = between(func, "    AcquireSRWLockExclusive(&copy_lock);", "    if (watch_draw_cmd")
+    bucket = block(source, "static void copy_bucket(rec_node *n)")
     with tempfile.TemporaryDirectory() as tmp:
         c, exe = Path(tmp) / "fixture.c", Path(tmp) / "fixture.exe"
-        c.write_text(FIXTURE.replace("/* PUBLISH */", publish))
+        c.write_text(FIXTURE.replace("/* PUBLISH */", publish).replace("/* COPY_BUCKET */", bucket))
         subprocess.run([args.cc, "-std=gnu11", str(c), "-o", str(exe)], check=True)
         for held, sweep in ((1, 0), (0, 0), (1, 1), (0, 1)):
             with subprocess.Popen([str(exe), str(held), str(sweep)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

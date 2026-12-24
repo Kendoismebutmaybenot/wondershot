@@ -190,6 +190,32 @@ int main() {
         CHECK(due(l, now + 1 * kMs, now - 2 * kMs, 0, 0) == now + 1 * kMs && l.place == 0);
         CHECK(due(l, now + 2 * kMs, 0, 0, kP60) == now + 2 * kMs && due(l, now + 1 * kMs + kP60, 0, 0, kP60) == now + 2 * kMs + kP60);
     }
+    {   // (a session: ticks 60 a second, each done 9 to 11 ms after its time, and a picture between two, done 5 to 7 ms after
+        // its own, at any place in the tick: each goes out one same delay after the time it shows)
+        Line l;
+        int64_t tick = 1000 * kMs, last_at = 0, last_moment = 0;
+        for (int i = 0; i < 600; i++, tick += kWholeNs) {
+            const int64_t part = i % 7 ? kWholeNs / 3 + jitter(kWholeNs / 3) : 0;   // (now and then there is no time for one)
+            for (const int64_t moment : {tick, tick + part}) {
+                if (moment == last_moment) continue;
+                const int64_t now = std::max(moment == tick ? tick + 9 * kMs + jitter(2 * kMs) : tick + part + 5 * kMs + jitter(2 * kMs), last_at);
+                const int64_t at = shown(l, now, moment);
+                CHECK(at >= now && at - now <= kWholeNs);
+                if (i > 200) CHECK(std::llabs(at - last_at - (moment - last_moment)) <= 1 * kMs && at - moment <= 12 * kMs);
+                last_at = at, last_moment = moment;
+            }
+        }
+        // (one 60 ms late is a hitch: the next ones on their time again; all of them so late: the delay is theirs)
+        const int64_t before = l.offset;
+        CHECK(shown(l, tick + 60 * kMs, tick) == tick + 60 * kMs && l.offset == before);
+        for (int i = 0; i < 12; i++) tick += kWholeNs, shown(l, tick + 40 * kMs, tick);
+        CHECK(l.offset >= 39 * kMs && l.offset <= 40 * kMs);
+        // (and quick again: the delay does not stay)
+        for (int i = 0; i < 300; i++) tick += kWholeNs, shown(l, tick + 9 * kMs, tick);
+        CHECK(l.offset <= 10 * kMs);
+        // (no session any more: the cap's line starts again)
+        CHECK(due(l, tick + kP60, tick + kP60, 0, 0) == tick + kP60 && !l.place);
+    }
     std::puts("present_pace: all passed");
     return 0;
 }

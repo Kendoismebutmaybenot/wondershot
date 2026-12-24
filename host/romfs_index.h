@@ -74,5 +74,10 @@ typedef int RomfsFile;
 RomfsFile romfs_os_open(const char *path);
 int64_t romfs_os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n);
 int64_t romfs_os_size(RomfsFile f);
+/* The game's data: romfs_os_read, a read the system refuses told to hos_romfs_unreadable on the reading thread (nn_fs.c;
+   a check that has this file without nn_fs.c has its own): the bytes [at, at + n) of the file not read, and the system's
+   error (GetLastError, errno). Reads of the index are not told: their failure ends the start with its own words */
+int64_t romfs_game_read(RomfsFile f, uint64_t off, void *buf, uint64_t n);
+void hos_romfs_unreadable(uint64_t at, uint64_t n, unsigned long error);
 void romfs_os_close(RomfsFile f);
 #endif

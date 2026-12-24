@@ -28,6 +28,8 @@ void hos_gpu_pages_set(uint64_t guest, uint64_t size) {
     /* (and the page before: the lifted code tests a store's first byte only, and a store from there may cross into this one) */
     uint64_t p = guest >> 12 ? (guest >> 12) - 1 : 0;
     const uint64_t end = (guest + size + 0xFFF) >> 12;
+    void hos_rewind_gpu_pages(uint64_t first, uint64_t end);
+    hos_rewind_gpu_pages(p, end);
     for (; p < end; p++) {
         const uint64_t i = p & (A64_DIRTY_PAGES - 1);
         __atomic_fetch_or(&a64_gpu_pages[i >> 3], (uint8_t)(1u << (i & 7)), __ATOMIC_RELEASE);

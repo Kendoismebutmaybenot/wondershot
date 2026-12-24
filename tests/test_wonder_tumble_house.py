@@ -106,6 +106,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define TAILCALL(fn) do { fn(c); return; } while (0)
 static int fixture_fps = 60;
 static int fps_max(void) { return fixture_fps; }
+static int fps_step(void) { return fixture_fps; }
 static unsigned char fixture_guest[0x40000];
 static unsigned char fixture_root[16];
 static int fixture_bad_abi;

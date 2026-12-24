@@ -123,6 +123,7 @@
     X(vkCmdSetScissor)                                                                                                \
     X(vkCmdSetBlendConstants)                                                                                         \
     X(vkCmdSetStencilReference)                                                                                       \
+    X(vkCmdSetFragmentShadingRateKHR)                                                                                 \
     X(vkCmdSetStencilCompareMask)                                                                                     \
     X(vkCmdSetStencilWriteMask)                                                                                       \
     X(vkCmdSetDepthBias)                                                                                              \

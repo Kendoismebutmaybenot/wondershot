@@ -64,6 +64,7 @@ static uint64_t now_ns(void) {
 
 #define A64_DIRTY_PAGES (1ull << 27)
 static uint8_t a64_dirty[A64_DIRTY_PAGES];
+static int hos_rewind_on; extern uint8_t hos_rewind_marks[]; void hos_rewind_marks_lock(int on); uint8_t hos_rewind_marks[A64_DIRTY_PAGES]; void hos_rewind_marks_lock(int on) { (void)on; }   /* (host/wonder_rewind.c: no session) */
 static uint64_t hos_guest_size(void) { return A64_DIRTY_PAGES << 12; }
 void hos_log(const char *fmt, ...) { (void)fmt; }
 

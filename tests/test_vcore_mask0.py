@@ -22,6 +22,7 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 ENV_ON_H = ROOT / "gpu/vk/compat/longshot_env.h"
 
 
@@ -48,6 +49,8 @@ HARNESS = r"""
 typedef void *HANDLE;
 typedef int BOOL;
 typedef unsigned long DWORD;
+typedef long LONG;
+typedef long long LONG64;
 typedef struct { void *p; } SRWLOCK, *PSRWLOCK;
 typedef struct { void *p; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
 #define SRWLOCK_INIT {0}
@@ -251,7 +254,7 @@ def main():
         raise SystemExit("C++ compiler not found: " + args.cxx)
     with tempfile.TemporaryDirectory(prefix="vcore-mask-") as temporary:
         folder = Path(temporary)
-        (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
+        (folder / "fixture.cpp").write_text(COOP_STUBS + fixture, encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
         flags = ["-pthread"] if os.name != "nt" else []
         subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-include", str(ENV_ON_H), *flags, str(folder / "fixture.cpp"), "-o", str(exe)],

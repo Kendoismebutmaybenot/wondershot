@@ -7,8 +7,9 @@
 
 ## Features
 
+- **[Online Campaign](#online-play) with rollback netcode**: two to four players on separate PCs play the campaign together with one shared camera. Your own character answers at once, at whatever frame rate each PC runs. Windows and Linux players can join each other, and guests' saves are never changed.
 - **High FPS** with an adjustable frame-rate cap. 240 FPS is tested; switch to 60 FPS if a level misbehaves.
-- **Experimental online multiplayer** for main campaign levels and Bellabel Park activities, with optional room codes and private relay by default.
+- **Online game rooms (experimental)** with your own camera, for main campaign levels and Bellabel Park activities, with optional room codes. Choose private relay or a direct connection.
 - **Local multiplayer** for up to four players.
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
 - **[NVIDIA DLSS Super Resolution and DLAA](#optional-nvidia-dlss)** on supported GeForce RTX GPUs. Upscale from a lower resolution or use DLAA at native resolution. Requires the optional NVIDIA SDK at build time.
@@ -66,17 +67,36 @@ Choose the folder containing your own .bin or .nfc tag dumps in **Insert / F1 �
 
 ## Online play
 
-Online play is experimental and uses **Local Wireless game rooms**. You can play main campaign levels online as well as Bellabel Park activities. Online rooms do not use the shared camera from local co-op. No Nintendo account or port forwarding is required.
+Online play is experimental. No Nintendo account or port forwarding is required. There are two ways to play:
 
-1. Update Wondershot on every PC. Everyone needs compatible game data with the Bellabel Park add-on.
-2. Open **F1 / Insert → Online**, and enable **Online multiplayer**. Choose **Edit profile** to set the display name you use online. Leave **Private relay** on to keep your IP hidden from other players or direct connection for less latency.
-3. In Bellabel Park, choose **Play via Local Wireless**. The host creates a room and can set a four-digit code. Everyone else joins from the room list. Once everyone has joined, choose a story level from the world map to play it together.
+- **Online Campaign**: two to four players play the host's campaign together, as on one couch, with one shared camera. Each PC runs and draws the game itself.
+- **Your own cameras**: the game's own **Local Wireless game rooms**, for main campaign levels and Bellabel Park activities. Everyone has their own camera and their own world.
+
+Update Wondershot on every PC first. To set the name other players see, open **F1 / Insert → Online → Edit profile**.
+
+**Online Campaign**
+
+1. Save in the game. On the world map, open the Main Menu, choose the network button, then **Online Campaign**.
+2. The first time, choose how to connect. **Private relay** hides your IP address and is best for public rooms. **Direct connection** has less delay and is best for private rooms with friends, who can learn your IP address. **Connection** in the lobby changes it later.
+3. The host creates a private or public room. Everyone else joins with the room's code or from the list of public rooms.
+4. The host chooses **Start Online Campaign**. The game restarts for everyone, from the host's last save. The host then starts the game as usual: **Local Multiplayer** and the number of players are already chosen.
+
+Everyone needs the same Wondershot version and the same mods. Progress is saved to the host's save, and the host's save from before the session is kept as a backup. Guests' own saves are never changed. Your own character answers your controller at once, without waiting for the other players. That needs a faster PC: on a slower one, set **Input response** in the lobby to **Standard**. A PC that falls behind also does that by itself for a while. Each player can choose their own. Each player keeps their own frame rate cap, but in-between frames cost more than offline, so a busy level may run below a high cap. The picture is 16:9, and the game's speed is that of the slowest PC. Each player's Wondershot settings stay their own: open them with **F1 / Insert**. If a player's connection is lost for good, the others can play on; to bring the player back, start a new session.
+
+To leave, choose **Quit Game** in the game's pause menu or close the window: only you leave, and Wondershot opens with your own save the next time. When a guest leaves, the others play on. When the host leaves, the session ends and the guests' games restart with their own saves. Progress stays with the host.
+
+**Your own cameras**
+
+1. Everyone needs compatible game data with the Bellabel Park add-on.
+2. Choose the network button in the Main Menu, then **Game Rooms**. Choose **Private relay** or **Direct connection**, as above. The host creates a room and can set a four-digit code. Everyone else joins from the room list. Once everyone has joined, choose a story level from the world map to play it together.
+
+Skins, Toad colours and Yoshi colours are shown to everyone in both.
 
 **Profile picture:** Open **PC Settings → Profile** or **Insert → Profile** to choose a local PNG or JPEG
 (up to 8 MiB, 4096 pixels per side and 8 megapixels). Confirm the center-cropped square preview or cancel to keep the old
 picture. **Reset picture** restores the game's default. Only the new 256 × 256 portrait is saved beside the local profile;
 the original filename and image metadata are not saved. The picture is not sent to other players. On Linux the chooser
-uses GTK 3 on the desktop.
+uses GTK 3 on the desktop, as does the window a room code is typed in.
 
 If minigames repeatedly show connection warnings above 60 FPS, try a 60 FPS cap.
 

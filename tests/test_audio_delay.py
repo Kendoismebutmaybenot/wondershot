@@ -35,6 +35,7 @@ typedef struct { uint64_t x[8]; float vreg[8][4]; } Ctx;
 #define GP(a) ((void *)(uintptr_t)(a))
 #define AUT(...) ((void)0)
 #define FRAME 240
+static int hos_rewind_on;   /* (no online co-op session) */
 #define RATE 48000
 #define MAX_CH 8
 #define MAX_BUF 24

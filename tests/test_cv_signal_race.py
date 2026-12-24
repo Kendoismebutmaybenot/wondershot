@@ -26,6 +26,7 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 WAIT = "HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTypeE) {"
 TIMED = "HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTypeENS_8TimeSpanE) {"
 PARTS = {"@HANDOFF@": "static int handoff_on(void) {", "@ALWAYS@": "static int cv_signal_always(void) {",
@@ -93,7 +94,7 @@ typedef struct Obj {
     unsigned life;
     uint64_t gen;
     int reserved;
-    int cv_waiting, cv_in, cv_owed, cv_mixed;
+    int cv_waiting, cv_in, cv_owed, cv_mixed, cv_woken;
     struct Obj *cv_mutex, *cv_owed_mutex[8];
     uint64_t cv_owed_gen[8];
     int count;
@@ -268,7 +269,7 @@ def main():
         for key, part in parts.items():
             text = text.replace(key, changed.get(key, part))
         c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
-        c.write_text(text, encoding="utf-8")
+        c.write_text(COOP_STUBS + text, encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-pthread", "-I",
                         str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)], check=True)
         return exe

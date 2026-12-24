@@ -430,6 +430,7 @@ static uint64_t linux_avail_reserve() {
 }
 static bool linux_pressed = false;
 static bool linux_entered_pressure = false;
+static std::atomic<bool> memory_refused{false};   // (a submit refused for want of memory: texture_frame takes it)
 static std::atomic<uint64_t> linux_shortfall_bytes{0}, linux_shortfall_seq{0};
 uint64_t pool_cap() {
     // (longshot) RX_VK_TARGET_POOL_MB=<MB>, else a twelfth of what the driver allows, 256 to 768 MB (target_pool.h)
@@ -1874,7 +1875,7 @@ uint32_t outfit_look_now(const Texture& tex) {
 int yoshi_paint_now(const Texture& tex) {
     if (tex.yoshi < 0) return -1;
     const int variant = yoshi_colour::kTextures[tex.yoshi].variant;
-    return tex.second ? outfit_colour::duplicate_yoshi(variant, tex.second) : yoshi_colour::custom(variant);
+    return tex.second ? outfit_colour::duplicate_yoshi(variant, tex.second) : yoshi_colour::worn(variant);
 }
 bool show_bandage(const Texture& tex) {
     return tex.wonder_bandage >= 0 && host->wonder_bandages &&
@@ -2743,7 +2744,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             const yoshi_colour::Texel& y = yoshi_colour::kTextures[x.yoshi];
             if (logged++ < 200)
                 logf("vk: Yoshi texture: Yoshi %d, kind %d, %ux%u, colour %06x (ffffffff: the game's)", y.variant, (int)y.kind,
-                     x.width, x.height, (unsigned)yoshi_colour::custom(y.variant));
+                     x.width, x.height, (unsigned)yoshi_colour::worn(y.variant));
         }
         if (x.outfit >= 0) {
             static int logged;
@@ -3047,6 +3048,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
 } // namespace
 
 thread_local uint64_t work_epoch = 0;   // (vk_work.h: the recording thread's own)
+thread_local bool dispatch_barrier_owed = false;   // (vk_work.h)
 thread_local bool other_work_since_barrier = true;   // (vk_work.h; true at the start: nothing known)
 namespace {
 thread_local uint64_t last_barrier_epoch = 0;
@@ -3078,6 +3080,49 @@ void full_barrier(VkCommandBuffer cmd, const char* why) {
     vkCmdPipelineBarrier2(cmd, &d);
     last_barrier_cmd = cmd, last_barrier_epoch = work_epoch;
     other_work_since_barrier = false;
+}
+
+// (longshot) A dispatch of the game's after dispatches of the game's: NVN orders neither after the other without
+// nvnCommandBufferBarrier, and the game puts one where a dispatch reads what an earlier one wrote (replayed as a full barrier).
+// With nothing but the game's dispatches recorded since the last full barrier, a dispatch therefore needs no barrier of ours,
+// and the GPU runs them side by side, as the console does. Any other command in between (a draw pass, a copy, an image's
+// transition, a dispatch of the renderer's own) counts in work_epoch and keeps the full barrier
+namespace {
+thread_local uint64_t game_dispatch_epoch = UINT64_MAX;   // (the work count right after the last dispatch of such a run)
+thread_local VkCommandBuffer owed_cmd = VK_NULL_HANDLE;   // (dispatch_barrier_owed's command buffer)
+std::atomic<int64_t> st_barriers_owed{0}, st_dispatches_left_out{0};
+bool only_game_dispatches(VkCommandBuffer cmd) {
+    return cmd == last_barrier_cmd && (work_epoch == last_barrier_epoch || work_epoch == game_dispatch_epoch);
+}
+} // namespace
+void dispatch_start_barrier(VkCommandBuffer cmd) {
+    static const int env = env_int("RX_VK_DISPATCH_WAIT", 0);
+    const bool wait = (host && host->version >= 36 && host->ab_value ? host->ab_value("RX_VK_DISPATCH_WAIT", env) : env) != 0;
+    dispatch_barrier_owed = false;
+    // (after dispatches of the game's alone. Nothing at all since the last full barrier is full_barrier's own case, with
+    // its diagnostics: RX_VK_BARRIER_DEDUPE_OFF, the bench's dedupe_off arm)
+    if (!wait && work_epoch != last_barrier_epoch && only_game_dispatches(cmd)) {
+        st_barriers_left_out.fetch_add(1, std::memory_order_relaxed);
+        st_dispatches_left_out.fetch_add(1, std::memory_order_relaxed);
+        // (the run's dispatches are unordered before whatever is recorded now: owed until the game's dispatch itself is)
+        dispatch_barrier_owed = true, owed_cmd = cmd;
+        return;
+    }
+    full_barrier(cmd, "barrier (dispatch)");
+}
+void dispatch_owed_barrier() {
+    dispatch_barrier_owed = false;
+    st_barriers_owed.fetch_add(1, std::memory_order_relaxed);
+    full_barrier(owed_cmd, "barrier (dispatch, owed to the renderer's own work before it)");
+}
+int64_t dispatch_barriers_owed() { return st_barriers_owed.load(std::memory_order_relaxed); }
+int64_t dispatch_barriers_left_out() { return st_dispatches_left_out.load(std::memory_order_relaxed); }
+DispatchOwedEnd::~DispatchOwedEnd() { dispatch_barrier_owed = false; }
+DispatchArgsRead::DispatchArgsRead() : owed(dispatch_barrier_owed) { dispatch_barrier_owed = false; }
+DispatchArgsRead::~DispatchArgsRead() { dispatch_barrier_owed = owed; }
+GameDispatch::GameDispatch(VkCommandBuffer cmd) : run(only_game_dispatches(cmd)) { dispatch_barrier_owed = false; }
+GameDispatch::~GameDispatch() {
+    if (run) game_dispatch_epoch = work_epoch;
 }
 
 namespace {
@@ -3332,7 +3377,7 @@ bool ahead_on() {
 }
 std::mutex ahead_mu;   // (the host's threads announce textures, the replay's prepare them: the queue, the list, the counts)
 texture_ahead::Queue<nvn_tex> ahead_queue;
-std::unordered_set<uint64_t> ahead_drawn;   // (the signatures of the textures a draw has sampled: this run's and the file's)
+texture_ahead::DrawnList ahead_drawn;   // (the signatures of the textures a draw has sampled: this run's and the file's)
 bool ahead_loaded = false, ahead_dirty = false;
 std::atomic<int64_t> ahead_allow_ns{0}, ahead_spent_ns{0};   // (this frame's allowance and what the replay has spent of it)
 uint64_t ahead_cold_frame_bytes = 0;             // (cold candidates charged this frame; ahead_mu held)
@@ -3380,7 +3425,7 @@ void ahead_learn(const Texture& tex) {
     const uint64_t s = ahead_signature(tex.d, tex.L, tex.gpu);
     if (!s) return;
     ahead_load();
-    if (texture_ahead::remember(&ahead_drawn, s))
+    if (ahead_drawn.add(s))
         ahead_dirty = true, ahead_n.learnt++;
     else
         ahead_n.late++;   // (known, and its first draw came before it was prepared)
@@ -3454,7 +3499,7 @@ void texture_ahead_run() {
             if (ahead_cold_frame_bytes >= texture_ahead::kColdFrameBytes / 2) break;
             if (!ahead_queue.take(now, &t, &registered)) break;
             const uint64_t sig = ahead_signature(t.d, t.L, t.gpu);
-            known = sig && ahead_drawn.count(sig) != 0;
+            known = sig && ahead_drawn.use(sig);   // (used: the full list lets it go last)
             if (!known) {
                 const uint64_t bytes = sig && registered ? ahead_cold_bytes(t.d, t.L.size) : 0;
                 cold = bytes && bytes <= texture_ahead::kColdFrameBytes - ahead_cold_frame_bytes &&
@@ -3515,8 +3560,21 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         static const bool take = env_on("RX_VK_CPU_OVER_GPU");
         if ((!take && !tex->only_cleared) || tex->checked_epoch == epoch) return tex;
         tex->checked_epoch = epoch;
+        if (frame_no < tex->retry_frame) return tex;   // (an upload of what the CPU wrote that failed: tried again from then)
         static thread_local Ranges cpu, inner;
-        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;
+        if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu) && tex->retry_dirty.empty()) return tex;
+        if (!tex->retry_dirty.empty()) {
+            // (longshot #3679) and what an upload that failed had to take: a virtual texture's pages mapped anew are reported
+            // once, by the scan that notes the new mapping, and were missed by the retry
+            cpu.insert(cpu.end(), tex->retry_dirty.begin(), tex->retry_dirty.end());
+            tex->retry_dirty.clear();
+            std::sort(cpu.begin(), cpu.end());
+            size_t k = 0;
+            for (const auto& r : cpu)
+                if (k && r.first <= cpu[k - 1].second) cpu[k - 1].second = std::max(cpu[k - 1].second, r.second);
+                else cpu[k++] = r;
+            cpu.resize(k);
+        }
         const uint64_t first = (0x1000 - (tex->gpu & 0xFFF)) & 0xFFF;
         const uint64_t last = ((tex->gpu + tex->guest_size) & ~0xFFFull) - tex->gpu;
         inner.clear();
@@ -3526,7 +3584,17 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             if (a < b) inner.push_back({a, b}), bytes += b - a;
         }
         const uint64_t gen = memory_generation();
-        if (!inner.empty() && upload(*tex, &inner)) {
+        const bool taken = !inner.empty() && upload(*tex, &inner);
+        if (!inner.empty() && !taken && !upload_never(*tex)) {
+            // (longshot #3679) one that failed (no staging memory: the VRAM or RAM full) leaves upload_gen where it was, so the
+            // pages are found again 30 frames on, as an upload below does. Moved on, the letters they held were lost until the
+            // game wrote those pages again. (One no upload takes moves on, as below: nothing to try again)
+            tex->retry_frame = frame_no + 30;
+            tex->retry_dirty.assign(inner.begin(), inner.end());
+            return tex;
+        }
+        if (taken) {
+            tex->retry_frame = 0;
             static int logged;
             if (logged++ < 20)
                 logf("vk: texture %#llx %ux%u x%u NVN %#x: %llu KB the CPU wrote after the GPU taken", (unsigned long long)tex->gpu,
@@ -3576,7 +3644,9 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
-    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;
+    // (longshot #3679) a pending retry counts as dirty here too: the game may have finalized the texture since, and a remap is
+    // reported once. The upload below is then the whole image (gpu_written), which takes it
+    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty) && tex->retry_dirty.empty()) return tex;
     const uint64_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
     // nothing the GPU's images did not replace. The game's transient heaps move with the dynamic resolution, and a
@@ -3727,9 +3797,11 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         tex->gpu_written = false;
         tex->released = false;
         tex->retry_frame = 0;
+        tex->retry_dirty.clear();   // (taken: the image is whole from memory)
     } else if (upload_never(*tex)) {
         tex->uploaded = true;   // (nothing to try again)
         tex->upload_gen = gen;
+        tex->retry_dirty.clear();
     } else {
         // (longshot) a BC3 image holds nothing until its encode has run. Marked uploaded, its blocks as the memory had them
         // were drawn as coloured noise, and never made again unless the game wrote its memory: the path, the trees and Saria
@@ -4135,7 +4207,7 @@ bool readback_submit_wait() {
     {
         std::lock_guard qk(dev.present_mu);   // (one queue: submits and presents take turns)
         queue_flush_locked();
-        if (vkQueueSubmit2(dev.queue, 1, &si, rb_fence) != VK_SUCCESS) return false;
+        if (submit_or_retry(si, rb_fence) != VK_SUCCESS) return false;
     }
     const VkResult r = vkWaitForFences(dev.device, 1, &rb_fence, VK_TRUE, 5000000000ull);
     rb_pending = r == VK_TIMEOUT, rb_lost = r != VK_SUCCESS && r != VK_TIMEOUT;
@@ -4618,6 +4690,8 @@ void texture_written(Texture* tex, const char* why) {
     if (!tex) return;
     vw_note(*tex);
     tex->only_cleared = false;
+    // (longshot #3679) what a failed upload over the GPU's texels had to take is older than this write: not taken, nor waited for
+    if (!tex->retry_dirty.empty()) tex->retry_dirty.clear(), tex->retry_frame = 0;
     if (tex->sparse && !tex->gpu_written) {
         static int logged;
         if (logged++ < 20) logf_at(log_debug, "vk: sparse texture %#llx written by the GPU (#%u)", (unsigned long long)tex->gpu, tex->id);
@@ -5539,6 +5613,9 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
     return true;
 }();
 }  // namespace
+void texture_memory_refused() {   // (after memory_submit_refused: the present that takes it sees the run of refusals)
+    memory_refused.store(true, std::memory_order_release);
+}
 void texture_frame(uint64_t completed) {
     const TraceTimer timed{st_texture_frame_ns};   // (longshot: the frame trace's tex_frame_ms)
     upload_frame_report();
@@ -5556,6 +5633,15 @@ void texture_frame(uint64_t completed) {
     texture_complete_writes(completed);
     frame_no++;
     drawn_writeback_frame();
+    if (memory_refused.exchange(false, std::memory_order_acquire)) {
+        linux_entered_pressure = true;   // (every idle arena below)
+        const uint64_t freed = reap_now(UINT64_MAX, true) + reap_now(UINT64_MAX, false);
+        const uint64_t spares = memory_refused_spares();
+        static int told;
+        if (told++ < 16)
+            logf("vk: a submit was refused for want of memory: the idle staging arenas freed, %llu MB of the reaper's queue "
+                 "and %llu MB of the capture spares", (unsigned long long)(freed >> 20), (unsigned long long)(spares >> 20));
+    }
     reuse_retire_frame();
     if (frame_no % 30 == 0 && wonder_window_live()) {
         // (private live-size spike) The scene arena's working set: the union of the byte ranges of its textures (a virtual

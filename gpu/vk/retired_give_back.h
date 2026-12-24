@@ -34,6 +34,14 @@ constexpr bool due(Mode m, uint64_t idle_ms, uint64_t wait_ms, uint64_t floor_ms
     return idle_ms >= wait_ms || (pressure && idle_ms >= floor_ms);
 }
 
+/// How long a submit the driver refused for want of memory (vk_replay.cpp submit_or_retry) presses the system heap, as its
+/// probe past the high watermark does: the refusal says the heap is full, whatever the last probe read
+constexpr int64_t kRefusedHoldMs = 10000;
+/// Whether such a refusal presses the heap now (refused_ms: when the driver last refused one, 0 never, on now_ms's clock)
+constexpr bool refused_lately(int64_t now_ms, int64_t refused_ms) {
+    return refused_ms > 0 && now_ms - refused_ms < kRefusedHoldMs;
+}
+
 /// What the driver still counts of the heap's use less what is queued to be freed once the GPU is past it (pending):
 /// a give-back does not lower the heap's use until then, and a second valve reading it would free for the same bytes.
 constexpr uint64_t settled(uint64_t used, uint64_t pending) { return used > pending ? used - pending : 0; }

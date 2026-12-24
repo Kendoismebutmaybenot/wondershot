@@ -6,6 +6,7 @@
    initializers) is created on first use. Mutexes are always recursive: relocking a non-recursive nn::os mutex
    would be a game bug on hardware anyway. */
 #include "hos.h"
+#include "wonder_coop.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -54,6 +55,7 @@ typedef struct Obj {
     int cv_waiting, cv_in, cv_owed, cv_mixed;   /* (cv_waiting: counted before cv->lk, read by Signal without it; cv_in: under cv->lk) */
     struct Obj *cv_mutex, *cv_owed_mutex[8];
     uint64_t cv_owed_gen[8];
+    int cv_woken;   /* (Wondershot) condvar: waiters woken and not yet out (0: every one of them sleeps, whatever gen says) */
     /* multi-wait holder: its event; multi-wait: linked holders */
     uint64_t event;
     struct Obj **links;
@@ -207,6 +209,47 @@ static Obj *find_unlocked(uint64_t key, int kind) {
             return o;
     }
     return NULL;
+}
+
+/* (host/wonder_rewind.c) What an event, a semaphore or a queue was before each change, to go back a tick or more. Condition
+   variables are left as they are (one signalled in a tick that is undone wakes its waiter for nothing, which their users
+   allow for), and mutexes: nobody holds one between two ticks */
+typedef struct { Obj *o; uint64_t key, *q, value[2]; int kind, signaled, sem, qhead, qlen; } ObjNote;
+enum { NOTES = 1 << 17 };
+static ObjNote *notes;
+static volatile LONG64 noted;
+static struct { uint32_t tick; int64_t at; } note_marks[16];
+static void obj_note(Obj *o) {
+    if (__builtin_expect(!hos_rewind_on, 1) || !notes) return;
+    ObjNote *n = &notes[(InterlockedIncrement64(&noted) - 1) & (NOTES - 1)];
+    n->o = o, n->key = o->key, n->kind = o->kind, n->signaled = o->signaled, n->sem = o->sem, n->qhead = o->qhead, n->qlen = o->qlen, n->q = o->q;
+    if (o->q) n->value[0] = o->q[(o->qhead + o->qlen) % o->qcap], n->value[1] = o->q[(o->qhead + o->qcap - 1) % o->qcap];
+}
+void hos_obj_undo_mark(uint32_t tick) {
+    if (!notes) notes = calloc(NOTES, sizeof *notes);
+    note_marks[tick % 16].tick = tick, note_marks[tick % 16].at = noted;
+}
+void hos_obj_undo_forget(uint32_t tick) { (void)tick; }
+int hos_obj_undo_to(uint32_t tick) {
+    const int64_t to = note_marks[tick % 16].at;
+    if (!notes || note_marks[tick % 16].tick != tick || noted - to > NOTES) return 0;
+    for (int64_t i = noted - 1; i >= to; i--) {
+        const ObjNote *n = &notes[i & (NOTES - 1)];
+        Obj *o = n->o;
+        if (o->key != n->key || !n->kind) continue;
+        AcquireSRWLockExclusive(&o->lk);
+        if (!o->kind) __atomic_store_n(&o->kind, n->kind, __ATOMIC_RELEASE);
+        if (o->kind == n->kind && o->q == n->q) {
+            __atomic_store_n(&o->signaled, n->signaled, __ATOMIC_SEQ_CST);
+            __atomic_store_n(&o->sem, n->sem, __ATOMIC_SEQ_CST);
+            o->qhead = n->qhead;
+            __atomic_store_n(&o->qlen, n->qlen, __ATOMIC_SEQ_CST);
+            if (o->q) o->q[(o->qhead + o->qlen) % o->qcap] = n->value[0], o->q[(o->qhead + o->qcap - 1) % o->qcap] = n->value[1];
+        }
+        ReleaseSRWLockExclusive(&o->lk);
+    }
+    noted = to;
+    return 1;
 }
 
 static Obj *obj_lookup(uint64_t key, int kind);
@@ -370,6 +413,7 @@ static Obj *obj_lookup(uint64_t key, int kind) {
 static Obj *fresh(uint64_t key, int kind) {
     AcquireSRWLockExclusive(&table_lock);
     Obj *o = find_locked(key);
+    if (o) obj_note(o);
     if (o) __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE);   /* re-initialized: forget the old one */
     ReleaseSRWLockExclusive(&table_lock);
     return obj(key, kind);
@@ -378,6 +422,7 @@ static Obj *fresh(uint64_t key, int kind) {
 static void drop(uint64_t key) {
     AcquireSRWLockExclusive(&table_lock);
     Obj *o = find_locked(key);
+    if (o) obj_note(o);
     if (o) __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE);   /* tombstone (see bury_locked) */
     ReleaseSRWLockExclusive(&table_lock);
 }
@@ -389,7 +434,9 @@ static int wait_until(Obj *o, int64_t deadline) {
     if (left <= 0) return 0;
     /* (in steps of at most ~49 days: 0xFFFFFFFF ms is INFINITE; callers wait again until the deadline) */
     const uint64_t ms = ((uint64_t)left + 999999) / 1000000;
+    hos_idle_begin(HOS_IDLE_POLLING, NULL, 0);
     hos_cv_sleep(&o->cv, &o->lk, ms >= INFINITE ? INFINITE - 1 : (DWORD)ms);
+    hos_idle_end();
     return 1;
 }
 
@@ -501,7 +548,7 @@ static void spin_until_set(Obj *o, volatile int *flag) {
             }
             _mm_pause();
         }
-        if (hos_now_ns() >= end) {
+        if (hos_now_ns() >= end || hos_vcore_has_waiter()) {   /* (a thread waits for this one's core: sleep, it is given up) */
             spin_end(o, misses, 0);
             return;
         }
@@ -519,7 +566,7 @@ static void spin_until_free(Obj *o) {
             }
             _mm_pause();
         }
-        if (hos_now_ns() >= end) {
+        if (hos_now_ns() >= end || hos_vcore_has_waiter()) {   /* (a thread waits for this one's core: sleep, it is given up) */
             spin_end(o, misses, 0);
             return;
         }
@@ -581,7 +628,9 @@ static void mutex_lock_owed(Obj *m, uint64_t guest, int owed) {
     HOS_CHAIN(HOS_CHAIN_WAIT, m->key);
     AcquireSRWLockExclusive(&m->lk);
     __atomic_add_fetch(&m->mwait, 1, __ATOMIC_SEQ_CST);
+    hos_idle_begin(HOS_IDLE_WHILE_OWNED, &m->owner, 0);
     while (!mutex_take_owed(m, self)) hos_cv_sleep(&m->cv, &m->lk, 2000);
+    hos_idle_end();
     __atomic_sub_fetch(&m->mwait, 1, __ATOMIC_SEQ_CST);
     ReleaseSRWLockExclusive(&m->lk);
     HOS_CHAIN(HOS_CHAIN_WOKE, m->key);
@@ -629,6 +678,7 @@ static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {
         return 0;
     }
     cv->cv_in--;
+    if (cv->cv_woken > cv->cv_in || (cv->cv_woken && cv->gen != gen)) __atomic_sub_fetch(&cv->cv_woken, 1, __ATOMIC_SEQ_CST);
     __atomic_sub_fetch(&cv->cv_waiting, 1, __ATOMIC_SEQ_CST);   /* (counted in by cv_count_in) */
     int k = -1;
     for (int i = 0; i < cv->cv_owed; i++)
@@ -673,7 +723,9 @@ static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {
     {   /* (EvilOOT, 11-07: a wait of over 10 s says who holds the mutex, once per wait: the freeze after Load) */
         int64_t told_at = hos_now_ns() + 10000000000ll;
         while (!mutex_take(m, self)) {
+            hos_idle_begin(HOS_IDLE_WHILE_OWNED, &m->owner, (uint64_t)(uintptr_t)&m->reserved);
             hos_cv_sleep(&m->cv, &m->lk, 2000);
+            hos_idle_end();
             if (told_at && hos_now_ns() > told_at) {
                 HosThread *h = __atomic_load_n(&m->owner, __ATOMIC_RELAXED);
                 hos_log("mutex %#llx (obj %p): %s waiting 10 s; held by %s (count %d, %d waiting)", (unsigned long long)guest, (void *)m,
@@ -686,6 +738,7 @@ static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {
     ReleaseSRWLockExclusive(&m->lk);
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, m->key, c ? c->x[30] : 0);
     m->count = 1;
+    hos_idle_woke();
     if (t0) {
         const int64_t waited = hos_now_ns() - t0;
         static volatile LONG logged;
@@ -755,7 +808,11 @@ HLE(_ZN2nn2os12TryLockMutexEPNS0_9MutexTypeE) {
     Obj *m = obj(ARG(0), K_MUTEX);
     HosThread *self = hos_self();
     if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self) { m->count++; RET(1); return; }
-    const int ok = mutex_take(m, self);
+    int ok = mutex_take(m, self);
+    for (const int64_t from = ok ? 0 : hos_now_ns(); !ok && hos_wonder_coop_try_waits(__atomic_load_n(&m->owner, __ATOMIC_ACQUIRE)) && hos_now_ns() - from < 5000000;) {
+        SwitchToThread();   /* (Wondershot, wonder_coop.c) */
+        ok = mutex_take(m, self);
+    }
     if (ok) m->count = 1;
     if (watched(ARG(0))) watch_log(ok ? "trylock ok" : "trylock failed", ARG(0), 0, c, m);
     RET(ok);
@@ -795,6 +852,7 @@ HLE(_ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE) {
     HT_ZONE_TEXTF(tz, "%#llx, lr %#llx", (unsigned long long)cv->key, (unsigned long long)c->x[30]);
 #endif
     AcquireSRWLockExclusive(&cv->lk);
+    if (cv->cv_woken < cv->cv_in) __atomic_add_fetch(&cv->cv_woken, 1, __ATOMIC_SEQ_CST);
     cv_reserve(cv);
     cv->gen++;
     /* (the one wake made under cv->lk: it goes to a waiter that was in before this signal. Made after the unlock, a
@@ -813,6 +871,7 @@ HLE(_ZN2nn2os26BroadcastConditionVariableEPNS0_21ConditionVariableTypeE) {
     if (watched_cv(ARG(0))) watch_log("broadcast", watch_mutex(), ARG(0), c, NULL);
     HOS_CHAIN(HOS_CHAIN_SIGNAL, cv->key);
     AcquireSRWLockExclusive(&cv->lk);
+    __atomic_store_n(&cv->cv_woken, cv->cv_in, __ATOMIC_SEQ_CST);
     for (int n = cv->cv_in - cv->cv_owed; n > 0; n--) cv_reserve(cv);
     cv->gen++;
     ReleaseSRWLockExclusive(&cv->lk);
@@ -842,9 +901,12 @@ HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTyp
     HOS_CHAIN(HOS_CHAIN_WAIT, cv->key);
     /* (a waiter from an earlier life comes out at its next wake: gen was cleared under it, and only a wake that
        reaches it ends its wait now) */
+    hos_idle_begin(HOS_IDLE_WHILE_ZERO, &cv->cv_woken, 0);
     while (cv->gen == gen && cv_same_life(cv, life)) hos_cv_sleep(&cv->cv, &cv->lk, INFINITE);
+    hos_idle_end();
     const int owed = cv_leave(cv, m, gen, life);
     ReleaseSRWLockExclusive(&cv->lk);
+    hos_idle_woke();
 #ifdef TRACY_ENABLE
     HT_ZONE_END(tz);
 #endif
@@ -867,6 +929,7 @@ static void event_init(uint64_t key, int signaled, int clear_mode) {
 static int event_peek(Obj *e) {
     if (!__atomic_load_n(&e->signaled, __ATOMIC_SEQ_CST)) return 0;
     if (!e->autoclear) return 1;
+    obj_note(e);
     int ready = 1;
     return __atomic_compare_exchange_n(&e->signaled, &ready, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
 }
@@ -878,6 +941,7 @@ static void event_signal(Obj *e) {
 #endif
     HOS_CHAIN(HOS_CHAIN_SIGNAL, e->key);
     if (wake_lat_on()) __atomic_store_n(&e->sig_ns, hos_now_ns(), __ATOMIC_RELAXED);
+    if (!__atomic_load_n(&e->signaled, __ATOMIC_SEQ_CST)) obj_note(e);
     if (__atomic_exchange_n(&e->signaled, 1, __ATOMIC_SEQ_CST)) return;
     if (__atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST)) {
         /* Register then recheck under lk pairs with publish then check mwait.
@@ -893,6 +957,7 @@ static void event_signal(Obj *e) {
     poke_multiwait(e);
 }
 static void event_clear(Obj *e) {
+    if (__atomic_load_n(&e->signaled, __ATOMIC_SEQ_CST)) obj_note(e);
     __atomic_store_n(&e->signaled, 0, __ATOMIC_SEQ_CST);
 }
 
@@ -953,17 +1018,27 @@ static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {
     if (!got) {
         AcquireSRWLockExclusive(&e->lk);
         __atomic_add_fetch(&e->mwait, 1, __ATOMIC_SEQ_CST);
-        while (!(got = event_peek(e))) {
+        for (;;) {
+            if (__atomic_load_n(&e->signaled, __ATOMIC_SEQ_CST) && hos_idle_shut()) {
+                ReleaseSRWLockExclusive(&e->lk);
+                hos_idle_park();
+                AcquireSRWLockExclusive(&e->lk);
+                continue;
+            }
+            if ((got = event_peek(e))) break;
             if (timeout_ns > 0) {
                 if (!wait_until(e, deadline)) break;
             } else {
+                hos_idle_begin(HOS_IDLE_WHILE_ZERO, &e->signaled, 0);
                 hos_cv_sleep(&e->cv, &e->lk, INFINITE);
+                hos_idle_end();
             }
             slept = 1;
         }
         if (got && slept && wake_lat_on()) signaled_at = __atomic_load_n(&e->sig_ns, __ATOMIC_RELAXED);
         __atomic_sub_fetch(&e->mwait, 1, __ATOMIC_SEQ_CST);
         ReleaseSRWLockExclusive(&e->lk);
+        hos_idle_woke();
     }
     if (got && wake_lat_on()) wake_lat_note(slept ? 2 : 1, slept ? hos_now_ns() - signaled_at : 0);
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, e->key, 0);
@@ -1149,11 +1224,14 @@ HLE(_ZN2nn2os23StartPeriodicTimerEventEPNS0_14TimerEventTypeENS_8TimeSpanES3_) {
 HLE(_ZN2nn2os14WaitTimerEventEPNS0_14TimerEventTypeE) {
     Obj *t = obj(ARG(0), K_TIMER);
     AcquireSRWLockExclusive(&t->lk);
+    hos_idle_begin(HOS_IDLE_POLLING, NULL, 0);
     while (!t->due_ns) hos_cv_sleep(&t->cv, &t->lk, INFINITE);   /* (the rumble thread can wait before the start, a pad connected at boot) */
     int64_t due = t->due_ns;
     ReleaseSRWLockExclusive(&t->lk);
     /* (chrispository, PR 55: a first wait before the start blocks until it, as on Horizon) */
     hos_sleep_ns(due - hos_now_ns());
+    hos_idle_end();
+    hos_idle_woke();
     AcquireSRWLockExclusive(&t->lk);
     if (t->period_ns > 0) {
         int64_t now = hos_now_ns();
@@ -1177,9 +1255,23 @@ static void sema_acquire(Obj *s) {
     if (chain) hos_chain_note(HOS_CHAIN_WAIT, s->key, 0);
     spin_until_set(s, &s->sem);
     AcquireSRWLockExclusive(&s->lk);
-    while (s->sem <= 0) hos_cv_sleep(&s->cv, &s->lk, INFINITE);
+    for (;;) {
+        if (s->sem > 0) {
+            if (!hos_idle_shut()) break;
+            ReleaseSRWLockExclusive(&s->lk);
+            hos_idle_park();
+            AcquireSRWLockExclusive(&s->lk);
+            continue;
+        }
+        hos_idle_begin(HOS_IDLE_WHILE_ZERO, &s->sem, 0);
+        hos_cv_sleep(&s->cv, &s->lk, INFINITE);
+        hos_idle_end();
+    }
+    obj_note(s);
     __atomic_store_n(&s->sem, s->sem - 1, __ATOMIC_RELEASE);
+    hos_idle_took();
     ReleaseSRWLockExclusive(&s->lk);
+    hos_idle_woke();
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, s->key, 0);
 }
 static void sema_release(Obj *s, int n) {
@@ -1189,6 +1281,7 @@ static void sema_release(Obj *s, int n) {
 #endif
     HOS_CHAIN(HOS_CHAIN_SIGNAL, s->key);
     AcquireSRWLockExclusive(&s->lk);
+    obj_note(s);
     const int64_t next = (int64_t)s->sem + n;
     const int limit = s->sem_max ? s->sem_max : INT32_MAX;
     __atomic_store_n(&s->sem, next > limit ? limit : (int)next, __ATOMIC_RELEASE);
@@ -1256,6 +1349,7 @@ static int queue_put(Obj *q, uint64_t v, int jam, int try_only) {
         if (try_only) { ReleaseSRWLockExclusive(&q->lk); return 0; }
         hos_cv_sleep(&q->cv, &q->lk, INFINITE);
     }
+    obj_note(q);
     if (jam) {
         q->qhead = (q->qhead + q->qcap - 1) % q->qcap;
         q->q[q->qhead] = v;
@@ -1287,7 +1381,14 @@ static int queue_get_impl(Obj *q, uint64_t *out, int take, int64_t timeout_ns, i
     int slept = 0;
     AcquireSRWLockExclusive(&q->lk);
     const int spun = !was_set && q->qlen;
-    while (!q->qlen) {
+    for (;;) {
+        if (q->qlen) {
+            if (timeout_ns == 0 || !hos_idle_shut()) break;
+            ReleaseSRWLockExclusive(&q->lk);
+            hos_idle_park();
+            AcquireSRWLockExclusive(&q->lk);
+            continue;
+        }
         if (timeout_ns == 0 || (timeout_ns > 0 && !wait_until(q, deadline))) {
             ReleaseSRWLockExclusive(&q->lk);
             if (chain) hos_chain_note(HOS_CHAIN_WOKE, q->key, 0);
@@ -1295,7 +1396,9 @@ static int queue_get_impl(Obj *q, uint64_t *out, int take, int64_t timeout_ns, i
         }
         if (timeout_ns < 0) {
             if (observe_idle) nvn_detached_present_wait(&q->qlen, &q->lk, &q->life);
+            hos_idle_begin(HOS_IDLE_WHILE_ZERO, &q->qlen, 0);
             hos_cv_sleep(&q->cv, &q->lk, INFINITE);
+            hos_idle_end();
             if (observe_idle) nvn_detached_present_wait(NULL, NULL, NULL);
         }
         slept = 1;
@@ -1303,11 +1406,14 @@ static int queue_get_impl(Obj *q, uint64_t *out, int take, int64_t timeout_ns, i
     if (timeout_ns != 0 && wake_lat_on()) wake_lat_note(slept ? 2 : spun ? 1 : 0, slept ? hos_now_ns() - q->sig_ns : 0);
     *out = q->q[q->qhead];
     if (take) {
+        hos_idle_took();
+        obj_note(q);
         q->qhead = (q->qhead + 1) % q->qcap;
         __atomic_store_n(&q->qlen, q->qlen - 1, __ATOMIC_RELEASE);
         if (observe_idle) nvn_detached_present_received(&q->lk, __atomic_load_n(&q->life, __ATOMIC_RELAXED));
     }
     ReleaseSRWLockExclusive(&q->lk);
+    hos_idle_woke();
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, q->key, 0);
     if (take) {
         WakeAllConditionVariable(&q->cv);
@@ -1365,7 +1471,11 @@ HLE(_ZN2nn2os26TimedPeekLightMessageQueueEPmPKNS0_21LightMessageQueueTypeENS_8Ti
 static void rw_read(Obj *l) {
     HosThread *self = hos_self();
     AcquireSRWLockExclusive(&l->lk);
-    while (l->owner && l->owner != self) hos_cv_sleep(&l->cv, &l->lk, INFINITE);
+    while (l->owner && l->owner != self) {
+        hos_idle_begin(HOS_IDLE_WHILE_OWNED, &l->owner, 0);
+        hos_cv_sleep(&l->cv, &l->lk, INFINITE);
+        hos_idle_end();
+    }
     l->readers++;
     ReleaseSRWLockExclusive(&l->lk);
 }
@@ -1389,7 +1499,9 @@ static int rw_write(Obj *l, int try_only) {
     if (l->owner == self) { l->count++; ReleaseSRWLockExclusive(&l->lk); return 1; }
     while (l->owner || l->readers) {
         if (try_only) { ReleaseSRWLockExclusive(&l->lk); return 0; }
+        hos_idle_begin(l->owner ? HOS_IDLE_WHILE_OWNED : HOS_IDLE_WHILE_SET, l->owner ? (const volatile void *)&l->owner : &l->readers, 0);
         hos_cv_sleep(&l->cv, &l->lk, INFINITE);
+        hos_idle_end();
     }
     l->owner = self;
     l->count = 1;
@@ -1501,10 +1613,13 @@ static uint64_t wait_any(uint64_t multiwait, int64_t timeout_ns) {
         const int64_t now = hos_now_ns();
         if (timeout_ns == 0 || (timeout_ns > 0 && now >= deadline)) break;
         const int64_t left = wake - now;
+        hos_idle_begin(HOS_IDLE_POLLING, NULL, 0);
         hos_cv_sleep(&mw_cv, &mw_lock, left < 1000000 ? 1 : left < 5000000 ? (DWORD)((left + 999999) / 1000000) : 5);
+        hos_idle_end();
     }
     InterlockedDecrement(&mw_waiting);
     ReleaseSRWLockExclusive(&mw_lock);
+    hos_idle_woke();
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, found_watch ? found_watch : multiwait, 0);   /* (the object that ended it) */
     return found;
 }
@@ -1596,6 +1711,7 @@ HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9Mut
     }
     const int owed = cv_leave(cv, m, gen, life);
     ReleaseSRWLockExclusive(&cv->lk);
+    hos_idle_woke();
 #ifdef TRACY_ENABLE
     HT_ZONE_END(tz);
 #endif

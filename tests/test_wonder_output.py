@@ -44,6 +44,7 @@ static uint64_t window_pixels;
 static const char *test_options_file = "";
 const char *hos_options_file(void) { return test_options_file; }
 uint64_t hos_wonder_window_pixels(void) { return window_pixels; }
+int coop_session; int hos_coop_session(void) { return coop_session; }
 uint64_t hos_wonder_live_pixels(void) { return window_pixels; }
 int hos_output_handheld(void) { return handheld; }
 uint32_t test_output_w = 2560, test_output_h = 1440;
@@ -295,6 +296,11 @@ int main(void) {
     window_pixels = (uint64_t)2160 << 32 | 5120;   /* Window mode's drawable stays capped */
     check(1920, 1080, 0, 1920, 1080, 4416, 1864);
     assert(hos_wonder_window_aspect == 1);
+    coop_session = 1;   /* an online co-op session is 16:9 on every PC, whatever the window or the settings ask for */
+    check(1920, 1080, 0, 1920, 1080, 1920, 1080);
+    assert(hos_wonder_window_aspect == 0 && wonder_view_ratio == 1920.0f / 1080);
+    check_aspect("aspect=21:9\n", 3840, 2160, 5120, 2160);
+    coop_session = 0;
     window_pixels = 0, hos_wonder_window_aspect = 0;
     set_arena_hooks(0);   /* missing arena hooks: the full requests fall back to the old capped aspect */
     check(5120, 2160, 0, 5120, 2160, 4416, 1864);

@@ -218,6 +218,8 @@ static inline uint64_t marks_from(uint64_t p, uint64_t p1) {
     return (marks_set64(&a64_dirty[w]) >> (p - w)) & ((1ull << (p1 - p)) - 1);
 }
 #endif
+extern uint8_t hos_rewind_marks[];
+void hos_rewind_marks_lock(int on);
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
     /* (HOS_COLLECT_WIDE=0: 32 marks a step at most, as before; the pages found are the same either way, so HOS_AB may flip it
        between two walks: host/hos_ab.c) */
@@ -242,6 +244,8 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
 #endif
     size_t n = 0, cap = 4096;
     uint32_t *out = malloc(cap * sizeof *out);
+    const int rewinds = __builtin_expect(hos_rewind_on, 0);
+    if (rewinds) hos_rewind_marks_lock(1);
     for (int r = 0; r < nranges; r++) {
         const uint64_t lo = ranges[r][0], hi = ranges[r][1] < hos_guest_size() ? ranges[r][1] : hos_guest_size();
         uint64_t p1 = (hi + 4095) >> 12;
@@ -290,9 +294,11 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
                     }
                 }
             }
-            if (__atomic_load_n(&a64_dirty[p], __ATOMIC_RELAXED) && __atomic_exchange_n(&a64_dirty[p], 0, __ATOMIC_ACQUIRE)) {
+            const uint8_t mark = __atomic_load_n(&a64_dirty[p], __ATOMIC_RELAXED) ? __atomic_exchange_n(&a64_dirty[p], 0, __ATOMIC_ACQUIRE) : 0;
+            if (mark) {
                 if (n == cap) out = realloc(out, (cap *= 2) * sizeof *out);
                 out[n++] = (uint32_t)p;
+                if (rewinds && mark == 1) hos_rewind_marks[p] = 1;   /* (wonder_rewind.c looks too; 2: it has, HOS_MARK_SEEN) */
             }
             p++;
 #if HOS_MARKS_VECTOR
@@ -303,6 +309,7 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
 #endif
         }
     }
+    if (rewinds) hos_rewind_marks_lock(0);
     *pages = out;
     return (int64_t)n;
 }
@@ -518,6 +525,7 @@ void hos_cheat_set(int i, int on);
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 uint32_t hos_wonder_bandages(void);
 int64_t hos_vi_native_present_period_ns(void);
+int64_t hos_wonder_coop_shows_ago(void);
 
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
@@ -547,6 +555,7 @@ static const MkwVkHost vk_host = {
     hos_nfc_choose_folder,   /* (version 50, Wondershot) */
     host_wonder_aspect_set,   /* (version 52, Wondershot live aspect) */
     hos_vi_native_present_period_ns,   /* (version 53, clock budget of the current native present) */
+    hos_wonder_coop_shows_ago,   /* (version 55, wonder_coop.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

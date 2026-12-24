@@ -1083,6 +1083,7 @@ static void mod_text(Mod *m) {
 }
 
 int hos_mods_count(void) { return nmods; }
+uint64_t hos_mods_stamp(void) { return start_key; }   /* (wonder_coop_room.c: the mods this start has, their order and switches) */
 const char *hos_mods_dir(void) { return root_dir; }
 
 /* mod i (the list's order): its name, its two lines, whether it is on; 0 past the end */

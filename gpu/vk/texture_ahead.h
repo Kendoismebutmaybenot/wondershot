@@ -15,9 +15,9 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <list>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace mkwvk::texture_ahead {
@@ -158,19 +158,43 @@ private:
 constexpr uint32_t kDrawnMagic = 0x4454534c, kDrawnVersion = 3;
 /// The most the list holds (256 KB in its file). Each load of a save adds the textures it draws that the list has not (at
 /// another place than the last time, or not drawn then): a tenth to a third of an arrival's, 80 to 260 a load on a Steam
-/// Deck. Full, the list starts again with the next new one and the loads after it fill it again
+/// Deck. Full, the next new one takes the place of the one used longest ago (DrawnList)
 constexpr size_t kDrawnMax = 32768;
 
-/// `entry` put in the list; false when it was there
-inline bool remember(std::unordered_set<uint64_t>* set, uint64_t entry) {
-    if (set->count(entry)) return false;
-    if (set->size() >= kDrawnMax) set->clear();
-    set->insert(entry);
-    return true;
-}
+/// The list, the entry used longest ago first (its file keeps that order). Full, a new entry takes that one's place, so what
+/// a load looks for stays. Emptied whole instead, it left the next load nothing
+class DrawnList {
+public:
+    DrawnList() = default;
+    DrawnList(const DrawnList&) = delete;   // (at_ points into order_)
+    DrawnList& operator=(const DrawnList&) = delete;
+    /// Whether `entry` is in the list; if so it is now the one used last
+    bool use(uint64_t entry) {
+        const auto it = at_.find(entry);
+        if (it == at_.end()) return false;
+        order_.splice(order_.end(), order_, it->second);
+        return true;
+    }
+    /// `entry` put in the list, the one used last; false when it was there
+    bool add(uint64_t entry) {
+        if (use(entry)) return false;
+        if (order_.size() >= kDrawnMax) at_.erase(order_.front()), order_.pop_front();
+        order_.push_back(entry);
+        at_[entry] = std::prev(order_.end());
+        return true;
+    }
+    size_t count(uint64_t entry) const { return at_.count(entry); }   // (no use: for the checks)
+    size_t size() const { return order_.size(); }
+    std::list<uint64_t>::const_iterator begin() const { return order_.begin(); }
+    std::list<uint64_t>::const_iterator end() const { return order_.end(); }
+
+private:
+    std::list<uint64_t> order_;
+    std::unordered_map<uint64_t, std::list<uint64_t>::iterator> at_;
+};
 
 /// The file's signatures added to `set`; false (and nothing added) when it is not there, cut short or not one of these
-inline bool load_drawn(const char* path, std::unordered_set<uint64_t>* set) {
+inline bool load_drawn(const char* path, DrawnList* set) {
     std::FILE* f = std::fopen(path, "rb");
     if (!f) return false;
     uint32_t head[2] = {0, 0};
@@ -185,12 +209,12 @@ inline bool load_drawn(const char* path, std::unordered_set<uint64_t>* set) {
     }
     std::fclose(f);
     if (!ok) return false;
-    set->insert(all.begin(), all.end());
+    for (const uint64_t e : all) set->add(e);
     return true;
 }
 
 /// `set` written to the file, whole, through a file beside it: a run cut off while it writes leaves the old one
-inline bool save_drawn(const char* path, const std::unordered_set<uint64_t>& set) {
+inline bool save_drawn(const char* path, const DrawnList& set) {
     const std::string tmp = std::string(path) + ".tmp";
     std::FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) return false;

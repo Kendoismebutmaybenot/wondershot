@@ -155,6 +155,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "wonder_double_movement_speed": "&opts.wonder_double_speed",
     "wonder_super_speed_factor": "&opts.wonder_speed_factor",
     "wonder_duplicate_characters": "&opts.wonder_duplicate_characters",
+    "wonder_gpu_clock": "&opts.wonder_gpu_clock",
     "wonder_invincibility": "&opts.wonder_invincibility",
     "wonder_model": "&opts.wonder_model",
     "wonder_moon_jump": "&opts.wonder_moon_jump",

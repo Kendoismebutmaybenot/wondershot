@@ -153,7 +153,7 @@ static uint32_t arbitrate_lock(uint32_t owner, uint64_t mutex, uint32_t tag) {
     waiters[nwaiters++] = (Waiter){self, mutex, 0, tag, 0};
     ReleaseSRWLockExclusive(&klock);
     int to;
-    hos_thread_wait(self, -1, &to);   /* woken once release_locked made us the owner */
+    hos_thread_wait_lock(self, &to);   /* woken once release_locked made us the owner */
     return 0;
 }
 
@@ -432,6 +432,8 @@ void a64_svc(Ctx *c, uint32_t imm) {
         return;
     case 0x07:   /* ExitProcess */
         hos_log("svcExitProcess");
+        void hos_vi_present_trace_end(void);
+        hos_vi_present_trace_end();   /* (HOS_PRESENT_TRACE's rows still held: ExitProcess runs no atexit) */
         hos_log_flush();
         void hos_crash_clean_end(void);
         hos_crash_clean_end();

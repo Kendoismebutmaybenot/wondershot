@@ -14,7 +14,7 @@ RUN_ALL_ARGS = ['--cxx', '{cxx}']
 
 ROOT = Path(__file__).resolve().parents[1]
 CALLS = ("vkWaitForFences", "vkAcquireNextImageKHR", "vkResetFences", "vkResetCommandPool",
-         "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkQueueSubmit2", "vkQueuePresentKHR")
+         "vkBeginCommandBuffer", "vkEndCommandBuffer", "submit_or_retry", "vkQueuePresentKHR")
 
 
 def main():

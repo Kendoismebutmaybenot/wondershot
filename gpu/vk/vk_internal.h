@@ -116,6 +116,7 @@ struct QueueMutex {
 struct Device {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
+    bool vrs = false;   // (RX_VK_VRS=1 and the device has the pipeline fragment shading rate: vrs.h)
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties memory{};
     VkPhysicalDeviceFeatures features{};
@@ -373,6 +374,10 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n);
 struct SubmittedRead { uint64_t gpu; void* dst; uint64_t n; };
 void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count);   // (pools_mu once for all of them)
 bool pools_mirrored();   // (vk_memory.cpp mirror_on: the buffer pools have VRAM mirrors)
+VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence);   // (vk_replay.cpp; dev.present_mu held)
+void memory_submit_refused();         // (vk_memory.cpp: presses the valves; no lock taken)
+uint64_t memory_refused_spares();     // (vk_memory.cpp: the capture spares trimmed once a run of refusals)
+void texture_memory_refused();        // (vk_texture.cpp: the next present frees the idle staging arenas and the reaper's queue)
 bool memory_sparse_wait(VkSemaphoreSubmitInfo* w);   // (vk_memory.cpp, RX_VK_MIRROR_SPARSE: a submission's wait for the sparse binds; dev.present_mu held)
 uint64_t memory_capture_view();          // (bumped when a capture is published or any page is stamped)
 uint64_t memory_page_stamp(uint64_t gpu); // (that address's page only)

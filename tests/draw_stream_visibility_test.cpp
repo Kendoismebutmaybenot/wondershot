@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#define submit_or_retry(si, fence) vkQueueSubmit2(dev.queue, 1, &(si), fence)   // (submit_retry.h: test_submit_retry.py)
 static void require(bool ok,const char* why) { if(!ok) { std::fprintf(stderr,"FAIL: %s\n",why); std::exit(1); } }
 struct Allocation { std::vector<uint8_t> cpu,visible; };
 using VmaAllocation=Allocation*;

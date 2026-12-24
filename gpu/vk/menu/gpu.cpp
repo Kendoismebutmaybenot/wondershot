@@ -7,6 +7,7 @@
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
+#include "vk_gpu_clock.h"
 #include "vk_internal.h"   // (gpu_device_names: vk_main.cpp pick_device)
 #endif
 
@@ -38,6 +39,20 @@ const char* tx_gpu(int v) {
 }
 #endif
 MODULE_HINTS(hn_gpu, 0, "The best dedicated GPU.")
+/// (the GPU performance row's choices, and its line while RX_VK_GPU_CLOCK holds it)
+const char* tx_gpu_clock(int v) {
+    static const char* t[] = {"System managed", "Balanced (1300 MHz)", "Maximum (1600 MHz)"};
+    return (unsigned)v < 3 ? t[v] : t[1];
+}
+const char* hn_gpu_clock(int v, int variant) {
+    static const char* const t[] = {"SteamOS and the driver pick the GPU's clock.",
+                                    "The GPU held at 1300 MHz while the game runs.",
+                                    ("The GPU held at 1600 MHz while the game runs, for more battery use and heat. 1300 MHz where "
+                                     "SteamOS does not allow it.")};
+    if (variant == 1 || (variant < 0 && getenv("RX_VK_GPU_CLOCK")))
+        return "Set by RX_VK_GPU_CLOCK (longshot_env.txt or the environment): remove that line to choose here.";
+    return variant <= 0 ? t[(unsigned)v < 3 ? v : 1] : nullptr;
+}
 } // namespace
 
 MENU_MODULE(gpu) {
@@ -52,6 +67,17 @@ MENU_MODULE(gpu) {
               .preset_exempt = true,
               .text = MENU_HOOK([](int v) { return std::string(tx_gpu(v)); }),
               .hint = hn_gpu})
+        .row({.key = "wonder_gpu_clock",
+              .label = "GPU performance",
+              .help = "The Steam Deck's GPU clock. Applies after a restart.",
+              .value = &opts.wonder_gpu_clock,
+              .lo = 0, .hi = 2,
+              .restart = true,
+              .preset_exempt = true,
+              .shown = MENU_HOOK(gpu_clock_row_shown),
+              .locked = []() -> const char* { return getenv("RX_VK_GPU_CLOCK") ? hn_gpu_clock(0, -1) : nullptr; },
+              .text = [](int v) { return std::string(tx_gpu_clock(v)); },
+              .hint = hn_gpu_clock})
         .row({.key = "low_end_mode",
               .label = "Low-end mode",
               .help = "Uses less GPU memory by loading some large textures at lower detail. Applies after a restart.",

@@ -1590,6 +1590,77 @@ WONDER_ROTATION_DECL = ("extern int hos_wonder_rotation_roll(Ctx *c);\n"
                         "extern int hos_wonder_rotation_tick(Ctx *live, Ctx *call);\n")
 
 
+# (Wondershot) Online couch co-op (host/wonder_coop.c). f_801db9b0, the game's frame function: a session's tick starts there,
+# before anything of the frame runs. f_8014a760, "is the resource loader at rest" (0: yes): a tick starts with every load done,
+# and what the sound thread asks the same loader for meanwhile must not put a scene's start off by a tick on one PC.
+# f_809ba6c0, f_809ba940, f_803da6b0: the play mode and player count screens opening, and a button turned on or off
+# (host/wonder_coop_menu.c)
+# f_8014d9e0: the frame hands a job graph to its workers (in a session it runs them itself, in one order on every PC);
+# f_8003bf00: a job there that belongs to one worker is then anyone's. f_8014d7a0 and f_8003ade0: the same for the actors' graph
+# (BaseProcExecutor), which a job on each core starts its own core's executor for: the first one started does it all.
+WONDER_COOP_HOOKS = (
+    ("void f_801db9b0(Ctx *__restrict A64_NOESC c) {\n", "    hos_wonder_coop_frame(c);\n"),
+    ("void f_8014d9e0(Ctx *__restrict A64_NOESC c) {\n", "    hos_wonder_coop_submit(c);\n"),
+    ("void f_8014d7a0(Ctx *__restrict A64_NOESC c) {\n", "    hos_wonder_coop_actors(c);\n"),
+    ("void f_8014a760(Ctx *__restrict A64_NOESC c) {\n", "    if (hos_wonder_coop_loaded()) { c->x[0] = 0; return; }\n"),
+    ("void f_809ba6c0(Ctx *__restrict A64_NOESC c) {\n", "    hos_wonder_coop_how(c);\n"),
+    ("void f_809ba940(Ctx *__restrict A64_NOESC c) {\n", "    hos_wonder_coop_count(c);\n"),
+    ("void f_803da6b0(Ctx *__restrict A64_NOESC c) {\n", "    if (hos_wonder_coop_off(c->x[0])) c->x[1] = 0;\n"),
+)
+WONDER_COOP_ORDER = (
+    ("if (!c->z) { { A64_POLL(c); goto L_8003c02c; } }\nL_8003c408:;\n",
+     "if (!c->z && !hos_wonder_coop_in_order(c->x[20])) { { A64_POLL(c); goto L_8003c02c; } }\nL_8003c408:;\n"),
+    ("if (c->z) { goto L_8014d834; }\nL_8014d818:;\n", "if (c->z || hos_wonder_coop_in_order(recomp_load64(c,c->x[19] + 256))) { goto L_8014d834; }\nL_8014d818:;\n"),
+    ("L_8014d7d4:;\n", "L_8014d7d4:;\n    if (hos_wonder_coop_ran(recomp_load64(c,c->x[19] + 256))) { goto L_8014d860; }\n"),
+    ("if (c->z) { goto L_8003b0c4; }\ngoto L_8003b484;\n", "if (c->z || hos_wonder_coop_in_order(c->x[20])) { goto L_8003b0c4; }\ngoto L_8003b484;\n"),
+    ("if (c->z) { { A64_POLL(c); goto L_8003b0dc; } }\ngoto L_8003b7b0;\n",
+     "if (c->z || hos_wonder_coop_in_order(c->x[20])) { { A64_POLL(c); goto L_8003b0dc; } }\ngoto L_8003b7b0;\n"),
+    ("if (c->z) { goto L_8003b994; }\n    c->x[10]=recomp_load32(c,c->x[19] + 216);\n",
+     "if (c->z || hos_wonder_coop_in_order(c->x[20])) { goto L_8003b994; }\n    c->x[10]=recomp_load32(c,c->x[19] + 216);\n"),
+)
+WONDER_COOP_DECL = ("extern void hos_wonder_coop_frame(Ctx *c);\nextern int hos_wonder_coop_loaded(void);\n"
+                    "extern void hos_wonder_coop_how(Ctx *c);\nextern void hos_wonder_coop_count(Ctx *c);\n"
+                    "extern int hos_wonder_coop_off(uint64_t button);\nextern int hos_wonder_coop_in_order(uint64_t graph);\nextern void hos_wonder_coop_submit(Ctx *c);\n"
+                    "extern void hos_wonder_coop_actors(Ctx *c);\nextern int hos_wonder_coop_ran(uint64_t graph);\n")
+
+
+# (Wondershot) The physics world's solver steps, set each update as (int)(frame step * 8 + 0.001) in f_800be3e0 and f_8287a2d0
+# (f_805acc30 stores it at the world's +712). A frame under 1/480 s got none, and the first one after it that got some read past
+# its contacts and crashed the game (f_82653240): Uncapped far above 240 fps, or two quick frames in a row. At least one, but
+# for a step of 0. Every frame of 1/480 s and longer keeps the game's own count.
+WONDER_SOLVER_OLD = "    c->x[1]=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);\n"
+WONDER_SOLVER_CALLS = ("c->x[30] = 0x800be5f4ULL; f_805acc30(c);\n", "c->x[30] = 0x8287a34cULL; f_805acc30(c);\n")
+WONDER_SOLVER_NEW = ("    if ((int32_t)c->x[1] == 0 && (int32_t)recomp_load32(c,c->x[19] + 56) > 0) c->x[1] = 1;"
+                     "   /* (nx2/oot_patches.py: a solver step at least) */\n")
+
+
+def patch_wonder_solver(s):
+    """At least one physics solver step a frame (WONDER_SOLVER_OLD); idempotent."""
+    for call in WONDER_SOLVER_CALLS:
+        if s.count(WONDER_SOLVER_OLD + call) == 1:
+            s = s.replace(WONDER_SOLVER_OLD + call, WONDER_SOLVER_OLD + WONDER_SOLVER_NEW + call, 1)
+        elif s.count(call) and WONDER_SOLVER_NEW + call not in s:
+            raise RuntimeError("Wonder physics: the solver's step count changed shape")
+    return s
+
+
+def patch_wonder_coop(s):
+    """The co-op session's hooks at the head of their functions; idempotent."""
+    original = s
+    for head, call in WONDER_COOP_HOOKS:
+        if s.count(head) == 1 and head + call not in s:
+            s = s.replace(head, head + call, 1)
+    found = [s.count(old) - s.count(new) * new.count(old) for old, new in WONDER_COOP_ORDER]
+    if found == [1] * len(found):
+        for old, new in WONDER_COOP_ORDER:
+            s = s.replace(old, new, 1)
+    elif any(found):
+        raise RuntimeError("Wonder co-op: the job graph changed shape")
+    if s != original and WONDER_COOP_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_COOP_DECL, 1)
+    return s
+
+
 def patch_wonder_rotation_sound(s):
     """AssistantRotation's repeated Roll/Stop above 60 fps held by turn/frame hooks; idempotent, anchors checked."""
     original = s
@@ -3297,6 +3368,14 @@ def patch_file(s, name, protect_hearts=False):
     if rotation_sound != out:
         lines.append("oot_patches: Wonder AssistantRotation sound holds repeated high-FPS phases in " + name)
         out = rotation_sound
+    solver = patch_wonder_solver(out)
+    if solver != out:
+        lines.append("oot_patches: Wonder physics solver step in " + name)
+        out = solver
+    coop = patch_wonder_coop(out)
+    if coop != out:
+        lines.append("oot_patches: Wonder co-op hooks in " + name)
+        out = coop
     rail_count = patch_wonder_rail_count(out)
     if rail_count != out:
         lines.append("oot_patches: Wonder rail objects placed between 60 Hz counts in " + name)

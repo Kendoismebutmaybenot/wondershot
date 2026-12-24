@@ -72,6 +72,7 @@
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "present_pace.h"
 #include "present_depth.h"
+#include "submit_retry.h"   // (longshot: a submit refused for want of memory, made again)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -321,6 +322,48 @@ bool batch_on() {
     return on && batch_tl != VK_NULL_HANDLE;
 }
 } // namespace
+// ---- (longshot, #1879 and #4298) a submit the driver refused for want of memory: memory given back and the submit made
+// again (submit_retry.h). Every caller holds dev.present_mu, so nothing else is submitted in between: the order stands ----
+static bool submit_retry_on() {
+    static const bool on = [] {
+        const bool v = env_on_or("RX_VK_SUBMIT_RETRY", 1);
+        if (!v) logf("vk: a submit refused for want of memory is not tried again (RX_VK_SUBMIT_RETRY=0)");
+        return v;
+    }();
+    return on;
+}
+/// (a test: RX_VK_TEST_SUBMIT_REFUSE=<n> answers the first try of every n-th submit with VK_ERROR_OUT_OF_DEVICE_MEMORY
+/// without making it, so any card plays the refusal and what follows it. Unset: never)
+static bool test_submit_refused() {
+    static const uint64_t every = getenv("RX_VK_TEST_SUBMIT_REFUSE") ? (uint64_t)std::max(0, atoi(getenv("RX_VK_TEST_SUBMIT_REFUSE"))) : 0;
+    static uint64_t submits = 0;   // (dev.present_mu)
+    return every && ++submits % every == 0;
+}
+/// What a refused submit does before it is made again: the GPU's work before it waited for, so nothing in flight holds
+/// memory resident; the import valves pressed and the next present told to free what is idle. Nothing is destroyed here and
+/// no lock of the valves is taken: they run at the next submissions and presents (a destroy under the queue's lock can wait
+/// for the recorder, whose own submit waits for this lock)
+static void submit_give_back(int tried, VkResult res) {
+    vkQueueWaitIdle(dev.queue);
+    memory_submit_refused();
+    texture_memory_refused();
+    static std::atomic<int> told{0};
+    if (told.fetch_add(1, std::memory_order_relaxed) < 16)
+        logf("vk: a submit refused for want of memory (%d): made again (try %d of %d)", (int)res, tried + 1, submit_retry::kTries);
+}
+VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) {   // (dev.present_mu held)
+    int tries = 0;
+    VkResult last = VK_SUCCESS;
+    const VkResult res = submit_retry::submit(
+        [&] {
+            const bool refuse = !tries++ && test_submit_refused();
+            return last = refuse ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkQueueSubmit2(dev.queue, 1, &si, fence);
+        },
+        [&](int tried) { submit_give_back(tried, last); }, [] { return submit_retry_on(); });
+    // (still refused at the last try: the valves' hold dates from it)
+    if (submit_retry::refused_for_memory((int)res) && submit_retry_on()) memory_submit_refused(), texture_memory_refused();
+    return res;
+}
 void queue_flush_locked() {   // (dev.present_mu held)
     if (pend.cbs.empty()) return;
     VkSemaphoreSubmitInfo sig[3]{{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO},
@@ -345,7 +388,7 @@ void queue_flush_locked() {   // (dev.present_mu held)
     si.pNext = reflex_submit_id(nullptr, pend.reflex);   // (NVIDIA Reflex: the game frame of the batch's first command buffer)
     VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
     if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
-    const VkResult res = vkQueueSubmit2(dev.queue, 1, &si, VK_NULL_HANDLE);
+    const VkResult res = submit_or_retry(si, VK_NULL_HANDLE);
     static int failures;
     if (res != VK_SUCCESS && failures++ < 8) logf("vk: batched submit %llu failed (%d)", (unsigned long long)batch_next, (int)res);
     if (res != VK_SUCCESS) part_feedback_refused.store(true, std::memory_order_release);
@@ -505,7 +548,7 @@ void gpu_time_collect(Recording& r) {
 }
 }   // namespace
 
-const char* const call_kind_names[kCallKinds] = {"BindPipeline", "PushDescriptorSetKHR", "PushConstants", "BindDescriptorSets", "BindVertexBuffers2", "BindIndexBuffer", "SetViewportWithCount", "SetScissorWithCount", "SetViewport", "SetScissor", "SetBlendConstants", "SetStencilReference", "SetStencilCompareMask", "SetStencilWriteMask", "SetDepthBias", "SetDepthBiasEnable", "SetLineWidth", "SetDepthBoundsTestEnable", "SetCullMode", "SetFrontFace", "SetPrimitiveTopology", "SetPrimitiveRestartEnable", "SetDepthTestEnable", "SetDepthWriteEnable", "SetDepthCompareOp", "SetStencilTestEnable", "SetStencilOp", "SetRasterizerDiscardEnable", "SetDepthClampEnableEXT", "SetPolygonModeEXT", "SetColorBlendEnableEXT", "SetColorBlendEquationEXT", "SetColorWriteMaskEXT", "SetAlphaToCoverageEnableEXT", "SetCheckpointNV"};
+const char* const call_kind_names[kCallKinds] = {"BindPipeline", "PushDescriptorSetKHR", "PushConstants", "BindDescriptorSets", "BindVertexBuffers2", "BindIndexBuffer", "SetViewportWithCount", "SetScissorWithCount", "SetViewport", "SetScissor", "SetBlendConstants", "SetStencilReference", "SetStencilCompareMask", "SetStencilWriteMask", "SetDepthBias", "SetDepthBiasEnable", "SetLineWidth", "SetDepthBoundsTestEnable", "SetCullMode", "SetFrontFace", "SetPrimitiveTopology", "SetPrimitiveRestartEnable", "SetDepthTestEnable", "SetDepthWriteEnable", "SetDepthCompareOp", "SetStencilTestEnable", "SetStencilOp", "SetRasterizerDiscardEnable", "SetDepthClampEnableEXT", "SetPolygonModeEXT", "SetColorBlendEnableEXT", "SetColorBlendEquationEXT", "SetColorWriteMaskEXT", "SetAlphaToCoverageEnableEXT", "SetFragmentShadingRateKHR", "SetCheckpointNV"};
 std::atomic<uint64_t> call_counts[kCallKinds];
 bool call_count_on() {
     static const bool on = [] { const char* e = getenv("RX_VK_CALL_COUNT"); return e && *e && *e != '0'; }();
@@ -1074,7 +1117,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     si.pNext = reflex_submit_id(nullptr);   // (NVIDIA Reflex: the frame being made)
     VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
     if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
-    const VkResult res = vkQueueSubmit2(dev.queue, 1, &si, r.fence);
+    const VkResult res = submit_or_retry(si, r.fence);
     r.submitted = res == VK_SUCCESS;
     static int failures;
     if (res != VK_SUCCESS && failures++ < 8) logf("vk: submit %llu failed (%d)", (unsigned long long)r.value, (int)res);
@@ -1130,7 +1173,7 @@ void part_submit(const PartSubmit& s) {
             si.pNext = reflex_submit_id(nullptr, s.reflex);   // (NVIDIA Reflex: the frame it was recorded in)
             VkSemaphoreSubmitInfo sparse_wait;   // (longshot: after the sparse mirrors' binds, RX_VK_MIRROR_SPARSE)
             if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
-            const VkResult res = vkQueueSubmit2(dev.queue, 1, &si, r.fence);
+            const VkResult res = submit_or_retry(si, r.fence);
             r.submitted = res == VK_SUCCESS;
             static std::atomic<int> failures{0};
             if (res != VK_SUCCESS && failures++ < 8) logf("vk: submit %llu failed (%d)", (unsigned long long)r.value, (int)res);
@@ -4862,10 +4905,14 @@ void log_frame_stats() {
             barrier_stats(&made, &left);
             static int64_t l_relaxed;
             const int64_t relaxed = pass_barriers_relaxed();
+            static int64_t l_owed;
+            const int64_t owed = dispatch_barriers_owed();
+            static int64_t l_disp;
+            const int64_t disp = dispatch_barriers_left_out();
             logf("vk: a frame: %.1f full barriers recorded, %.1f left out (nothing recorded since the one before), %.1f pass starts "
-                 "ordered in their fragment stages only (draw passes after draw passes)", (made - l_made) / 120.0, (left - l_left) / 120.0,
-                 (relaxed - l_relaxed) / 120.0);
-            l_made = made, l_left = left, l_relaxed = relaxed;
+                 "ordered in their fragment stages only (draw passes after draw passes), %.1f dispatch barriers left out, %.2f owed to the renderer's own work",
+                 (made - l_made) / 120.0, (left - l_left) / 120.0, (relaxed - l_relaxed) / 120.0, (disp - l_disp) / 120.0, (owed - l_owed) / 120.0);
+            l_made = made, l_left = left, l_relaxed = relaxed, l_owed = owed, l_disp = disp;
             std::string fl;   // (NVN's barrier bits: ORDER_PRIMITIVES 1, ORDER_FRAGMENTS 2, ORDER_FRAGMENTS_TILED 4, ORDER_INDIRECT_DATA 8, INVALIDATE_TEXTURE 0x10, _SHADER 0x20, _TEXTURE_DESCRIPTOR 0x40, _ZCULL 0x80)
             std::lock_guard lk(st_barrier_flags_mu);
             for (const auto& [bits, n] : st_barrier_flags) {
@@ -6812,7 +6859,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     reflex_submit_ends();
     // (NVIDIA Reflex: the frame this present shows; with frame generation the set's game frame, none for a made frame)
     si.pNext = reflex_submit_id(nullptr, reflex_present_frame);
-    res = vkQueueSubmit2(dev.queue, 1, &si, f.done);
+    res = submit_or_retry(si, f.done);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (present_defer_into) {   // (present ahead: the copy is queued; present_commit shows it at its time)
         present_defer_into->used = true;
@@ -7066,7 +7113,7 @@ struct PresentPacer {
 #endif
     void wait(int64_t game_at, int64_t game_wait, int64_t period) {
         const int64_t now = pace_clock();
-        const int64_t at = present_pace::due(line, now, game_at, game_wait, period);
+        const int64_t at = period < 0 ? present_pace::shown(line, now, game_at) : present_pace::due(line, now, game_at, game_wait, period);
         if (at <= now) return;
         const int64_t sleep_ns = at - now - 1000000;
         if (sleep_ns > 0) {
@@ -7195,7 +7242,10 @@ void presenter_loop() {
                 if (line.period)
                     logf("vk: present pacer: %d paced, %d waited, %d late, %d backed off (last 600 presents)",
                          line.paced, line.waited, line.came_late, line.let_go);
-                line.paced = line.waited = line.came_late = line.let_go = 0;
+                if (line.period < 0 && line.paced)
+                    logf("vk: present pacer: a session's pictures %.2f ms off their time on average, %d of %d over 2 ms, shown %.1f ms after it",
+                         line.uneven_ns / 1e6 / line.paced, line.uneven, line.paced, line.offset / 1e6);
+                line.paced = line.waited = line.came_late = line.let_go = line.uneven = 0, line.uneven_ns = 0;
                 if (shown_n)
                     logf("vk: presenter thread: the copy's fence %.2f ms, the present %.2f ms, shown %.2f ms after it (%d of 600)",
                          fence_ms / 600, present_ms / 600, shown_sum / shown_n, shown_n);
@@ -7272,9 +7322,11 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, OutputTr
     static const auto depth_switch = present_depth::switch_of(getenv("RX_VK_PRESENT_SHOWN_WAIT"));
     const bool fifo = dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR;
     const int refresh = fifo ? display_refresh_mhz() : 0;
-    const int64_t period = present_pace::use_period(present_budget, fifo, refresh, framegen_on());
-    const bool on = enabled && !no_host_pacing && opts.pace && !trial.generation;
-    presenter.pace_period = on && present_game_at ? period : 0;
+    const bool moments = present_budget < 0;   // (an Online Campaign session's: present_pace::shown)
+    const int64_t period = present_pace::use_period(moments ? -present_budget : present_budget, fifo, refresh, framegen_on());
+    // (a session's are always paced: a tick takes longer than the pictures after it, which would be shown in a rush)
+    const bool on = enabled && !no_host_pacing && (opts.pace || moments) && !trial.generation;
+    presenter.pace_period = !on || !present_game_at ? 0 : moments && period ? -1 : period;
     static int64_t last_game_at = 0;
     presenter.game_wait = async_on() ? present_queue_wait
         : present_pace::own_thread_wait(present_drain_wait, present_game_at, last_game_at, presenter.pace_period);
@@ -8214,8 +8266,10 @@ void submit(const uint64_t* handles, int n) {
 }
 void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
     fps_presented();   // (the FPS counter: the game's frame ends here, on its presenting thread)
-    const int64_t game_at = pace_clock();
-    const int64_t period = host && host->version >= 53 && host->native_present_period_ns ? host->native_present_period_ns() : 0;
+    int64_t game_at = pace_clock();
+    int64_t period = host && host->version >= 53 && host->native_present_period_ns ? host->native_present_period_ns() : 0;
+    if (const int64_t ago = host && host->version >= 55 && host->native_present_shows_ago_ns ? host->native_present_shows_ago_ns() : -1; ago >= 0)
+        game_at -= ago, period = -std::max<int64_t>(period, 1);   // (a session's: the time its picture shows, the budget below 0)
 #ifdef TRACY_ENABLE
     HT_SCOPE("rx present (game thread)");
 #endif
@@ -8454,7 +8508,7 @@ bool replay_flush_upload(VkCommandBuffer cur) {
             si.pNext = reflex_submit_id(nullptr);
             VkSemaphoreSubmitInfo sparse_wait;
             if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
-            sub_res = vkQueueSubmit2(dev.queue, 1, &si, r->fence);
+            sub_res = submit_or_retry(si, r->fence);
         }
         if (sub_res != VK_SUCCESS) {
             static int failures;
@@ -8595,13 +8649,21 @@ void fill_replay_table(MkwVkRenderer& t) {
             const int who = id - HOS_OPT_WONDER_LOOK_COLOUR;
             if (who < outfit_colour::kWho) return outfit_colour::look_colour(who);
             const int yoshi = who - outfit_colour::kWho;
-            return yoshi < yoshi_colour::kVariants ? yoshi_colour::custom(yoshi) : outfit_colour::look_second_colour(yoshi - yoshi_colour::kVariants);
+            return yoshi < yoshi_colour::kVariants ? yoshi_colour::worn(yoshi) : outfit_colour::look_second_colour(yoshi - yoshi_colour::kVariants);
         }
         if (id >= HOS_OPT_WONDER_DUPLICATE_COLOUR && id < HOS_OPT_WONDER_DUPLICATE_COLOUR_END) {
             const int n = 1 + (id - HOS_OPT_WONDER_DUPLICATE_COLOUR) / 16, who = (id - HOS_OPT_WONDER_DUPLICATE_COLOUR) % 16;
             if (who < outfit_colour::kWho) return outfit_colour::colour_of(who, outfit_colour::duplicate_look(who, n));
             const int yoshi = who - outfit_colour::kWho, skin = yoshi - yoshi_colour::kVariants;
             return skin < 0 ? outfit_colour::duplicate_yoshi(yoshi, n) : outfit_colour::second_colour_of(skin, outfit_colour::duplicate_look(skin, n));
+        }
+        if (id >= HOS_OPT_WONDER_SHOWN_LOOK && id < HOS_OPT_WONDER_SHOWN_LOOK_END) {   // (what this PC's player chose)
+            using namespace outfit_colour;
+            int i = id - HOS_OPT_WONDER_SHOWN_LOOK;
+            if (i < kSkinned) return skin(i);
+            if ((i -= kSkinned) < kSkinned * kParts) return custom(i / kParts, i % kParts);
+            if ((i -= kSkinned * kParts) < kToads) return spots(i);
+            return yoshi_colour::custom(i - kToads);
         }
         if (id == HOS_OPT_HDR_TONEMAP) return scene_tonemap_on();
         if (id == HOS_OPT_HDR_PEAK) return std::clamp(opts.hdr_peak, 400, 10000);

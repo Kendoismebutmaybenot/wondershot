@@ -1313,6 +1313,25 @@ bool cap_free_async_on() {
     }();
     return on;
 }
+// (a submit the driver refused for want of memory, vk_replay.cpp submit_or_retry: for retired_give_back::kRefusedHoldMs the
+// retired imports wait only their short wait and no capture spare is made ahead. Set under the queue's lock, so atomics
+// only: nothing here takes a lock the valves hold)
+static std::atomic<int64_t> submit_refused_ms{0};
+static std::atomic<bool> refused_run_began{false};
+}  // namespace
+static int64_t refusal_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void memory_submit_refused() {
+    const int64_t now = std::max<int64_t>(1, refusal_now_ms());
+    const int64_t before = submit_refused_ms.exchange(now, std::memory_order_relaxed);
+    if (!retired_give_back::refused_lately(now, before)) refused_run_began.store(true, std::memory_order_relaxed);
+}
+static bool submit_refused_lately() {   // (never refused, the usual case: one load, no clock read)
+    const int64_t at = submit_refused_ms.load(std::memory_order_relaxed);
+    return at && retired_give_back::refused_lately(refusal_now_ms(), at);
+}
+namespace {
 std::mutex cap_gone_mu;   // (a leaf: the queue alone)
 std::condition_variable cap_gone_cv;
 std::vector<std::pair<VkBuffer, VmaAllocation>> cap_gone;
@@ -1381,7 +1400,7 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
                 cap_free.erase(cap_free.begin() + (ptrdiff_t)victim);
             }
         }
-        if (!(from_worker && pressure) && cap_free.size() + workers < 12 && size <= (256ull << 20) &&
+        if (!(from_worker && (pressure || submit_refused_lately())) && cap_free.size() + workers < 12 && size <= (256ull << 20) &&
             cap_free_bytes + size + pending <= limit) {
             cap_free.push_back({buffer, alloc, map, size});
             cap_free_bytes += size;
@@ -1412,6 +1431,18 @@ void cap_free_trim(uint64_t keep_bytes) {
         destroy_buffer(f.buffer, f.alloc);
     }
 }
+}  // namespace
+/// The capture spares down to 32 MB, once a run of refused submits (trimmed at every refusal, the spares the captures gave
+/// back in between would be let go each time). The bytes let go. texture_frame's thread
+uint64_t memory_refused_spares() {
+    if (!refused_run_began.exchange(false, std::memory_order_relaxed)) return 0;
+    uint64_t before, after;
+    { std::lock_guard lk(cap_free_mu); before = cap_free_bytes; }
+    cap_free_trim(32ull << 20);
+    { std::lock_guard lk(cap_free_mu); after = cap_free_bytes; }
+    return before > after ? before - after : 0;
+}
+namespace {
 // (a capture's buffer by its size class: 2, 4, 8, then 16 MB and up to the MB. It was never under 16 MB, for captures of ~1 MB:
 // 25 kept ones were 413 MB of host-cached system memory, all resident, and three to a 64 MB block left 14 MB of each unused.
 // RX_VK_CAP_MIN_MB=<n>: the smallest (2), 16: as before. From 16 MB each has a memory object of its own: RX_VK_CAP_BLOCKS=1: not)
@@ -1494,7 +1525,7 @@ void cap_spare_make(uint64_t size, int index) {
 /// A spare of at least `size` (32, 64 or 128 MB classes only) is there, or one of its class is being made (cap_free_mu held)
 void cap_prewarm_class(uint64_t size) {
     const int index = cap_prewarm_index(size);
-    if (index < 0 || cap_shutting_down.load() || linux_pressure_shortfall()) return;
+    if (index < 0 || cap_shutting_down.load() || linux_pressure_shortfall() || submit_refused_lately()) return;
     static const uint64_t kCls[4] = {32, 64, 128, 192};
     const uint64_t cls = kCls[index];
     const uint64_t bytes = cls << 20;
@@ -4308,16 +4339,20 @@ std::vector<WriteBack> writebacks;
 // for buffers with strict non-resident access (reads 0, writes dropped), which nothing of the game's reaches. On by
 // default (the maintainer's call; measured on an RTX 4070 SUPER with 6 and 8 GB allowances and an RTX 3060 Ti 8 GB);
 // RX_VK_MIRROR_SPARSE=0 (or off, false, no: longshot_env.h's rule): whole mirrors, as before. Off on its own, and logged,
-// where the device lacks strict sparse residency for buffers ----
+// where the device lacks strict sparse residency for buffers. Off by default on a card with 16 GB of VRAM or more
+// (policy_rule::mirror_sparse, device_policy.h), where the memory spared is not short; =1 keeps them sparse there ----
 bool mirror_sparse_on() {
     static const bool on = [] {
         const char* v = getenv("RX_VK_MIRROR_SPARSE");
-        const bool asked = !v || !env_value_off(v);
+        const bool asked = v ? !env_value_off(v) : policy_rule::mirror_sparse(device_vram_bytes());
         const bool can = dev.sparse_buffers && dev.features.sparseResidencyBuffer &&
                          dev.props.sparseProperties.residencyNonResidentStrict;
         if (asked)
             logf("vk: sparse VRAM mirrors (RX_VK_MIRROR_SPARSE): %s",
                  can ? "on" : "not on this device (no strict sparse residency for buffers): whole mirrors");
+        else if (!v)
+            logf("vk: sparse VRAM mirrors (RX_VK_MIRROR_SPARSE): off, %llu MB of VRAM: whole mirrors",
+                 (unsigned long long)(device_vram_bytes() >> 20));
         return asked && can;
     }();
     return on;
@@ -5738,6 +5773,9 @@ void retired_imports_give_back() {   // (pools_mu held)
         if (++calls % 16 == 0 && system_heap_usage(&used, &budget))
             want = retired_give_back::want(retired_give_back::settled(used, dead_import_bytes), budget, high, low);
     }
+    // (a submit refused for want of memory lately: every retired pool past its short wait goes, not only the low watermark's
+    // worth, since the driver gave no figure)
+    if (mode == Mode::GRACE && high > 0 && submit_refused_lately()) want = ~0ull;
     const int64_t now = mode == Mode::GRACE ? import_now_ms() : 0;
     uint64_t retired_bytes = 0;
     size_t retired_alive = 0;

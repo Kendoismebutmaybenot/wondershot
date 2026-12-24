@@ -133,8 +133,10 @@ def check_sources():
         if body.strip() not in ("(" + prefix + tail, "(" + prefix + profiled + tail):
             bad.append("vk_work.h: %s does not preserve its work class and recorder route: %s" % (name, body))
     for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",
-                 "inline void note_work() { work_epoch++; }",
-                 "inline void note_other_work() { work_epoch++, other_work_since_barrier = true; }"):
+                 "extern thread_local bool dispatch_barrier_owed;",
+                 "inline void note_work() {\n    if (dispatch_barrier_owed) dispatch_owed_barrier();\n    work_epoch++;\n}",
+                 "inline void note_other_work() {\n    if (dispatch_barrier_owed) dispatch_owed_barrier();\n"
+                 "    work_epoch++, other_work_since_barrier = true;\n}"):
         if want not in work:
             bad.append("vk_work.h: not found: " + want)
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
@@ -169,7 +171,7 @@ def check_sources():
             later = text[text.rfind('#include "vk_work.h"') + len('#include "vk_work.h"'):]
             # The online menu is an implementation fragment, not a header.
             if path.name == "vk_menu.cpp":
-                later = later.replace('#include "../../host/wonder_online/menu.inc"', '')
+                later = later.replace('#include "../../host/wonder_online/menu.inc"', '').replace('#include "../../host/wonder_online/coop_menu.inc"', '')
             if "#include" in later:
                 bad.append("%s: vk_work.h is not its last header include" % path.name)
         elif used:
@@ -331,6 +333,7 @@ def fixture_source():
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
     start = work.index("extern thread_local uint64_t work_epoch;")
     work_ns = work[start:work.index("/// (vk_gprof.cpp", start)]
+    work_ns += "void dispatch_owed_barrier() {}\n"   # (test_vk_barriers_left_out.py checks the dispatches' barriers)
     sinks = ("vkCmdPipelineBarrier2", "vkCmdBeginRendering", "vkCmdEndRendering",
              "vkCmdDraw", "vkCmdClearAttachments", "vkCmdBeginQuery", "vkCmdEndQuery",
              "vkCmdDispatch", "vkCmdCopyBuffer", "vkCmdFillBuffer")
@@ -342,6 +345,9 @@ def fixture_source():
     for want in ("void full_barrier(VkCommandBuffer cmd, const char* why) {", "void pass_start_barrier(VkCommandBuffer cmd) {"):
         if want not in barriers:
             raise SystemExit("FAIL: vk_texture.cpp: %s is no longer between the counts and texture_begin_recording" % want)
+    # (the dispatches' own barrier stands between them and is not this check's)
+    dispatches = between(barriers, "// (longshot) A dispatch of the game's after dispatches", "std::atomic<int64_t> st_pass_relaxed{0};")
+    barriers = barriers.replace(dispatches.replace("std::atomic<int64_t> st_pass_relaxed{0};", ""), "namespace {\n")
     return FIXTURE.replace("@@WORK@@", work_ns).replace("@@MACROS@@", macros).replace("@@BARRIERS@@", barriers)
 
 

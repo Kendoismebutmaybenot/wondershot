@@ -27,6 +27,7 @@ from menu_model_fixture import menu_text  # noqa: E402
 RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
@@ -150,6 +151,26 @@ int main(int argc, char **argv) {
         CHECK(near(lifted_step(60.0f, (float)*rate), 2.0));
         live_cap = 0;
         if (!getenv("HOS_FPS_MAX")) CHECK(frames(10, 1.0 / 60) == 0.0f && *limit == 60);
+    } else if (!strcmp(mode, "wonder stall")) {   /* (Wonder's own step, a cap of 120: a hitch is not replayed by what follows) */
+        hos_gfx_module = 0, hos_wonder_step_probe = 0x100;
+        CHECK(near(frames(60, 1.0 / 120), 1.0 / 120));
+        CHECK(near(frames(1, 0.24), 4.0 / 60));   /* (the hitch itself: the longest step) */
+        for (int i = 0; i < 6; i++) CHECK(near(frames(1, 1.0 / 120), 1.0 / 120));
+        frames(1, 0.4);   /* (a load) */
+        frames(1, 0.18);
+        for (int i = 0; i < 4; i++) CHECK(near(frames(1, 1.0 / 200), 1.0 / 200));
+        live_cap = 0;   /* (60, a menu's: its 60ths are not carried into 240) */
+        frames(20, 1.0 / 60);
+        live_cap = 5;
+        for (int i = 0; i < 4; i++) CHECK(near(frames(1, 1.0 / 240), 1.0 / 240));
+        /* (a scene cut, 40 to 200 fps: the second fast frame already steps near its own time) */
+        frames(60, 1.0 / 40);
+        frames(1, 1.0 / 200);
+        CHECK(frames(1, 1.0 / 200) < 1.0f / 100);
+        /* (and uneven frames keep the game clock on the wall clock) */
+        double game = 0, wall = 0;
+        for (int i = 0; i < 600; i++) { const double d = i & 1 ? 1.0 / 30 : 1.0 / 60; game += frames(1, d), wall += d; }
+        CHECK(game > wall * 0.99 && game < wall * 1.01);
     } else if (!strcmp(mode, "cap 120")) {
         CHECK(near(frames(72000, 1.0 / 120), 1.0 / 120) && *rate == 60 && *limit == 120);   /* (the rate stays the engine's) */
         CHECK(near(lifted_step(60.0f, (float)*rate), 0.5) && near(lifted_step(30.0f, (float)*rate), 0.25));   /* (half a 60th a frame) */
@@ -300,11 +321,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cap-step-") as tmp:
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture.exe"
-        c.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+        c.write_text('#include "wonder_step_filter.h"\n' + COOP_STUBS + fixture, encoding="utf-8")
+        subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-I", str(ROOT / "host"), "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
         for mode, cap, step, index in (("cap 30 per frame", "30", None, None), ("cap 30", "30", None, None), ("old 30 saved", None, None, "-1"), ("cap 120", "120", None, None), ("cap 60", None, None, None), ("step off", "120", "0", None),
                                        ("no hook", "120", None, None), ("uncapped", None, None, "6"), ("uncapped", "1000", None, None),
-                                       ("unknown index", None, None, "7"), ("cap 120", None, None, "2"), ("clock log", "60", None, None),
+                                       ("unknown index", None, None, "7"), ("wonder stall", None, None, "2"), ("cap 120", None, None, "2"), ("clock log", "60", None, None),
                                        ("live", None, None, "2"), ("live step off", None, "0", "2"),
                                        ("movie pace", None, None, None), ("movie cap30", "30", None, None), ("movie cap30 per frame", "30", None, None), ("movie pace off", None, None, None)):
             env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_") and k != "T_CAP_INDEX"}

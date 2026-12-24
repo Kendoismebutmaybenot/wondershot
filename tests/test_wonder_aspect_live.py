@@ -9,9 +9,7 @@ No game or GPU: the real applied-aspect, boot and live-size code is compiled wit
   - the live ratio is what DLSS jitter and the narrow-menu rule read (host/rx_backend.c), not the boot ratio.
 """
 import argparse
-import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 
@@ -60,6 +58,7 @@ static void hos_log(const char *fmt, ...) {
 }
 const char *hos_options_file(void) { return "wonder_aspect_live_test.ini"; }
 uint64_t hos_wonder_window_pixels(void) { return test_window_pixels; }
+int coop_session; int hos_coop_session(void) { return coop_session; }
 uint64_t hos_wonder_live_pixels(void) { return test_live_pixels; }
 int hos_output_handheld(void) { return test_handheld; }
 uint32_t hos_output_size(int height) { return height ? test_output_h : test_output_w; }

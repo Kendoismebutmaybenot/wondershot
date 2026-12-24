@@ -1,6 +1,5 @@
 """Compile actual Reflex consumers with deterministic swapchain-retirement interleavings. No GPU/SDK."""
 import argparse
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -23,7 +22,7 @@ def function(marker):
     return source[start:end]
 
 functions = '\n'.join(function(marker) for marker in [
-    'bool on()', 'void mark(', 'bool reflex_swapchain_stale()',
+    'bool off_paced()', 'bool engaged()', 'bool on()', 'void mark(', 'bool reflex_swapchain_stale()',
     'void reflex_swapchain_created(', 'void reflex_swapchain_destroyed()',
     'void reflex_present_begins()', 'void reflex_submit_ends()',
     'const void* reflex_present_id(', 'void reflex_presented()', 'void reflex_sleep()',
@@ -64,7 +63,7 @@ void marker_call(int,uint64_t chain,const VkSetLatencyMarkerInfoNV* i){if(!chain
 int sleep_call(int,uint64_t chain,const VkLatencySleepInfoNV*){if(!chain)invalid=true;++sleeps;return VK_SUCCESS;}
 struct Reflex {
     bool ready=true,latency=true,latency_next=true,frame_marked=true;
-    uint64_t swapchain=42,swapchain_generation=0,wake=100,wake_value=0,id=1;
+    uint64_t swapchain=42,swapchain_generation=0,wake=100,wake_value=0,id=1,handed=0;
     int mode=1;uint32_t interval_us=0;TestMutex mu;PresentId pid;uint64_t pid_value=0,presenting=0,last_present_id=0;
     void (*marker)(int,uint64_t,const VkSetLatencyMarkerInfoNV*)=marker_call;
     int (*sleep)(int,uint64_t,const VkLatencySleepInfoNV*)=sleep_call;
@@ -72,6 +71,8 @@ struct Reflex {
 struct {int device=1;}dev;
 Reflex& rx(){return state;}
 bool framegen_on(){return fg;}
+bool session=false;bool menu_coop_ticks(){return session;}
+int waits=0;
 int wanted_mode(){return wanted;}
 void apply_mode(uint32_t){if(!state.swapchain)invalid=true;++modes;}
 uint32_t fifo_min_interval_us(){return 0;}
@@ -84,6 +85,7 @@ const void* reflex_submit_id(const void* next,uint64_t frame=kReflexThisFrame); 
 enum Action {Keep,Retire,Replace,ReuseHandle,LaterSleep,Disable,EnableFG};
 Action action=Keep;
 int vkWaitSemaphores(int,const VkSemaphoreWaitInfo* wait,uint64_t){
+    ++waits;
     const uint64_t requested=*wait->pValues;
     if(action==Retire || action==Replace || action==ReuseHandle){
         auto old=state.swapchain;reflex_swapchain_destroyed();
@@ -98,12 +100,12 @@ int vkWaitSemaphores(int,const VkSemaphoreWaitInfo* wait,uint64_t){
 void reset(){
     state.swapchain=42;state.swapchain_generation=0;state.ready=state.latency=state.latency_next=state.frame_marked=true;
     state.wake_value=0;state.id=1;state.mode=1;markers=sleeps=modes=0;invalid=fg=false;wanted=1;before_lock=nullptr;action=Keep;
-    state.pid_value=state.presenting=state.last_present_id=0;marked_id=0;reflex_present_frame=kReflexThisFrame;
+    state.pid_value=state.presenting=state.last_present_id=state.handed=0;marked_id=0;session=false;waits=0;reflex_present_frame=kReflexThisFrame;
 }
 void retire_before_lock(){reflex_swapchain_destroyed();}
 int main(){
     reset();reflex_sleep();if(invalid||markers!=2||sleeps!=1||!state.frame_marked)return 1;
-    for(auto change:{Retire,Replace,ReuseHandle,LaterSleep,Disable}){
+    for(auto change:{Retire,Replace,ReuseHandle,LaterSleep}){
         reset();action=change;reflex_sleep();
         if(invalid||markers){std::puts("FAIL: a completed wait marked a retired/replaced/ineligible chain");return 2;}
         if((change==Retire||change==Replace||change==ReuseHandle)&&state.frame_marked)return 3;
@@ -145,7 +147,13 @@ int main(){
     reset();state.id=3;state.last_present_id=3;
     if(reflex_submit_id(&next)!=&next)return 25;   // (frame 3 shown already: no new work for it)
     t=static_cast<const Tag*>(reflex_submit_id(&next,4));if(t==(const void*)&next||t->presentID!=4)return 26;
-    reset();wanted=0;if(reflex_submit_id(&next)!=&next)return 27;   // (Reflex off)
+    // Reflex Off makes the calls all the same: the sleep, its wait and the markers (longshot #4491)
+    reset();wanted=0;reflex_sleep();if(sleeps!=1||waits!=1||markers!=2)return 27;
+    // in a co-op session the sleep is called and not waited for, with the row On too
+    for(int row:{0,1}){reset();wanted=row;session=true;reflex_sleep();if(sleeps!=1||waits||markers!=2||!state.frame_marked)return 29;}
+    // a swapchain's first present is unmarked and takes the presenter's id 1: the next frame's id goes past it
+    reset();state.frame_marked=false;reflex_present_id(&next);reflex_sleep();
+    if(reflex_present_id(&next)!=&state.pid||*state.pid.pPresentIds!=2)return 30;
     reset();before_lock=retire_before_lock;if(reflex_submit_id(&next)!=&next||invalid||markers)return 28;   // (retired before its lock)
     std::puts("PASS: Reflex retirement before locks and across waits, reused handles, stable wait targets and recovery; "
               "with frame generation the game's frames paced, made frames without present ids, the game frame's own id; "

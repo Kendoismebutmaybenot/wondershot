@@ -1,83 +1,78 @@
-"""The x64 stack walks in host/mkw_glue.c (the crash report's, HOS_SAMPLE's and HOS_SAMPLE_ALL's) can't fault: each goes
-one frame at a time through unwind_step, which checks the stack pointer, and the frame register when the function has
-one, against the walked thread's own stack before RtlVirtualUnwind reads through them, and the new stack pointer after
-(issue 383: an unchecked walk read 0x438 in ntdll from sample_all_thread and took the game down). The source checks run
-everywhere; where the compiler targets Windows the helpers are also compiled on their own (syntax only).
+"""The host's x64 stack walks (crash report, HOS_SAMPLE, HOS_SAMPLE_ALL) end at what they cannot read instead of faulting.
 
-python -I -B tests/test_sampler_stack_walk.py [--cc clang]
+python -I -B tests/test_sampler_stack_walk.py [--cc <x86_64-w64-mingw32 clang>]
+The compiled cases need Windows and llvm-mingw; elsewhere the source checks alone run. No game or GPU.
 """
 import argparse
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
-import sys
 import tempfile
 
-RUN_ALL_ARGS = ["--cc", "clang"]
-
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from srccut import block  # noqa: E402
+CASES = ("avx_suffix", "avx_native", "plain_return", "ret_imm16", "lea_sib", "fp_epilogue", "fp_tail_jump", "fp_tail_direct",
+         "machine_frame", "version3", "bad_chain", "no_access_suffix", "no_access_body", "wrap", "avx_steps", "sampler_lock",
+         "suspended_walk_control", "cut_save", "cut_return", "gap_read")
 
 
-def need(ok, what):
-    if not ok:
-        raise SystemExit("sampler stack walk: " + what)
+def block(source, marker):
+    start = source.index(marker)
+    return source[start:start + re.search(r"^}", source[start:], re.M).end()]
 
 
-def sources():
-    src = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
+def check_source(src):
+    assert src.count("RtlVirtualUnwind(") == 1 and "RtlVirtualUnwind(" in block(src, "static int step_frame(")
     step = block(src, "static int unwind_step(CONTEXT *ctx, StackRange s)")
-    # (the unwinder is called in one place, the step, and nowhere else in the file)
-    need(src.count("RtlVirtualUnwind(") == 1 and "RtlVirtualUnwind(" in step, "RtlVirtualUnwind called outside unwind_step")
-    need(src.count("RtlLookupFunctionEntry(") == 1, "RtlLookupFunctionEntry called outside unwind_step")
-    # (the stack pointer is checked before anything is read, the frame register before the unwind, the result after)
-    first = step.index("if (!on_stack(s, ctx->Rsp)) return 0;")
-    need(first < step.index("RtlLookupFunctionEntry("), "the stack pointer is not checked before the unwind data is read")
-    need(step.index("if (frame_reg && !on_stack(s, (&ctx->Rax)[frame_reg])) return 0;") < step.index("RtlVirtualUnwind("),
-         "the frame register is not checked before the unwind")
-    need("return on_stack(s, ctx->Rsp) || !ctx->Rip;" in step, "the unwound stack pointer is not checked")
-    need("if (rf->UnwindData & 1)" in step, "a chained RUNTIME_FUNCTION entry is read as unwind info")
-    stack = block(src, "static StackRange thread_stack(HANDLE th)")
-    need('"NtQueryInformationThread"' in stack and "tbi.teb->StackLimit" in stack and "tbi.teb->StackBase" in stack,
-         "the walked thread's stack is not taken from its TEB")
-    # (each walk steps through it, on the right stack)
-    walks = (("static LONG WINAPI report_crash(", "const StackRange stack = own_stack();", "unwind_step(&ctx, stack)"),
-             ("static DWORD WINAPI sample_thread(void *p)", "thread_stack(th)", "unwind_step(&ctx, stack)"),
-             ("static DWORD WINAPI sample_all_thread(void *p)", "thread_stack(th[i])", "unwind_step(&ctx, stack)"))
-    for marker, stack_of, call in walks:
+    assert step.index("!walk_guard") < step.index("RtlLookupFunctionEntry(") < step.index("walk_guarded(ctx, s, image, f)")
+    fault = block(src, "static LONG CALLBACK walk_fault(")
+    assert "code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR" in fault
+    start = block(src, "void hos_prof_start(void) {\n    walk_init();")
+    assert start.index("walk_init();") < start.index("CreateThread(")
+    assert "walk_init();" in block(src, "void hos_commit_init(void) {")
+    # the sampled thread is suspended only for its context and its stack's copy: nothing that can fault or take a lock
+    sample = block(src, "static int sample_stack(")
+    held = sample[sample.index("SuspendThread("):sample.index("ResumeThread(")]
+    for call in ("unwind_step(", "copy_step(", "RtlLookupFunctionEntry(", "GetModuleHandle", "hos_log("):
+        assert call not in held, call
+    assert "ReadProcessMemory(" in held
+    for marker in ("static DWORD WINAPI sample_thread(void *p)", "static DWORD WINAPI sample_all_thread(void *p)"):
         body = block(src, marker)
-        need(stack_of in body and call in body, "%s does not walk through unwind_step on its thread's stack" % marker)
-    return src
-
-
-def compiled(cc, src):
-    """the helpers compiled on their own, where cc builds for Windows (windows.h and the unwinder)"""
-    try:
-        target = subprocess.run([cc, "-dumpmachine"], capture_output=True, text=True, timeout=60).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        print("skip the compile: no %s" % cc)
-        return
-    if "mingw" not in target and "windows" not in target:
-        print("skip the compile: %s builds for %s, not Windows" % (cc, target.strip()))
-        return
-    start = src.index("typedef struct { uint64_t lo, hi; } StackRange;")
-    end = src.index("static LONG WINAPI report_crash(")
-    unit = "#include <stdint.h>\n#include <windows.h>\n" + src[start:end].replace("#endif", "") + (
-        "int walk(CONTEXT *c) { return unwind_step(c, own_stack()) + unwind_step(c, thread_stack(GetCurrentThread())); }\n")
-    with tempfile.TemporaryDirectory() as tmp:
-        f = Path(tmp) / "walk.c"
-        f.write_text(unit, encoding="utf-8")
-        r = subprocess.run([cc, "-fsyntax-only", "-std=gnu11", "-Wall", "-Werror", str(f)], capture_output=True, text=True)
-        need(r.returncode == 0, "the helpers don't compile on their own:\n" + r.stderr)
+        assert "sample_stack(" in body and "SuspendThread(" not in body and "unwind_step(" not in body, marker
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--cc", default="clang")
-    a = ap.parse_args()
-    src = sources()
-    compiled(a.cc, src)
-    print("PASS: the three stack walks step through unwind_step, which stays on the walked thread's stack")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cc", default=None)
+    args = parser.parse_args()
+    src = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
+    check_source(src)
+    cc = args.cc or shutil.which("x86_64-w64-mingw32-clang")
+    if os.name != "nt" or not cc:
+        print("PASS: the walks' wiring (the compiled cases need Windows and llvm-mingw: not run)")
+        return
+    cut = src[src.index("typedef struct { uint64_t lo, hi; } StackRange;"):src.index("static LONG WINAPI report_crash(")]
+    cut = cut.replace("#endif", "")
+    body = (ROOT / "tests/sampler_stack_walk_test.c").read_text(encoding="utf-8")
+    head = "#include <windows.h>\n#include <stdint.h>\n#include <stddef.h>\n"
+    tail = "\nint main(int argc, char **argv) { return argc == 2 ? walk_case(argv[1]) : 90; }\n"
+    with tempfile.TemporaryDirectory(prefix="stack-walk-") as tmp:
+        c, exe = Path(tmp) / "walk.c", Path(tmp) / "walk.exe"
+        c.write_text(head + cut + "\n" + body + tail, encoding="utf-8")
+        subprocess.run([cc, "-std=gnu11", "-O2", "-Wall", "-Werror", "-Wno-unused-function", "-static", str(c), "-o", str(exe)],
+                       check=True)
+        failed = []
+        for case in CASES:
+            try:
+                run = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=120)
+            except subprocess.TimeoutExpired:
+                failed.append(f"{case}: hung")
+                continue
+            if run.returncode != 0 and not (case == "avx_steps" and run.returncode == 77):
+                failed.append(f"{case}: rc {run.returncode}: {run.stdout.strip()[-200:]}")
+        assert not failed, "\n".join(failed)
+    print(f"PASS: {len(CASES)} stack walk cases, each in its own process")
 
 
 if __name__ == "__main__":

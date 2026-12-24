@@ -31,6 +31,7 @@ using ULONGLONG = uint64_t;
 #include <regex>
 #include <thread>
 #include <vector>
+#include "channel.h"
 #include "online_ui.h"
 #include "../../gpu/vk/compat/longshot_redact.h"
 
@@ -277,10 +278,7 @@ struct Session : std::enable_shared_from_this<Session> {
             if (s && p && !s->stopped) s->attach(p, channel);
         });
         if (peer->offerer) {
-            rtc::DataChannelInit init;
-            init.reliability.unordered = true;
-            init.reliability.maxRetransmits = 0;
-            attach(peer, peer->pc->createDataChannel("wondershot-gameplay", init));
+            attach(peer, peer->pc->createDataChannel("wondershot-gameplay", gameplayChannel()));
         }
         peers[other] = peer;
     }
@@ -635,6 +633,7 @@ struct Session : std::enable_shared_from_this<Session> {
             privacy = true;
         }
         rtc::InitLogger(rtc::LogLevel::None);
+        tuneGameplayChannels();
         configuration = config;
         poll(); // The first member list and NetworkInfo, before the game asks for them.
         return !lostReason;
@@ -651,7 +650,7 @@ std::shared_ptr<Session> activeSession;
 std::mutex sessionMutex; // Serializes starting and stopping sessions.
 std::shared_ptr<Session> currentSession() { return std::atomic_load(&activeSession); }
 std::mutex statusMutex;
-std::string statusText = "Use Play via Local Wireless to create or join a room.";
+std::string statusText = "Use the network button in the game's Main Menu to create or join a room.";
 void status(const std::string &value) { std::lock_guard<std::mutex> lock(statusMutex); statusText = value; }
 struct ListedRoom { std::string code; std::array<unsigned char, INFO_SIZE> info; };
 std::vector<ListedRoom> listedRooms;
@@ -876,6 +875,14 @@ extern "C" int wonder_online_receive(void *data, unsigned capacity, uint16_t por
         return (int)size;
     }
     return -1;
+}
+extern "C" unsigned wonder_online_member_mask() {
+    auto active = currentSession();
+    if (!active) return 0;
+    unsigned mask = 0;
+    std::lock_guard<std::mutex> lock(active->mutex);
+    for (auto &[n, peer] : active->peers) mask |= 1u << n;
+    return mask;
 }
 extern "C" unsigned wonder_online_open_mask() {
     auto active = currentSession();

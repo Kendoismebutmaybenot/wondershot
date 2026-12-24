@@ -29,7 +29,32 @@ PREFIX = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 typedef long long LONG64;
+typedef std::mutex SRWLOCK;
+// (never destroyed: the writer still waits on it when main returns, and a destructor would wait for it)
+struct CONDITION_VARIABLE { std::condition_variable_any *cv = new std::condition_variable_any; };
+#define SRWLOCK_INIT {}
+#define CONDITION_VARIABLE_INIT {}
+#define INFINITE 0
+#define WINAPI
+typedef unsigned DWORD;
+typedef void *HANDLE;
+static void AcquireSRWLockExclusive(SRWLOCK *l) { l->lock(); }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { l->unlock(); }
+static void SleepConditionVariableSRW(CONDITION_VARIABLE *c, SRWLOCK *l, int, int) { c->cv->wait(*l); }
+static void WakeConditionVariable(CONDITION_VARIABLE *c) { c->cv->notify_one(); }
+static int thread_refused;
+static HANDLE CreateThread(void *, int, DWORD (*f)(void *), void *p, int, void *) {
+    if (thread_refused) return nullptr;
+    // (never destroyed: the writer outlives main, as in the game)
+    std::thread(f, p).detach();
+    return &thread_refused;
+}
+static void CloseHandle(HANDLE) {}
 static volatile int present_interval = 1;
 static int64_t next_frame_at, window_start, frames_in_window, shown_at[16];
 static volatile LONG64 presents, shown_count;
@@ -40,6 +65,7 @@ static int selected_cap = 60, active_cap = 60, stepped_cap, switch_mid_frame;
 static int64_t renderer_budget;
 int64_t hos_vi_native_present_period_ns(void);
 static int64_t clock_now;
+static int hos_wonder_coop_unseen(void) { return 0; }   /* (an online co-op session's, with none on) */
 typedef struct { uint64_t gpu; struct { unsigned width, height; } d; } nvn_tex;
 typedef struct { int ntex, crop[4], presents, active; } nvn_win;
 static nvn_win window = {1, {0}, 0, 0};
@@ -89,6 +115,12 @@ int hos_wonder_online_now(void) { return wireless; }
 void hos_cheats_frame(void) { ++cheat_frames; }
 static uint64_t hos_ticks(void) { return 0; }
 static int fps_max(void) { return active_cap; }
+static uint64_t movie_seen_at;
+static int wonder_course_load_hold(void) { return 0; }
+static int wonder_map_spawn_hold(void) { return 0; }
+static int wonder_exit_native_hold(void) { return 0; }
+static int wonder_pause_hold(void) { return 0; }
+static void hos_slow_stretch_present(int cap, int play) { (void)cap; (void)play; }
 '''
 
 SUFFIX = r'''
@@ -106,13 +138,17 @@ int main(int argc, char **argv) {
         if (cheat_frames != (i < 3 ? 1 : i - 1)) return 91;
         if (renderer_budget != 1000000000LL / 60 || stepped_cap != 60 ||
             cap_reads != i + 1 || hos_vi_native_present_period_ns()) return 5;
-        if (enabled && i == 3) {
-            FILE *probe = fopen(argv[2], "rb");
-            if (!probe) return 1; /* old source is red: no trace */
-            int lines = 0, c;
-            while ((c = fgetc(probe)) != EOF) if (c == '\n') ++lines;
-            fclose(probe);
-            if (lines != 5) return 2; /* header + four returned frames flushed after the stall */
+        if (enabled && i == 3) {   /* header + four returned frames, written by the writer thread after the stall */
+            int lines = 0;
+            for (int tries = 0; tries < 500 && lines != 5; ++tries) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                FILE *probe = fopen(argv[2], "rb");
+                if (!probe) continue;
+                lines = 0;
+                for (int c; (c = fgetc(probe)) != EOF;) if (c == '\n') ++lines;
+                fclose(probe);
+            }
+            if (lines != 5) return 2;
         }
     }
     if (presents != 5 || shown_count != 5 || scans != 5 || steps != 5 || sleeps != 0 ||
@@ -167,7 +203,8 @@ def main():
     source = (args.source / "host/nn_vi.c").read_text(encoding="utf-8")
     native = (args.source / "host/nvn_native.c").read_text(encoding="utf-8")
     enable = block(source, "int hos_vi_present_trace_enabled(") if "int hos_vi_present_trace_enabled(" in source else ""
-    helper = block(source, "static void present_trace(") if "static void present_trace(" in source else ""
+    helper = source[source.index("static SRWLOCK present_trace_lock"):
+                    source.index("/* The renderer snapshots this on the same thread")]
     timing = source[source.index("static _Thread_local struct ViPresentTiming"):
                     source.index("void hos_vi_native_presented(")].replace("_Thread_local", "thread_local")
     actual = timing + block(source, "void hos_vi_native_presented(")
@@ -182,7 +219,7 @@ def main():
             command = [args.cxx, "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", str(cpp),
                        "/Fo" + str(folder / "fixture.obj"), "/Fe" + str(exe)]
         else:
-            command = [args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)]
+            command = [args.cxx, "-std=c++17", "-pthread", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)]
         subprocess.run(command, cwd=folder, check=True)
         for mode in ("enabled", "disabled", "empty"):
             path = folder / (mode + ".csv")

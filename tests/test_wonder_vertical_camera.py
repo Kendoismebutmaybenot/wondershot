@@ -140,7 +140,7 @@ def main():
     check_patches()
     source = (ROOT / "host/nn_vi.c").read_text(encoding="utf-8")
     common = block(source, "static float wonder_camera_load_float(")
-    camera = "static int rate; static int fps_max(void){return rate;}\n" + common + "\n" + block(source, "static float wonder_camera_scroll_delta(")
+    camera = "static int rate; static int fps_max(void){return rate;} static int fps_step(void){return rate;}\n" + common + "\n" + block(source, "static float wonder_camera_scroll_delta(")
     camera += "\n" + block(source, "void hos_wonder_camera_scroll_after(")
     camera += "\n" + block(source, "void hos_wonder_camera_position(")
     begin = source.index("static SRWLOCK wonder_float_lock")

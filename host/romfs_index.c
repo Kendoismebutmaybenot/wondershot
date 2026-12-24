@@ -3,6 +3,7 @@
    index's folder, no sandbox handle, and errors worded for Wondershot's player. */
 #include "romfs_index.h"
 #include "romfs.h"   /* (HOS_ROMFS_PATH, hos_romfs_fold: declarations only) */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,9 +76,13 @@ RomfsFile romfs_os_open(const char *path) {
 }
 /* (an overlapped read on a handle others read too waits on an event of its own: one a call, made and closed with it, a
    few microseconds against the read; a thread's own kept one would outlive its thread) */
-int64_t romfs_os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
+static int64_t os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n, uint64_t *read, unsigned long *error) {
+    *read = 0;
     HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!ev) return -1;
+    if (!ev) {
+        *error = GetLastError();
+        return -1;
+    }
     uint64_t done = 0;
     int64_t result = 0;
     while (done < n) {
@@ -88,7 +93,8 @@ int64_t romfs_os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
         DWORD got = 0, want = (DWORD)(n - done > 0x40000000 ? 0x40000000 : n - done);
         if (!ReadFile(f, (uint8_t *)buf + done, want, &got, &ov) &&
             (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(f, &ov, &got, TRUE))) {
-            if (GetLastError() != ERROR_HANDLE_EOF) result = -1;
+            *error = GetLastError();   /* (before another call sets its own) */
+            if (*error != ERROR_HANDLE_EOF) result = -1, *read = done;
             break;
         }
         if (!got) break;
@@ -125,11 +131,14 @@ static int os_write_whole(const char *path, const void *data, size_t n) {
 }
 #else
 RomfsFile romfs_os_open(const char *path) { return open(path, O_RDONLY | O_CLOEXEC); }
-int64_t romfs_os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
+static int64_t os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n, uint64_t *read, unsigned long *error) {
     uint64_t done = 0;
     while (done < n) {
         const ssize_t got = pread(f, (uint8_t *)buf + done, (size_t)(n - done > 0x40000000 ? 0x40000000 : n - done), (off_t)(off + done));
-        if (got < 0) return -1;
+        if (got < 0) {
+            *read = done, *error = (unsigned long)errno;
+            return -1;
+        }
         if (!got) break;
         done += (uint64_t)got;
     }
@@ -157,6 +166,20 @@ static int os_write_whole(const char *path, const void *data, size_t n) {
 }
 #endif
 
+/* (os_read: -1 when the system refuses, with its error and the bytes read before that) */
+int64_t romfs_os_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
+    uint64_t read;
+    unsigned long error;
+    return os_read(f, off, buf, n, &read, &error);
+}
+int64_t romfs_game_read(RomfsFile f, uint64_t off, void *buf, uint64_t n) {
+    uint64_t read;
+    unsigned long error;
+    const int64_t got = os_read(f, off, buf, n, &read, &error);
+    if (got < 0) hos_romfs_unreadable(off + read, n - read, error);
+    return got;
+}
+
 static int fail(char *why, size_t cap, const char *text, const char *path) {
     if (why && cap) snprintf(why, cap, text, path);
     return 0;
@@ -165,13 +188,23 @@ static int fail(char *why, size_t cap, const char *text, const char *path) {
 static const char *name_of(const HosRomfsIndex *ix, uint32_t k, size_t *len);
 static int compare(const char *a, size_t an, const char *b, size_t bn);
 
-/* a and b compared as the same letters in either case (ASCII: what Windows' file names fold) */
+/* a and b compared as the same letters in either case (ASCII: what Windows' file names fold). The bytes they share are
+   passed 8 at a time and only where they differ are they folded: open sorts every entry by it (fold), and neighbouring
+   paths share most of their bytes */
 static int compare_folded(const char *a, size_t an, const char *b, size_t bn) {
-    for (size_t i = 0; i < an && i < bn; i++) {
+    const size_t n = an < bn ? an : bn;
+    for (size_t i = 0;; i++) {
+        while (i + 8 <= n) {
+            uint64_t x, y;
+            memcpy(&x, a + i, 8), memcpy(&y, b + i, 8);
+            if (x != y) break;
+            i += 8;
+        }
+        while (i < n && a[i] == b[i]) i++;
+        if (i == n) return (an > bn) - (an < bn);
         const int x = hos_romfs_fold((unsigned char)a[i]), y = hos_romfs_fold((unsigned char)b[i]);
         if (x != y) return x - y;
     }
-    return (an > bn) - (an < bn);
 }
 
 /* Every entry within the index and the .nup (of nup_size bytes), of a sane size, the names in strict order (a lookup
@@ -546,16 +579,16 @@ int64_t hos_romfs_index_read(const HosRomfsIndex *ix, const HosRomfsEntry *e, ui
     if (e->zstd) return -1;
     if (off >= e->size) return 0;
     if (n > e->size - off) n = e->size - off;
-    return romfs_os_read(ix->file, e->offset + off, buf, n);
+    return romfs_game_read(ix->file, e->offset + off, buf, n);
 }
 
 int hos_romfs_index_read_stored(const HosRomfsIndex *ix, const HosRomfsEntry *e, void *buf) {
-    return romfs_os_read(ix->file, e->offset, buf, e->stored) == (int64_t)e->stored;
+    return romfs_game_read(ix->file, e->offset, buf, e->stored) == (int64_t)e->stored;
 }
 
 int64_t hos_romfs_index_read_frame(const HosRomfsIndex *ix, const HosRomfsEntry *e, uint64_t off, void *buf, uint64_t n) {
     if (off >= e->stored) return 0;
-    return romfs_os_read(ix->file, e->offset + off, buf, n > e->stored - off ? e->stored - off : n);
+    return romfs_game_read(ix->file, e->offset + off, buf, n > e->stored - off ? e->stored - off : n);
 }
 
 int hos_romfs_index_list(const HosRomfsIndex *ix, const char *rel, void (*fn)(void *arg, const char *name, int is_dir, uint64_t size),

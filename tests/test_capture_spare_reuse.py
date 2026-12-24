@@ -36,6 +36,7 @@ static unsigned driver_allocations;
 static bool refuse;
 static uint64_t shortfall, budget = UINT64_MAX;
 static uint64_t linux_pressure_shortfall() { return shortfall; }
+[[maybe_unused]] static bool submit_refused_lately() { return false; }   // (no submit refused for want of memory)
 static uint64_t cap_spare_max() { return budget; }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
@@ -121,6 +122,8 @@ bool cap_prewarm_class_busy[4], entered, finish;
 std::atomic<unsigned> destroyed{0};
 static uint64_t cap_spare_max() { return 64*MB; }
 static uint64_t linux_pressure_shortfall() { return shortfall.load(); }
+static bool refused;   // (a submit refused for want of memory lately)
+static bool submit_refused_lately() { return refused; }
 static void destroy_buffer(VkBuffer, VmaAllocation) { ++destroyed; }
 static bool cap_free_async_on() { return false; }   // (RX_VK_CAP_FREE_ASYNC=0: destroyed here, counted; tests/test_cap_free_async.py runs it on)
 static void destroy_buffer_later(VkBuffer b, VmaAllocation a) { destroy_buffer(b, a); }
@@ -162,6 +165,9 @@ int main() {
         assert(destroyed == 2 && cap_reserved_bytes == 0 && cap_free.empty());
         cap_prewarm_class(32*MB);
         assert(cap_prewarm_busy == 0);
+        shortfall = 0, refused = true;   // (none made ahead after a refused submit either)
+        cap_prewarm_class(32*MB);
+        assert(cap_prewarm_busy == 0 && cap_reserved_bytes == 0);
     }
 }
 """

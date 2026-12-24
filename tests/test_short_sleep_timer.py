@@ -27,6 +27,7 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 PROCS = "enum { SHORT_SLEEP_TIMER_THREADS = 6 };"   # (with process_threads: the processors, shared with hos_spin_ns)
 CHOICE = "static int hos_short_sleep_timer(const char *asked, int threads) {"
 AWAY = "static void sleep_away(int64_t ns, int guest) {"
@@ -114,7 +115,9 @@ static DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
     return 0;
 }
 static void hos_log(const char *fmt, ...) { (void)fmt; logged++; }
-static void hos_vcore_yield(void) { core_yields++; }
+static int vcore_held = 1, os_yields;
+static int hos_vcore_yield(void) { core_yields++; return vcore_held; }
+static int os_yield(void) { return os_yields; }
 static int hos_vcore_away(void) { aways++; return 1; }
 static void hos_vcore_back(void) { backs++; }
 static void sleep_ns(int64_t ns, int guest);
@@ -192,11 +195,18 @@ int main(int argc, char **argv) {
     hos_sleep_ns(2000000);
     hos_sleep_logged(1000000, 0x8009a478);
     CHECK(timer_waits == waits + 2 && yields == y && sleeps == 0);
-    /* a sleep of 0 gives the core to a waiter and the processor to another thread: no wait */
+    /* a sleep of 0 gives the core to a waiter, and the processor only with no core to give, or with HOS_OS_YIELD=1: no wait */
     waits = timer_waits, y = yields;
     const int a = aways;
     hos_sleep_logged(0, 0x8009a478);
-    CHECK(core_yields == 1 && yields == y + 1 && timer_waits == waits && aways == a);
+    CHECK(core_yields == 1 && yields == y && timer_waits == waits && aways == a);
+    vcore_held = 0;
+    hos_sleep_logged(0, 0x8009a478);
+    CHECK(yields == y + 1);
+    vcore_held = 1, os_yields = 1;
+    hos_sleep_logged(0, 0x8009a478);
+    CHECK(yields == y + 2);
+    os_yields = 0;
     CHECK(aways == 9 && backs == aways);   /* (every sleep gave its virtual core up and took one back) */
     CHECK(affinity_calls == (groups == 1));   /* (chosen once; with several groups the mask is not asked for) */
     CHECK(logged == (how || cap ? 1 : 0));   /* (the log says so once where the timer or a limit is chosen) */
@@ -233,7 +243,7 @@ def main():
         for key, part in parts.items():
             text = text.replace(key, changed.get(key.strip("@").lower(), part))
         c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
-        c.write_text(text, encoding="utf-8")
+        c.write_text(COOP_STUBS + text, encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk" / "compat"),
                         str(c), "-o", str(exe)], check=True)
         return exe

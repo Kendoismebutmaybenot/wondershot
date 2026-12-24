@@ -1016,6 +1016,17 @@ std::vector<uint64_t> program_cache_compute_keys() {
         if (!kv.second.empty() && (kv.second[0].kind & 1)) keys.push_back(kv.first);
     return keys;
 }
+// (longshot #3986) a graphics program drawn through the mesh fallback: its compute stages are built from the program, not
+// from a note. A note may have taken some of its variants already: one key borrows from both lists
+void program_cache_add_fallback_keys(std::vector<uint64_t>& keys) {
+    disk_init();
+    if (!disk_on) return;
+    std::lock_guard lk(disk_mu);
+    std::unordered_set<uint64_t> seen;
+    for (const auto* list : {&disk_records, &disk_taken})
+        for (const auto& [key, variants] : *list)
+            if (!variants.empty() && (variants.front().kind & 4) && seen.insert(key).second) keys.push_back(key);
+}
 size_t program_cache_fallback_steps() {
     disk_init();
     // (the records program_cache_load_some(..., fallbacks) would take now, then what is in memory: start_steps::create_steps)

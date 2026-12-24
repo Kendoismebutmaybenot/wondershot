@@ -72,12 +72,12 @@ def check_source():
     learn = block(tex, "void ahead_learn(const Texture& tex) {")
     # (only a texture first drawn soon after the game made it: a load's, not one met minutes later in play; and the
     # list bounded)
-    for needle in ("ahead_on()", "ahead_wanted(tex.d, tex.gpu, tex.L.size)", "texture_ahead::remember(&ahead_drawn, ",
+    for needle in ("ahead_on()", "ahead_wanted(tex.d, tex.gpu, tex.L.size)", "ahead_drawn.add(",
                    "ahead_queue.made_at(tex.gpu, &made)", "texture_ahead::learnable(made, "):
         if needle not in learn:
             fail.append("ahead_learn no longer has: " + needle)
     run = block(tex, "void texture_ahead_run()")
-    for needle in ("ahead_on()", "texture_ahead::room(", "ahead_drawn.count(", "texture_get(&t, true)", "ahead_allow_ns"):
+    for needle in ("ahead_on()", "texture_ahead::room(", "ahead_drawn.use(", "texture_get(&t, true)", "ahead_allow_ns"):
         if needle not in run:
             fail.append("texture_ahead_run no longer has: " + needle)
     frame = block(tex, "void texture_ahead_frame(int64_t draws)")

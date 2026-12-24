@@ -628,6 +628,9 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
         vkCmdPipelineBarrier2(cmd, &di);
         const VkClearColorValue zero{};
         for (const Image* t : all) vkCmdClearColorImage(cmd, t->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &ALL_LEVELS);
+        // The table and the per-frame clears below write some of these again: without this the clear could land last.
+        memory_barrier(cmd, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     }
     if (!g.lut_uploaded) {
         g.lut_uploaded = true;

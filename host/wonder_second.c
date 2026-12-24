@@ -22,6 +22,7 @@
 #include "wonder_damage.h"   /* (WONDER_CHEAT_BUILD_ID) */
 #include "wonder_second.h"
 #include "wonder_palette.h"
+#include "wonder_looks.h"
 #include "../gpu/vk/vk_api.h"
 #include <windows.h>
 #include <math.h>
@@ -165,6 +166,12 @@ static int ws_colours(int who, int look, uint32_t *from, uint32_t *to) {
     return first != mine;
 }
 
+/* While playing online: who plays which character, for the looks they chose (wonder_looks.c) */
+static void ws_online(Ctx *c, uint32_t number, uint32_t character, uint64_t manager_global) {
+    if (ws_any) InterlockedExchange(&ws_any, 0);
+    const uint64_t holder = recomp_load64(c, manager_global), manager = holder ? recomp_load64(c, holder + 0x50) : 0;
+    if (number < WS_PLAYERS && manager) hos_looks_plays(number, character, recomp_load32(c, manager + 0x1088 + (uint64_t)number * 4) != 0);
+}
 static void ws_flash_memory(void);
 static int ws_on_map;   /* (ws_lock) the slots are the world map's players: those of a level and of the map are never there together */
 
@@ -243,13 +250,10 @@ static void ws_update(Ctx *c, uint64_t actor, uint32_t number, uint32_t slot, ui
 /* PlayerComponent::calc (f_802ecb20), each player's every update. A paused game keeps what was last seen */
 void hos_wonder_second_tick(Ctx *c, uint64_t player, uint64_t module, uint64_t manager_global) {
     if (!player || strcmp(hos_main_build_id, WONDER_CHEAT_BUILD_ID)) return;
-    if (hos_wonder_online_now()) {
-        if (ws_any) InterlockedExchange(&ws_any, 0);
-        return;
-    }
     const uint64_t actor = recomp_load64(c, player + 0x10);
     const uint32_t number = (uint32_t)recomp_load32(c, player + 0xc8);
     if (number >= WS_PLAYERS || ws_component(c, actor, 0x24) != player) return;
+    if (hos_wonder_online_now()) { ws_online(c, number, (uint32_t)recomp_load32(c, player + 0xd0), manager_global); return; }
     uint64_t models[WS_MODELS];
     const int n = ws_gather_forms(c, actor, module, models);
     ws_update(c, actor, number, number, (uint32_t)recomp_load32(c, player + 0xd0), manager_global, models, n, 0);
@@ -258,14 +262,11 @@ void hos_wonder_second_tick(Ctx *c, uint64_t player, uint64_t module, uint64_t m
 /* The world map's players: WorldMapPlayerControl's update (f_802f00b0) */
 void hos_wonder_second_map_tick(Ctx *c, uint64_t control, uint64_t module, uint64_t manager_global) {
     if (!control || strcmp(hos_main_build_id, WONDER_CHEAT_BUILD_ID)) return;
-    if (hos_wonder_online_now()) {
-        if (ws_any) InterlockedExchange(&ws_any, 0);
-        return;
-    }
     const uint64_t actor = recomp_load64(c, control + 0x10);
     const uint32_t number = (uint32_t)recomp_load32(c, control + 0xc8), character = (uint32_t)recomp_load32(c, control + 0xd0);
     if (number >= WS_PLAYERS || character > 12u || ws_component(c, actor, 0x25) != control ||
         !ws_class(c, control, 0x108, module + 0x802f00b0ULL)) return;
+    if (hos_wonder_online_now()) { ws_online(c, number, character, manager_global); return; }
     uint64_t models[WS_MODELS];
     const int n = ws_gather_forms(c, actor, module, models);
     ws_update(c, actor, number, number, character, manager_global, models, n, 1);

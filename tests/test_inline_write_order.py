@@ -165,6 +165,7 @@ def main():
         if want not in note:
             raise SystemExit("vk_work.h: not found: " + want)
     note += "thread_local uint64_t work_epoch = 0;\nthread_local bool other_work_since_barrier = true;\n"
+    note += "thread_local bool dispatch_barrier_owed = false;\nvoid dispatch_owed_barrier() {}\n"
     note += ("bool gprof_glue_on() { return false; }\nGprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}\n"
              "GprofGlue::~GprofGlue() {}\n")
     wrappers = []
@@ -184,7 +185,8 @@ def main():
             cpp, exe = Path(tmp) / (name + ".cpp"), Path(tmp) / (name + (".exe" if os.name == "nt" else ""))
             cpp.write_text(text, encoding="utf-8")
             cmd = [args.cxx, "-std=c++20", "-O2", "-Wno-missing-field-initializers", "-I" + str(args.headers), str(cpp), "-o", str(exe)]
-            if os.name == "nt": cmd.append("-static")
+            if os.name == "nt":
+                cmd.append("-static")
             subprocess.run(cmd, check=True, timeout=60)
             result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
             if result.returncode != expected or (expected and "overlapping inline GPU writes are unordered" not in result.stdout):

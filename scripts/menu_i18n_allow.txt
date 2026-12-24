@@ -272,6 +272,7 @@
 
 [same pt-BR]
 # words and button names this language writes as English does (read one by one)
+"Offline"
 "Auto"
 "Auto (FSR 3.1 FG)"
 "Base %.0f"
@@ -358,6 +359,7 @@
 "Volume"
 
 [same de]
+"Offline"
 "Orange"
 "System"
 # words and button names this language writes as English does (read one by one)
@@ -395,6 +397,7 @@
 
 [same it]
 # words and button names this language writes as English does (read one by one)
+"Offline"
 "1%% low %.0f ms"
 "1%% low %.1f ms"
 "1%% low -"
@@ -419,6 +422,7 @@
 
 [same nl]
 # words and button names this language writes as English does (read one by one)
+"Offline"
 "Cheats"
 " (native)"
 " pipelines) in "
@@ -466,6 +470,7 @@
 "Write-backs / frame"
 
 [same pl]
+"Offline"
 "System"
 # words and button names this language writes as English does (read one by one)
 "1%% low %.0f ms"
@@ -506,6 +511,7 @@
 "Create"
 
 [same pt-PT]
+"Offline"
 "Base %.0f"
 "Base %.0f, %s"
 "Dev"

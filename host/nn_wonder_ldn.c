@@ -75,7 +75,7 @@ static void room_changed(void) {
 void f_83e23480(Ctx *);
 void hos_wonder_discovery_socket_init(Ctx *c) {
     if (!socket_initialized) {
-        if (!wonder_profile_enabled()) { RET(LDN_DISABLED); return; }
+        if (!wonder_profile_enabled() && !wonder_profile_set_enabled(1)) { RET(LDN_DISABLED); return; }
 #ifdef _WIN32
         WSADATA data;
         if (WSAStartup(MAKEWORD(2, 2), &data)) { RET(LDN_DISABLED); return; }

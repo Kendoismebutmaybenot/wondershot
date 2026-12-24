@@ -752,6 +752,7 @@ static int cleared, last_id, last_value, sets;
 void hos_wonder_cheats_clear(void) { cleared++; }
 void rx_option_set(int id, int value) { last_id = id; last_value = value; sets++; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
+void hos_looks_online(int active) { (void)active; }
 @BODY@
 int main(void) {
     hos_wonder_online_room(1);

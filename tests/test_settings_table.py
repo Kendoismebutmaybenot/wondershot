@@ -83,24 +83,24 @@ class SettingsTableTests(unittest.TestCase):
             ("CHEATS", "Duplicate characters"): (
                 "Off or On (offline only, every local player; unavailable while playing online)", "Off"),
             ("CHARACTER", "Blue Toad colour"): (
-                "Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (unavailable while playing online)", "Off"),
+                "Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (seen by everyone online; locked during Online Campaign)", "Off"),
             ("CHARACTER", "Yellow Toad colour"): (
-                "Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (unavailable while playing online)", "Off"),
+                "Off or On, then a preset, hex colour, hue, saturation and brightness for the circles on the cap (seen by everyone online; locked during Online Campaign)", "Off"),
             ("CHARACTER", "Mario skin"): (
-                "Default, White, Blue, Wario, Black, Green, Custom (the game's own look while playing online)", "Default"),
+                "Default, White, Blue, Wario, Black, Green, Custom (seen by everyone online; locked during Online Campaign)", "Default"),
             ("CHARACTER", "Luigi skin"): (
-                "Default, Orange, Pink, Light blue, White, Waluigi, Custom (the game's own look while playing online)", "Default"),
+                "Default, Orange, Pink, Light blue, White, Waluigi, Custom (seen by everyone online; locked during Online Campaign)", "Default"),
             ("CHARACTER", "Peach skin"): (
-                "Default, Daisy, Red, Blue, Green, White, Custom (the game's own look while playing online)", "Default"),
+                "Default, Daisy, Red, Blue, Green, White, Custom (seen by everyone online; locked during Online Campaign)", "Default"),
             ("CHARACTER", "Daisy skin"): (
-                "Default, Green, Pink, Blue, Red, Purple, White, Black, Custom (the game's own look while playing online)", "Default"),
+                "Default, Green, Pink, Blue, Red, Purple, White, Black, Custom (seen by everyone online; locked during Online Campaign)", "Default"),
             ("CHARACTER", "Rosalina skin"): (
-                "Default, Pink, Yellow, Green, Red, Purple, Black, White, Custom (the game's own look while playing online)", "Default"),            ("CHARACTER", "Part"): (
+                "Default, Pink, Yellow, Green, Red, Purple, Black, White, Custom (seen by everyone online; locked during Online Campaign)", "Default"),            ("CHARACTER", "Part"): (
                 "Custom skin colours, shown while a skin is set to Custom: which character's hat and shirt, overalls, dress or trim, then its "
-                "preset, hex colour, hue, saturation and brightness (unavailable while playing online)", "The game's colours"),
+                "preset, hex colour, hue, saturation and brightness (seen by everyone online; locked during Online Campaign)", "The game's colours"),
             ("CHARACTER", "Different colours for duplicates"): (
                 "Off or On: with Duplicate characters, the second, third and fourth local player of one character each wear another skin "
-                "or colour (the game's own look while playing online)", "On"),
+                "or colour (not used online, where two players of one character share one look)", "On"),
         }
         extras = [cells for cells in table_lines(include_extra=True) if cells[0] in {"DEBUG", "CHEATS", "CHARACTER"}]
         self.assertEqual({(tab, name): (choices, default) for tab, name, choices, default in extras}, expected)

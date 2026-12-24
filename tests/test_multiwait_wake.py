@@ -18,6 +18,7 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 
 
 def block(source, marker):
@@ -236,16 +237,15 @@ def main():
     # the fixture stubs obj_nockpt: everything it can reach in this file runs under mw_lock during WaitAny's scan, so no
     # function in that call graph may hold a virtual-core call, yield, sleep or wait. event_wait is run for real in the
     # fixture, whose stubs count spins, timed waits and vcore calls under the lock and fail on a sleep. Controls below)
-    sched = re.compile(r"\b(hos_vcore_\w+|vc_\w+|hos_cv_sleep|hos_sleep\w*|hos_thread_wait|hos_yield\w*|Sleep\w*|"
-                       r"SwitchToThread|WaitFor\w+|WaitOnAddress|sched_yield|usleep|nanosleep|wait_until|spin_\w+)\s*\(")
-
     # (an allowlist, not a list of bad names: every call in wait_any's mw_lock region and in what it reaches must be to a
     # function of this file (followed) or to one of these, which keep the core and never sleep; anything else, a wrapper in
     # another file included, fails)
     safe_external = {"AcquireSRWLockExclusive", "AcquireSRWLockShared", "ReleaseSRWLockExclusive", "ReleaseSRWLockShared",
                      "InitializeSRWLock", "InitializeConditionVariable", "InterlockedIncrement", "InterlockedDecrement",
                      "InterlockedCompareExchange", "InterlockedExchange", "__atomic_load_n", "__atomic_store_n", "__atomic_compare_exchange_n",
-                     "malloc", "calloc", "realloc", "free", "memset", "memcpy", "memmove", "getenv", "env_on", "hos_now_ns", "offsetof"}
+                     "malloc", "calloc", "realloc", "free", "memset", "memcpy", "memmove", "getenv", "env_on", "hos_now_ns", "offsetof",
+                     "InterlockedIncrement64", "__builtin_expect",
+                     "hos_idle_begin", "hos_idle_end"}   # (hos_thread.c: they note that this thread waits, and take turn_lock at most)
     not_calls = {"if", "for", "while", "switch", "return", "sizeof", "case", "SLEEP_LETS_MW_LOCK_GO"}
 
     def code_of(s):   # (comments blanked: words in them are not calls)
@@ -374,7 +374,7 @@ def main():
         raise SystemExit("C++ compiler not found: " + args.cxx)
     with tempfile.TemporaryDirectory(prefix="multiwait-wake-") as temporary:
         folder = Path(temporary)
-        (folder / "fixture.cpp").write_text(fixture(source), encoding="utf-8")
+        (folder / "fixture.cpp").write_text(COOP_STUBS + "#define obj_note(o) ((void)(o))\n" + fixture(source), encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
         subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w", str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
                        timeout=120)

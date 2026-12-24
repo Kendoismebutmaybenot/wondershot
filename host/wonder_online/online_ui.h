@@ -15,6 +15,7 @@ const uint64_t *wonder_profile_save_uid(void);
 void wonder_profile_name(char *, unsigned);
 int wonder_profile_enabled(void);
 int wonder_profile_privacy(void);
+int wonder_profile_chosen(void);   /* the player has said how to connect */
 int wonder_profile_available(void);
 int wonder_profile_set_name(const char *);
 int wonder_profile_set_enabled(int);
@@ -39,6 +40,7 @@ int wonder_online_reject(int node);
 int wonder_online_send(int node, uint16_t source_port, uint16_t port, const void *, unsigned);
 int wonder_online_receive(void *, unsigned, uint16_t port, unsigned accepted, int *source, uint16_t *source_port);
 unsigned wonder_online_open_mask(void);
+unsigned wonder_online_member_mask(void);   /* the room's other nodes, connected just now or not */
 #ifdef __cplusplus
 }
 #endif

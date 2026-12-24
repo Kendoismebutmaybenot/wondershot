@@ -5,6 +5,7 @@
    there. TPIDRRO_EL0 (thread-local region): 0x200 bytes; the SDK's nn::os keeps the current ThreadType* at
    +0x1F8, so lifted SDK code that reads it inline finds the same thread the HLE knows. */
 #include "hos.h"
+#include "wonder_coop.h"
 #include "hos_console.h"
 #include "hos_crash_record.h"
 #include "hos_report_prefixes.h"
@@ -47,10 +48,24 @@ struct HosThread {
     /* the kernel side (hos_svc.c): this thread's Horizon handle and the event it blocks on */
     uint32_t kernel_handle;
     HANDLE wake;
+    /* (Wondershot) what it sleeps on (hos_idle_begin), and a kernel wake-up on its way */
+    volatile int idle, woken, for_lock;
+    const volatile void *idle_at;
+    uint64_t idle_gen;
+    int hold_class;            /* (HOLD_..., 0: not looked at under this name yet) */
+    volatile int turn;         /* (TURN_...) */
+    volatile LONG sleeps_to;   /* asleep until this many openings (hold_openings), 0: not so (hold_sleep) */
+    volatile int parked;       /* (hold_park, hold_sleep: it has something to do and may not yet) */
+    volatile LONG wakes;       /* waits ended since hos_threads_wakes looked */
+    uint64_t home_sp, home_lr; /* where it sleeps when it has nothing to do, how sure that is, and that it sleeps elsewhere now */
+    int home_votes;            /* (hos_threads_keep) */
+    volatile int astray;
+    volatile LONG64 took_at;   /* its place among the threads that took work (hos_idle_took) */
     /* virtual cores (HOS_VCORES): the core held + 1 (0: none), the last one, a better waiter's request, queued, and
        whether it has run without one since an escape (vc_acquire; until its next block, hos_vcore_away, or the next
        hos_vcore_back); vc_starved: waiting longer than HOS_VCORE_STARVE_US (it goes first at the next release) */
     int vc_held, vc_last, vc_queued, vc_escaped, vc_starved;
+    unsigned vc_counted;   /* (the cores it counts as waiting for in vc_core_waiters, while queued) */
     volatile int vc_kick;
     int64_t vc_since;
     /* (longshot) a long wait's cause (HOS_VCORE_LOG_MS, vc_long_wait): when it took the core it holds and when a waiter asked
@@ -431,6 +446,8 @@ void hos_fatal(Ctx *c, const char *fmt, ...) {
     void hos_backtrace(void), hos_hostcall_stats(void);
     hos_backtrace();
     hos_hostcall_stats();
+    void hos_vi_present_trace_end(void);
+    hos_vi_present_trace_end();   /* (HOS_PRESENT_TRACE's rows still held: ExitProcess runs no atexit) */
     ExitProcess(3);
 }
 
@@ -548,13 +565,372 @@ void hos_thread_wait(HosThread *t, int64_t timeout_ns, int *timed_out) {
     HT_ZONE_TEXTF(tz, "lr %#llx", (unsigned long long)(hos_ctx() ? hos_ctx()->x[30] : 0));
 #endif
     const int away = hos_vcore_away();
+    if (timeout_ns < 0) hos_idle_begin(HOS_IDLE_WHILE_ASLEEP, &t->woken, 0);
+    else hos_idle_begin(HOS_IDLE_POLLING, NULL, 0);
     *timed_out = WaitForSingleObject(t->wake, ms) == WAIT_TIMEOUT;
+    hos_idle_end();
+    __atomic_store_n(&t->woken, 0, __ATOMIC_SEQ_CST);
     if (away) hos_vcore_back();
+    hos_idle_woke();
     HOS_CHAIN(HOS_CHAIN_WOKE, wake_chain_key(t));
+}
+void hos_thread_wait_lock(HosThread *t, int *timed_out) {
+    t->for_lock = 1;
+    hos_thread_wait(t, -1, timed_out);
+    t->for_lock = 0;
 }
 void hos_thread_wake(HosThread *t) {
     HOS_CHAIN(HOS_CHAIN_SIGNAL, wake_chain_key(t));
+    __atomic_store_n(&t->woken, 1, __ATOMIC_SEQ_CST);
     SetEvent(t->wake);
+}
+
+/* (Wondershot, hos.h) A look over the threads counts only if none of a class began or ended a sleep during it (idle_moves):
+   then all of them were asleep at once, with nothing on its way to any */
+static volatile LONG64 idle_moves;
+enum { CLASS_NONE = 1, CLASS_HELD = 2, CLASS_FRAME = 4, CLASS_TURNS = 8, CLASS_LATE = 16 };
+enum { TURN_NONE, TURN_WAITS, TURN_HAS };
+enum { HOLD_OFF, HOLD_ON, HOLD_OPEN, HOLD_LENT };
+static volatile int hold;
+static volatile LONG hold_openings;
+static volatile int hold_away;   /* (the game's thread waits for the other players: no held thread is waited for, whatever it takes) */
+static volatile int late_open = 1;
+static int (*hold_held)(const char *), (*hold_frame)(const char *), (*hold_turns)(const char *), (*hold_late)(const char *);
+static volatile LONG64 took;
+static void turn_pass(int kind, int polling);
+static CONDITION_VARIABLE turn_cv;
+static int hold_class(HosThread *t) {
+    if (!t->hold_class && hold_held)
+        t->hold_class = CLASS_NONE | (hold_held(t->name) ? CLASS_HELD : 0) | (hold_frame(t->name) ? CLASS_FRAME : 0) | (hold_turns(t->name) ? CLASS_TURNS : 0) |
+                        (hold_late(t->name) ? CLASS_LATE : 0);
+    return t->hold_class;
+}
+/* A thread of no class is waited for by nobody. A help video's sleep and wake all the time it plays: counted, hardly a look
+   would do, and on a busy PC a tick waited for seconds */
+static void idle_moved(HosThread *t) {
+    const int class = hold_class(t);
+    if (!class || class & (CLASS_HELD | CLASS_FRAME | CLASS_TURNS)) __atomic_add_fetch(&idle_moves, 1, __ATOMIC_SEQ_CST);
+}
+void hos_idle_took(void) { if (cur) cur->took_at = __atomic_add_fetch(&took, 1, __ATOMIC_SEQ_CST); }
+void hos_idle_begin(int how, const volatile void *at, uint64_t gen) {
+    HosThread *t = cur;
+    if (!t) return;
+    t->idle_at = at, t->idle_gen = gen;
+    __atomic_store_n(&t->idle, how, __ATOMIC_SEQ_CST);
+    if (how != HOS_IDLE_WHILE_OWNED && !t->for_lock && __atomic_load_n(&t->turn, __ATOMIC_RELAXED) == TURN_HAS) __atomic_store_n(&t->turn, TURN_NONE, __ATOMIC_SEQ_CST);
+    idle_moved(t);
+    if (__atomic_load_n(&hold, __ATOMIC_RELAXED) != HOLD_OFF || hold_held) if (hold_class(t) & (CLASS_HELD | CLASS_TURNS)) {
+        turn_pass(t->hold_class & CLASS_HELD ? CLASS_HELD : CLASS_FRAME, 0);
+        if (t->hold_class & CLASS_TURNS) WakeAllConditionVariable(&turn_cv);   /* (turn_let) */
+    }
+}
+void hos_idle_end(void) {
+    HosThread *t = cur;
+    if (!t) return;
+    __atomic_store_n(&t->idle, HOS_IDLE_NO, __ATOMIC_SEQ_CST);
+    idle_moved(t);
+}
+/* what it does is not undone: one of those, or one in the middle of its work, which sleeps elsewhere once that is done
+   (hos_threads_back puts back only a thread that sleeps where it did) */
+static int is_late(HosThread *t) { return hold_class(t) & CLASS_LATE || __atomic_load_n(&t->astray, __ATOMIC_SEQ_CST); }
+static int idle_now(HosThread *t, int polling) {
+    const int how = __atomic_load_n(&t->idle, __ATOMIC_SEQ_CST);
+    if (!t->started) return 1;
+    if (how == HOS_IDLE_OVER) return 1;
+    if (__atomic_load_n(&t->parked, __ATOMIC_SEQ_CST) && is_late(t) && !__atomic_load_n(&late_open, __ATOMIC_SEQ_CST)) return 1;
+    if (how == HOS_IDLE_POLLING) return polling || __atomic_load_n(&t->sleeps_to, __ATOMIC_SEQ_CST) > __atomic_load_n(&hold_openings, __ATOMIC_SEQ_CST);
+    /* (kept for a condition variable's waiter that was woken, idle_gen: that one may wait for its turn before it takes the lock,
+       so this one is no reason to keep the turn from it) */
+    if (how == HOS_IDLE_WHILE_OWNED && t->idle_gen && !__atomic_load_n((void *const volatile *)t->idle_at, __ATOMIC_SEQ_CST) &&
+        __atomic_load_n((const volatile int *)(uintptr_t)t->idle_gen, __ATOMIC_SEQ_CST) > 0) return 1;
+    if (how == HOS_IDLE_WHILE_OWNED || t->for_lock) {   /* (a lock is held for a moment, by a sound thread perhaps: it goes on by itself) */
+        if (!polling) return 0;
+        if (how == HOS_IDLE_WHILE_OWNED) return __atomic_load_n((void *const volatile *)t->idle_at, __ATOMIC_SEQ_CST) != NULL;
+    }
+    if (how == HOS_IDLE_JOINS) return __atomic_load_n(&((const HosThread *)t->idle_at)->idle, __ATOMIC_SEQ_CST) != HOS_IDLE_OVER;
+    if (how == HOS_IDLE_WHILE_SET) return __atomic_load_n((const volatile int *)t->idle_at, __ATOMIC_SEQ_CST) > 0;
+    if (how) return __atomic_load_n((const volatile int *)t->idle_at, __ATOMIC_SEQ_CST) <= 0;
+    return 0;
+}
+/* (hos.h, hos_threads_aside) threads that go by the clock and give the frame nothing: they go on between two frames only, so
+   none writes memory that is being kept or put back */
+static int (*side)(const char *);
+static volatile int side_shut;
+static SRWLOCK side_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE side_cv = CONDITION_VARIABLE_INIT;
+static void side_park(void) {
+    const int away = hos_vcore_away();
+    hos_idle_begin(HOS_IDLE_POLLING, NULL, 0);
+    AcquireSRWLockExclusive(&side_lock);
+    while (side_shut) SleepConditionVariableSRW(&side_cv, &side_lock, INFINITE, 0);
+    hos_idle_end();   /* (with the lock: who shuts it next sees that this one is on its way) */
+    ReleaseSRWLockExclusive(&side_lock);
+    if (away) hos_vcore_back();
+}
+static int all_idle(int (*which)(const char *name), int polling, const char **busy) {
+    const LONG64 moves = __atomic_load_n(&idle_moves, __ATOMIC_SEQ_CST);
+    const char *who = NULL;
+    AcquireSRWLockShared(&threads_lock);
+    for (int i = 0; i < nthreads && !who; i++)
+        if (threads[i] != cur && which(threads[i]->name) && !idle_now(threads[i], polling)) who = threads[i]->name;
+    ReleaseSRWLockShared(&threads_lock);
+    if (who) *busy = who;
+    return !who && moves == __atomic_load_n(&idle_moves, __ATOMIC_SEQ_CST);
+}
+/* HOLD_LENT: the game's frame waits for a held thread. They run, and the frame's own threads wait, once woken, until the
+   held ones are idle again, so a frame sees the same whatever the loads took */
+static SRWLOCK hold_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE hold_cv = CONDITION_VARIABLE_INIT;
+void hos_threads_hold_classes(int (*held)(const char *name), int (*frame)(const char *name), int (*turns)(const char *name), int (*late)(const char *name)) {
+    hold_frame = frame, hold_turns = turns, hold_late = late, hold_held = held;
+}
+/* Threads that make the game's objects take turns, for what they make comes in one order on every PC: the next goes on only
+   once every held thread is idle or waits for its turn (so who waits does not depend on how fast the others were), first by
+   name, then by the order they took their work in */
+static SRWLOCK turn_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE turn_cv = CONDITION_VARIABLE_INIT;
+static int name_order(const char *a, const char *b) {   /* (a pool's threads are one: the number at the end is left out) */
+    size_t n = strlen(a), m = strlen(b);
+    while (n && a[n - 1] >= '0' && a[n - 1] <= '9') n--;
+    while (m && b[m - 1] >= '0' && b[m - 1] <= '9') m--;
+    const int d = strncmp(a, b, n < m ? n : m);
+    return d ? d : (n > m) - (n < m);
+}
+static void turn_pass(int kind, int polling) {   /* (the held threads, or the frame's own that take turns) */
+    AcquireSRWLockExclusive(&turn_lock);
+    const LONG64 moves = __atomic_load_n(&idle_moves, __ATOMIC_SEQ_CST);
+    HosThread *next = NULL;
+    int wait = 0;
+    AcquireSRWLockShared(&threads_lock);
+    for (int i = 0; i < nthreads && !wait; i++) {
+        HosThread *t = threads[i];
+        if (!(hold_class(t) & kind) || (kind == CLASS_FRAME && !(hold_class(t) & CLASS_TURNS))) continue;
+        if (__atomic_load_n(&t->turn, __ATOMIC_SEQ_CST) == TURN_WAITS) {
+            const int d = next ? name_order(t->name, next->name) : -1;
+            if (d < 0 || (!d && t->took_at < next->took_at)) next = t;
+        } else if (!idle_now(t, polling)) {
+            wait = 1;
+        }
+    }
+    ReleaseSRWLockShared(&threads_lock);
+    if (next && !wait && moves == __atomic_load_n(&idle_moves, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&next->turn, TURN_HAS, __ATOMIC_SEQ_CST);
+        WakeAllConditionVariable(&turn_cv);
+    }
+    ReleaseSRWLockExclusive(&turn_lock);
+}
+static void turn_take(HosThread *t) {
+    if (__atomic_load_n(&t->turn, __ATOMIC_RELAXED) == TURN_HAS) return;   /* (kept through the wait for a lock) */
+    __atomic_store_n(&t->turn, TURN_WAITS, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&idle_moves, 1, __ATOMIC_SEQ_CST);
+    const int away = hos_vcore_away();
+    const int64_t from = hos_now_ns();
+    while (__atomic_load_n(&t->turn, __ATOMIC_SEQ_CST) == TURN_WAITS && __atomic_load_n(&hold, __ATOMIC_SEQ_CST) != HOLD_OFF) {
+        /* (one that sleeps and looks again may do so for the threads that wait here: after 50 ms it counts as idle) */
+        turn_pass(t->hold_class & CLASS_HELD ? CLASS_HELD : CLASS_FRAME, hos_now_ns() - from > 50000000LL);
+        AcquireSRWLockExclusive(&turn_lock);
+        if (__atomic_load_n(&t->turn, __ATOMIC_SEQ_CST) == TURN_WAITS) SleepConditionVariableSRW(&turn_cv, &turn_lock, 1, 0);
+        ReleaseSRWLockExclusive(&turn_lock);
+    }
+    if (away) hos_vcore_back();
+}
+/* What the one whose turn it is asks of the other held threads starts once it sleeps, whatever for: it looks whether that is
+   done, and would find it so in the same go on a fast PC only, and be a tick ahead of the others */
+static int turn_runs(void) {
+    int runs = 0;
+    AcquireSRWLockShared(&threads_lock);
+    for (int i = 0; i < nthreads && !runs; i++)
+        runs = threads[i] != cur && __atomic_load_n(&threads[i]->turn, __ATOMIC_SEQ_CST) == TURN_HAS && (hold_class(threads[i]) & CLASS_HELD) &&
+               __atomic_load_n(&threads[i]->idle, __ATOMIC_SEQ_CST) == HOS_IDLE_NO;
+    ReleaseSRWLockShared(&threads_lock);
+    return runs;
+}
+static void turn_let(void) {
+    if (!turn_runs()) return;
+    const int away = hos_vcore_away();
+    const int64_t from = hos_now_ns();
+    while (turn_runs() && __atomic_load_n(&hold, __ATOMIC_SEQ_CST) != HOLD_OFF) {
+        if (hos_now_ns() - from > 2000000000LL) {   /* (one that looks without ever sleeping gets there all the same) */
+            hos_wonder_coop_note("turn", "too long");
+            break;
+        }
+        AcquireSRWLockExclusive(&turn_lock);
+        SleepConditionVariableSRW(&turn_cv, &turn_lock, 1, 0);
+        ReleaseSRWLockExclusive(&turn_lock);
+    }
+    if (away) hos_vcore_back();
+}
+static int64_t settle_for(int (*which)(const char *name), int64_t limit_ns, int64_t polls_ns, const char **busy);
+void hos_threads_hold_away(int on) { __atomic_store_n(&hold_away, on, __ATOMIC_SEQ_CST); }
+void hos_threads_hold(int on) {
+    AcquireSRWLockExclusive(&hold_lock);
+    if (on == HOLD_OPEN) InterlockedIncrement(&hold_openings);   /* (each look since then counts: one a tick) */
+    __atomic_store_n(&hold, on, __ATOMIC_SEQ_CST);
+    ReleaseSRWLockExclusive(&hold_lock);
+    WakeAllConditionVariable(&hold_cv);
+}
+/* the held threads run now, but not this one */
+static int late_shut(HosThread *t) {
+    return __atomic_load_n(&hold, __ATOMIC_SEQ_CST) == HOLD_OPEN && !__atomic_load_n(&late_open, __ATOMIC_SEQ_CST) && hold_class(t) & CLASS_HELD && is_late(t);
+}
+void hos_threads_late(int open) {
+    AcquireSRWLockExclusive(&hold_lock);
+    __atomic_store_n(&late_open, open, __ATOMIC_SEQ_CST);
+    ReleaseSRWLockExclusive(&hold_lock);
+    WakeAllConditionVariable(&hold_cv);
+}
+const char *hos_threads_late_waits(void) {
+    const char *who = NULL;
+    AcquireSRWLockShared(&threads_lock);
+    for (int i = 0; i < nthreads && !who; i++)
+        if (__atomic_load_n(&threads[i]->parked, __ATOMIC_SEQ_CST) && is_late(threads[i])) who = threads[i]->name;
+    ReleaseSRWLockShared(&threads_lock);
+    return who;
+}
+static void hold_park(HosThread *t);
+int hos_idle_shut(void) {
+    HosThread *t = cur;
+    if (!t) return 0;
+    if (__atomic_load_n(&side_shut, __ATOMIC_SEQ_CST) && side(t->name)) return 1;
+    return (__atomic_load_n(&hold, __ATOMIC_SEQ_CST) == HOLD_ON && (hold_class(t) & (CLASS_HELD | CLASS_FRAME)) == CLASS_HELD) || late_shut(t);
+}
+void hos_idle_park(void) {
+    if (__atomic_load_n(&side_shut, __ATOMIC_SEQ_CST) && side(cur->name)) side_park();
+    else hold_park(cur);
+}
+void hos_idle_woke(void) {
+    HosThread *t = cur;
+    int how = __atomic_load_n(&hold, __ATOMIC_SEQ_CST);
+    if (t && __atomic_load_n(&side_shut, __ATOMIC_SEQ_CST) && side(t->name)) { side_park(); return; }
+    if (how == HOLD_OFF || !t) return;
+    InterlockedIncrement(&t->wakes);
+    const char *busy = NULL;
+    const int kind = hold_class(t);
+    if (kind & CLASS_FRAME) {
+        if (how == HOLD_LENT) {
+            settle_for(hold_held, 20000000000LL, 50000000LL, &busy);   /* (one that sleeps and looks again may do so for this very frame) */
+            AcquireSRWLockExclusive(&hold_lock);
+            if (hold == HOLD_LENT) __atomic_store_n(&hold, HOLD_ON, __ATOMIC_SEQ_CST);
+            ReleaseSRWLockExclusive(&hold_lock);
+        }
+        /* (a picture between two ticks is undone: there they go all at once, as the game has them) */
+        if (kind & CLASS_TURNS && hos_wonder_coop_whole()) turn_take(t);
+        return;
+    }
+    if (!(kind & CLASS_HELD)) return;
+    if (how == HOLD_ON || late_shut(t)) hold_park(t);
+    if (kind & CLASS_TURNS) turn_take(t);
+    else turn_let();
+}
+static void hold_park(HosThread *t) {
+    const char *busy = NULL;
+    const int away = hos_vcore_away();
+    int64_t from = hos_now_ns();
+    int quiet = 0;   /* (a thread that sleeps and looks again passes for waiting after a few looks) */
+    AcquireSRWLockExclusive(&hold_lock);
+    while (hold == HOLD_ON || late_shut(t)) {
+        __atomic_store_n(&t->parked, 1, __ATOMIC_SEQ_CST);
+        SleepConditionVariableSRW(&hold_cv, &hold_lock, 1, 0);
+        if (hold != HOLD_ON) { from = hos_now_ns(), quiet = 0; continue; }
+        if (__atomic_load_n(&hold_away, __ATOMIC_SEQ_CST)) { from = hos_now_ns(), quiet = 0; continue; }
+        quiet = all_idle(hold_frame, 1, &busy) ? quiet + 1 : 0;
+        /* (a frame may just be long, on a slow GPU: that alone lends nothing, or the loads' order would go by the PC's speed) */
+        const int stuck = quiet > 2 || (quiet && all_idle(hold_frame, 0, &busy)), late = hos_now_ns() - from > 20000000000LL;
+        if (!stuck && !late) continue;
+        char why[200];
+        uint64_t lr = 0, blr = 0;
+        const char *by = NULL;
+        AcquireSRWLockShared(&threads_lock);
+        for (int i = 0; i < nthreads; i++)
+            if (!stuck && busy && !strcmp(threads[i]->name, busy)) blr = threads[i]->ctx.x[30];
+        for (int i = 0; i < nthreads; i++)
+            if (strstr(threads[i]->name, "MainThread")) lr = threads[i]->ctx.x[30], by = threads[i]->idle == HOS_IDLE_POLLING ? "polls" : threads[i]->idle ? "waits" : "runs";
+        ReleaseSRWLockShared(&threads_lock);
+        snprintf(why, sizeof why, "%.40s %s %.40s %#llx main %s %#llx", t->name, stuck ? "stuck" : "late", stuck || !busy ? "" : busy, (unsigned long long)blr, by ? by : "?", (unsigned long long)lr);
+        hos_wonder_coop_note("lent", why);
+        if (late && !stuck) hos_log("wonder-coop: a frame held the loads for 20 s: %s", why);
+        __atomic_store_n(&hold, HOLD_LENT, __ATOMIC_SEQ_CST);
+        WakeAllConditionVariable(&hold_cv);
+    }
+    if (t->parked) __atomic_store_n(&t->parked, 0, __ATOMIC_SEQ_CST), __atomic_add_fetch(&idle_moves, 1, __ATOMIC_SEQ_CST);
+    ReleaseSRWLockExclusive(&hold_lock);
+    if (away) hos_vcore_back();
+}
+/* A session waits for the frame's threads before it goes on: the one that presents looks every millisecond whether its picture
+   is handed over, and slept that long for each */
+static int64_t frame_sleep(int64_t ns) {
+    return ns > 50000 && cur && __atomic_load_n(&hold, __ATOMIC_RELAXED) != HOLD_OFF && hold_class(cur) & CLASS_FRAME ? 50000 : ns;
+}
+/* A held thread's sleep is counted in ticks, and ends between two of them. 0: a sleep like any other's */
+static int hold_sleep(int64_t ns) {
+    HosThread *t = cur;
+    const int how = __atomic_load_n(&hold, __ATOMIC_SEQ_CST);
+    if (!t || (how != HOLD_ON && how != HOLD_OPEN) || !(hold_class(t) & CLASS_HELD)) return 0;
+    int64_t from = hos_now_ns();
+    const int64_t most = ns > 200000000LL ? ns * 4 : 800000000LL;   /* (of a frame that waits for this very sleep) */
+    const char *busy = NULL;
+    const int away = hos_vcore_away();
+    __atomic_store_n(&t->sleeps_to, hold_openings + 1 + (LONG)(ns / 16666667), __ATOMIC_SEQ_CST);
+    hos_idle_begin(HOS_IDLE_POLLING, NULL, 0);
+    AcquireSRWLockExclusive(&hold_lock);
+    for (;;) {
+        const int due = hold_openings >= t->sleeps_to, shut = due && late_shut(t);
+        if (t->parked != shut) __atomic_store_n(&t->parked, shut, __ATOMIC_SEQ_CST);
+        if (hold == HOLD_OFF || (due && !shut) || (!shut && hos_now_ns() - from >= most)) break;
+        SleepConditionVariableSRW(&hold_cv, &hold_lock, 20, 0);
+        /* (a long frame, or one that waits for the other players, is no reason to wake: it would be on this PC only) */
+        if (__atomic_load_n(&hold_away, __ATOMIC_SEQ_CST) || !all_idle(hold_frame, 1, &busy)) from = hos_now_ns();
+    }
+    ReleaseSRWLockExclusive(&hold_lock);
+    __atomic_store_n(&t->sleeps_to, 0, __ATOMIC_SEQ_CST);
+    hos_idle_end();
+    if (away) hos_vcore_back();
+    hos_idle_woke();
+    return 1;
+}
+/* the threads that ended a wait since the last look, but the frame's, with how often: for a trace (a pool's as one) */
+void hos_threads_wakes(char *out, size_t cap) {
+    size_t n = 0;
+    *out = 0;
+    AcquireSRWLockShared(&threads_lock);
+    for (int i = 0; i < nthreads; i++) {
+        LONG k = InterlockedExchange(&threads[i]->wakes, 0);
+        if (hold_class(threads[i]) & CLASS_FRAME) continue;
+        for (int j = i + 1; j < nthreads; j++)
+            if (!name_order(threads[i]->name, threads[j]->name)) k += InterlockedExchange(&threads[j]->wakes, 0);
+        if (k && n + 60 < cap) n += (size_t)snprintf(out + n, cap - n, " %.40s:%ld", threads[i]->name, (long)k);
+    }
+    ReleaseSRWLockShared(&threads_lock);
+}
+/* A tick's frame stands still: its threads all wait, and not for the other players (nn_audio.c: for a sound then) */
+int hos_threads_frame_waits(void) {
+    const char *busy = NULL;
+    const int how = __atomic_load_n(&hold, __ATOMIC_SEQ_CST);
+    return (how == HOLD_ON || how == HOLD_LENT) && !__atomic_load_n(&hold_away, __ATOMIC_SEQ_CST) && all_idle(hold_frame, 1, &busy) && all_idle(hold_held, 1, &busy);
+}
+/* every guest thread and whether it is idle, for a log */
+void hos_threads_idle_log(void) {
+    AcquireSRWLockShared(&threads_lock);
+    for (int i = 0; i < nthreads; i++)
+        hos_log("idle: %-24s %d %d lr %#llx", threads[i]->name, threads[i]->idle, idle_now(threads[i], 1), (unsigned long long)threads[i]->ctx.x[30]);
+    ReleaseSRWLockShared(&threads_lock);
+}
+int64_t hos_threads_settle(int (*which)(const char *name), int64_t limit_ns, const char **busy) { return settle_for(which, limit_ns, limit_ns, busy); }
+/* (polls_ns: from then on, one that only sleeps and looks again counts as idle) */
+static int64_t settle_for(int (*which)(const char *name), int64_t limit_ns, int64_t polls_ns, const char **busy) {
+    const int64_t from = hos_now_ns();
+    const int away = hos_vcore_away();
+    int64_t took = 0;
+    for (int look = 0;; look++) {
+        if (all_idle(which, took > polls_ns, busy)) break;
+        took = hos_now_ns() - from;
+        if (took > limit_ns) { took = -1; break; }
+        if (look < 200) YieldProcessor();
+        else if (took < 2000000) SwitchToThread();
+        else Sleep(1);
+    }
+    if (away) hos_vcore_back();
+    return took;
 }
 
 HosThread *hos_thread_of(uint64_t guest_tt) {
@@ -622,6 +998,7 @@ static DWORD WINAPI thread_main(void *p) {
     }
     c->x[0] = t->arg;
     c->x[30] = 0;
+    hos_idle_woke();   /* (Wondershot: a load's thread starts between two ticks as well) */
     f(c);
     hook = hos_thread_exit_hook ? G64(hos_thread_exit_hook) : 0;
     if (hook) {
@@ -629,6 +1006,7 @@ static DWORD WINAPI thread_main(void *p) {
         a64_icall(c, hook);
     }
     if (hos_trace) hos_log("thread exit");
+    hos_idle_begin(HOS_IDLE_OVER, NULL, 0);
     hos_vcore_away();
     return 0;
 }
@@ -675,13 +1053,16 @@ void hos_thread_join(HosThread *t) {
     HT_ZONE_TEXTF(tz, "%s", t->name);
 #endif
     const int away = hos_vcore_away();
+    hos_idle_begin(HOS_IDLE_JOINS, t, 0);
     /* (EvilOOT, 11-07: a freeze after Load, one thread joining another for good: a join of over 10 s says who joins whom, once) */
     if (WaitForSingleObject(t->handle, 10000) == WAIT_TIMEOUT) {
         HosThread *self = hos_self();
         hos_log("thread %s: joining %s for 10 s", self ? hos_thread_name(self) : "?", t->name);
         WaitForSingleObject(t->handle, INFINITE);
     }
+    hos_idle_end();
     if (away) hos_vcore_back();
+    hos_idle_woke();
 }
 
 /* (longshot) The frame trace's main-thread columns (RX_VK_FRAME_TRACE, through MkwVkHost thread_times): the thread named name's
@@ -732,6 +1113,14 @@ static int process_threads(void) {
     DWORD_PTR proc = 0, sys = 0;
     if (GetActiveProcessorGroupCount() == 1 && GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys))
         threads = __builtin_popcountll((uint64_t)proc);
+#elif defined(__linux__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof set, &set) == 0) threads = CPU_COUNT(&set);
+    if (threads <= 0) {
+        const long n = sysconf(_SC_NPROCESSORS_ONLN);
+        if (n > 0) threads = (int)n;
+    }
 #endif
     return threads;
 }
@@ -761,6 +1150,7 @@ int64_t hos_spin_ns(void) {
 }
 
 void hos_thread_set_name(HosThread *t, const char *name) {
+    t->hold_class = 0;
     snprintf(t->name, sizeof t->name, "%s", name);
     __atomic_store_n(&t->serial, serial_name(t->name), __ATOMIC_RELAXED);   /* (atomic: SetThreadName may name another thread) */
 #ifdef TRACY_ENABLE
@@ -1256,14 +1646,16 @@ static int hos_short_sleep_pollers(const char *asked, int threads) {
     if (end && end != asked && *end == 0) return n > 0 ? (int)(n < 1024 ? n : 1024) : 0;
     return threads > SHORT_SLEEP_TIMER_THREADS ? threads / 4 : 0;
 }
-/* (virtual cores: a sleep gives the core up, SleepThread(0) offers it to a waiter as good) guest: the game's own sleep */
+static int os_yield(void);
+/* (virtual cores: a sleep gives the core up, SleepThread(0) offers it to a waiter as good; the game's gives the processor
+   up as its YieldThread does, with HOS_OS_YIELD=1) guest: the game's own sleep */
 static void sleep_away(int64_t ns, int guest) {
     if (ns <= 0) {
 #ifdef TRACY_ENABLE
         HT_WAIT(yz, "sleep 0 (yield)");
 #endif
-        hos_vcore_yield();
-        SwitchToThread();
+        /* (no virtual core to give, none in use or one it escaped without: the processor is all it has to give) */
+        if (!hos_vcore_yield() || !guest || os_yield()) SwitchToThread();
         return;
     }
 #ifdef TRACY_ENABLE
@@ -1342,8 +1734,17 @@ static void sleep_ns(int64_t ns, int guest) {
     if (ns < 1000000 && short_timer < (guest ? 1 : 2)) {
         const int counted = guest && poll_cap && !hos_thread_serial(hos_self());
         if (!counted || InterlockedIncrement(&short_pollers) <= poll_cap) {
-            while (hos_now_ns() < until)
-                if (!SwitchToThread()) YieldProcessor();
+            /* the processor offered to another thread at once and then every 5 us, spun between (HOS_OS_YIELD=1: at every
+               look, as before): a SwitchToThread with nothing else to run is a trip into the kernel and back */
+            const int64_t every = os_yield() ? 0 : 5000;
+            int64_t now, offered = hos_now_ns() - every;
+            while ((now = hos_now_ns()) < until) {
+                if (now - offered >= every) {
+                    offered = now;
+                    if (SwitchToThread()) continue;
+                }
+                for (int i = 0; i < (every ? 16 : 1); i++) YieldProcessor();
+            }
             if (counted) InterlockedDecrement(&short_pollers);
             return;
         }
@@ -1444,12 +1845,14 @@ HLE(_ZN2nn2os19GetCurrentStackInfoEPmS1_) {
    job threads. hos_vcore_yield already hands the virtual core to a waiting game thread of better or equal priority, which
    is what the game's yield asks for; the OS still moves threads between processors at the end of their time slices. */
 static int os_yield(void) {
-    static int v = -1;
-    if (v < 0) {
+    static int v = -1;   /* (one word: threads that read it first at once each read the same setting) */
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on < 0) {
         const char *e = getenv("HOS_OS_YIELD");
-        v = e && !env_value_off(e);
+        on = e && !env_value_off(e);
+        __atomic_store_n(&v, on, __ATOMIC_RELAXED);
     }
-    return hos_ab_value("HOS_OS_YIELD", v);
+    return hos_ab_value("HOS_OS_YIELD", on);
 }
 HLE(_ZN2nn2os11YieldThreadEv) {
 #ifdef TRACY_ENABLE
@@ -1473,7 +1876,15 @@ void hos_sleep_logged(int64_t ns, uint64_t lr) {
     if (poll_cap && ns > poll_cap && ns <= 100000) ns = poll_cap;
     static int on = -1;
     if (on < 0) on = env_on("HOS_SLEEP_LOG");
-    if (!on) { sleep_away(ns, 1); return; }
+    if (!on) {
+        if (hold_sleep(ns)) return;
+        ns = frame_sleep(ns);
+        hos_idle_begin(HOS_IDLE_POLLING, NULL, 0);
+        sleep_away(ns, 1);
+        hos_idle_end();
+        hos_idle_woke();
+        return;
+    }
     const int64_t t0 = hos_now_ns();
     sleep_away(ns, 1);
     const int64_t took = hos_now_ns() - t0;
@@ -1653,6 +2064,8 @@ HLE(_ZN2nn2os13GetSystemTickEv) {
     /* (longshot) The graphics module: x19 at its frame-end clock read (main+0x346c770 is after the bl), for nn_vi.c's
        real-time step */
     if (c->x[30] == 0x8348c770) hos_gfx_module = c->x[19];
+    uint64_t session;
+    if (hos_wonder_coop_clock(c->x[30], &session)) { RET(session); return; }   /* (Wondershot, wonder_coop.c) */
     RET(hos_ticks());
 }
 HLE(_ZN2nn2os22GetSystemTickFrequencyEv) { RET(HOS_TICK_HZ); }
@@ -1849,6 +2262,16 @@ static SRWLOCK vc_lock = SRWLOCK_INIT;
 static HosThread *vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
+/* the queued waiters a core may go to, by core (hos_vcore_has_waiter reads it with no lock); written under vc_lock */
+static int vc_core_waiters[8];
+/* t's cores counted in vc_core_waiters become m (0 as it leaves the queue); holding vc_lock */
+static void vc_count(HosThread *t, unsigned m) {
+    for (unsigned d = t->vc_counted ^ m; d; d &= d - 1) {
+        const int k = __builtin_ctz(d);
+        if (k < 8) __atomic_add_fetch(&vc_core_waiters[k], m >> k & 1 ? 1 : -1, __ATOMIC_RELAXED);
+    }
+    t->vc_counted = m;
+}
 static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, boosts, long_waits, since; } vc_st;
 
 int hos_vcores_on(void) {
@@ -1955,13 +2378,14 @@ static void vc_note_mask_change(HosThread *t) {
     }
     ReleaseSRWLockExclusive(&vc_lock);
 }
+static int64_t vc_log_ns(void);
 static void vc_take(HosThread *t, int c) {
     vc_owner[c] = t;
     t->vc_held = c + 1;
     t->vc_last = c + 1;
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
     t->vc_starved = 0;
-    t->vc_held_at = hos_now_ns(), t->vc_kick_at = 0;
+    t->vc_held_at = vc_log_ns() ? hos_now_ns() : 0, t->vc_kick_at = 0;   /* (only the long-wait line reads it: 0 not known) */
     vc_sync_tls(t, c);
 }
 static void vc_dequeue(HosThread *t) {
@@ -1973,6 +2397,7 @@ static void vc_dequeue(HosThread *t) {
             break;
         }
     t->vc_queued = 0;
+    vc_count(t, 0);
 }
 /* (HOS_CHAIN: a thread's wait for a core, and the grant that ends it; bit 63: never a guest address) */
 static uint64_t vc_chain_key(HosThread *t) { return 1ULL << 63 | (uint64_t)(uintptr_t)t; }
@@ -2091,6 +2516,7 @@ static void vc_acquire(HosThread *t) {
            t is starved (HOS_VCORE_STARVE_US), the worst holder there is, whatever its priority. The holder sees the
            request at its next nn::os call or SVC, or at a loop header (the interrupt polls) */
         const unsigned m = vc_allowed(t);
+        vc_count(t, m);   /* (again each look: a mask change moves what it waits for) */
         HosThread *worst = NULL;
         for (int k = 0; k < vc_cores(); k++) {
             HosThread *h = vc_owner[k];
@@ -2239,9 +2665,15 @@ void hos_vcore_checkpoint(void) {
     const int kick = t ? __atomic_load_n(&t->vc_kick, __ATOMIC_RELAXED) : 0;
     if (kick) vc_yield(t, kick == 1);
 }
-void hos_vcore_yield(void) {
+int hos_vcore_has_waiter(void) {
     HosThread *t = cur;
-    if (hos_vcores_on() && t) vc_yield(t, 0);
+    return t && t->vc_held && __atomic_load_n(&vc_core_waiters[t->vc_held - 1], __ATOMIC_RELAXED) > 0;
+}
+int hos_vcore_yield(void) {   /* 0: the calling thread held no virtual core to offer */
+    HosThread *t = cur;
+    if (!hos_vcores_on() || !t || !t->vc_held) return 0;
+    vc_yield(t, 0);
+    return 1;
 }
 /* SleepConditionVariableSRW for guest threads: the core given up for the wait; after it the lock is let go while a
    core is taken again (waiting for a core while holding it could stall the thread that will wake the next waiter),
@@ -2267,8 +2699,109 @@ int hos_vcores_on(void) { return 0; }
 int hos_vcore_away(void) { return 0; }
 void hos_vcore_back(void) {}
 void hos_vcore_checkpoint(void) {}
-void hos_vcore_yield(void) {}
+int hos_vcore_has_waiter(void) { return 0; }
+int hos_vcore_yield(void) { return 0; }
 int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
     return SleepConditionVariableSRW((PCONDITION_VARIABLE)cv, (PSRWLOCK)lk, ms, 0);
 }
 #endif
+
+void hos_threads_aside(int (*which)(const char *name), int shut) {
+    side = which;
+    AcquireSRWLockExclusive(&side_lock);
+    __atomic_store_n(&side_shut, shut, __ATOMIC_SEQ_CST);
+    ReleaseSRWLockExclusive(&side_lock);
+    WakeAllConditionVariable(&side_cv);
+    const char *busy = NULL;
+    if (shut) { const int64_t t = settle_for(which, 1000000000LL, -1, &busy); static int said; if ((t < 0 || t > 3000000) && said++ < 20) hos_log("wonder-coop: aside took %.1f ms: %s", t / 1e6, busy ? busy : "?"); }
+}
+/* (host/wonder_rewind.c) Between two ticks every thread sleeps in a wait. One that is asleep in the same wait as then, the
+   other ticks undone, has its registers and the used part of its stack put back, and never ran */
+enum { KEPT = 16, KEPT_THREADS = 160 };
+static struct {
+    uint32_t tick;
+    int n;
+    LONG openings;
+    struct { HosThread *t; Ctx ctx; uint64_t tls_slots[HOS_TLS_SLOTS]; LONG sleeps_to; uint32_t stack_from, stack_size; } th[KEPT_THREADS];
+    uint8_t *stacks;
+    uint32_t used, cap;
+} *threads_kept;
+/* Between two ticks: does a thread that makes objects, or one of those that go by the clock, sleep where it mostly does? */
+static void home_look(HosThread *t) {
+    if ((hold_class(t) & (CLASS_HELD | CLASS_TURNS)) != (CLASS_HELD | CLASS_TURNS) && !(side && side(t->name))) return;
+    const uint64_t sp = t->ctx.x[31], lr = t->ctx.x[30];
+    const int home = sp == t->home_sp && lr == t->home_lr;
+    if (home) t->home_votes += t->home_votes < 600;
+    else if (t->home_votes) t->home_votes--;
+    else t->home_sp = sp, t->home_lr = lr, t->home_votes = 1;
+    __atomic_store_n(&t->astray, sp != t->home_sp || lr != t->home_lr, __ATOMIC_SEQ_CST);
+}
+/* Those that go by the clock were shut in any wait of theirs, a lock's for a moment too, where they are not found again: they
+   get to go on a little, until that is where they mostly sleep */
+static HosThread *side_strays(void) {
+    HosThread *who = NULL;
+    AcquireSRWLockShared(&threads_lock);
+    for (int i = 0; i < nthreads && !who; i++) {
+        HosThread *t = threads[i];
+        if (t->started && t->idle != HOS_IDLE_OVER && t->home_votes >= 60 && side(t->name) && (t->ctx.x[31] != t->home_sp || t->ctx.x[30] != t->home_lr)) who = t;
+    }
+    ReleaseSRWLockShared(&threads_lock);
+    return who;
+}
+static void side_step(void) {
+    hos_threads_aside(side, 0);
+    hos_sleep_ns(50000);
+    hos_threads_aside(side, 1);
+}
+void hos_threads_aside_home(void) {
+    const int64_t from = hos_now_ns();
+    while (side && side_strays() && hos_now_ns() - from < 3000000) side_step();
+}
+void hos_threads_keep(uint32_t tick) {
+    if (!threads_kept) threads_kept = hos_xcalloc(KEPT, sizeof *threads_kept, "rewind: threads");
+    __typeof__(threads_kept) k = &threads_kept[tick % KEPT];
+    k->tick = tick, k->n = 0, k->used = 0, k->openings = hold_openings;
+    AcquireSRWLockShared(&threads_lock);
+    for (int i = 0; i < nthreads && k->n < KEPT_THREADS; i++) {
+        HosThread *t = threads[i];
+        if (!t->started || t->idle == HOS_IDLE_OVER) continue;
+        home_look(t);
+        const uint64_t sp = t->ctx.x[31], top = t->stack + t->stack_size;
+        const uint32_t size = sp >= t->stack && sp < top ? (uint32_t)(top - sp) : 0;
+        if (k->used + size > k->cap) k->stacks = hos_xrealloc(k->stacks, k->cap = (k->used + size) * 2, "rewind: stacks");
+        k->th[k->n].t = t, k->th[k->n].ctx = t->ctx, k->th[k->n].sleeps_to = t->sleeps_to;
+        memcpy(k->th[k->n].tls_slots, t->tls_slots, sizeof t->tls_slots);
+        memcpy(k->stacks + k->used, A64_PTR(sp), size);
+        k->th[k->n].stack_from = k->used, k->th[k->n++].stack_size = size;
+        k->used += size;
+    }
+    ReleaseSRWLockShared(&threads_lock);
+}
+int hos_threads_back(uint32_t tick, int stacks) {
+    __typeof__(threads_kept) k = threads_kept ? &threads_kept[tick % KEPT] : NULL;
+    if (!k || k->tick != tick) return 0;
+    if (!stacks) {
+        const int64_t from = hos_now_ns();
+        for (int i = 0; i < k->n; i++)
+            while (k->th[i].t != cur && (k->th[i].ctx.x[31] != k->th[i].t->ctx.x[31] || k->th[i].ctx.x[30] != k->th[i].t->ctx.x[30])) {
+                static int said;
+                if (side && side(k->th[i].t->name) && hos_now_ns() - from < 200000000) { side_step(), i = 0; continue; }
+                if (said++ < 20) hos_log("rewind: tick %u: %s sleeps elsewhere: %#llx, was %#llx", tick, k->th[i].t->name, (unsigned long long)k->th[i].t->ctx.x[30], (unsigned long long)k->th[i].ctx.x[30]);
+                return 0;
+            }
+        int live = 0;
+        for (int i = 0; i < nthreads; i++) live += threads[i]->started && threads[i]->idle != HOS_IDLE_OVER;
+        if (live != k->n) { hos_log("rewind: tick %u: %d threads, were %d", tick, live, k->n); return 0; }
+        for (int i = 0; i < k->n; i++) {
+            const uint32_t poll = k->th[i].t->ctx.poll;
+            k->th[i].t->ctx = k->th[i].ctx, k->th[i].t->ctx.poll = poll;
+            memcpy(k->th[i].t->tls_slots, k->th[i].tls_slots, sizeof k->th[i].tls_slots);
+            /* (its sleep as long as it was then; one that slept neither then nor now has 0) */
+            if (k->th[i].t->sleeps_to && k->th[i].sleeps_to) __atomic_store_n(&k->th[i].t->sleeps_to, k->th[i].sleeps_to, __ATOMIC_SEQ_CST);
+        }
+        InterlockedExchange(&hold_openings, k->openings);
+        return 1;
+    }
+    for (int i = 0; i < k->n; i++) memcpy(A64_PTR(k->th[i].ctx.x[31]), k->stacks + k->th[i].stack_from, k->th[i].stack_size);
+    return 1;
+}

@@ -10,6 +10,7 @@ from srccut import block
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8") + "#define obj_note(o) ((void)(o))\n"   # (a session's undo)
 
 
 def main():
@@ -130,7 +131,7 @@ int main() {
     with tempfile.TemporaryDirectory() as tmp:
         cpp = Path(tmp) / "handoff.cpp"
         exe = cpp.with_suffix(".exe")
-        cpp.write_text(harness + functions + cases)
+        cpp.write_text(COOP_STUBS + harness + functions + cases)
         subprocess.run([args.cxx, "-std=c++17", "-O2", "-pthread", str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True, timeout=15)
 

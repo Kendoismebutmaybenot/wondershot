@@ -151,13 +151,14 @@ export class WonderRoomV2 {
   }
   // Alarms run only when something waits on time: a dropped socket's grace period, a member on HTTP polling,
   // or the room's end. A room whose members all hold sockets sleeps until it expires.
-  async schedule() {
+  // `closing` is a socket whose close is being handled: getWebSockets may still list it, but its member has dropped.
+  async schedule(closing = null) {
     if (!this.room) return;
     const now = Date.now();
     let next = this.room.expires;
     for (let node = 0; node < MAX_NODES; ++node) {
       const member = this.room.members[node];
-      if (member && !this.socketsFor(node).length) next = Math.min(next, member.seen + (node ? STATION_TIMEOUT : HOST_TIMEOUT) + 1000);
+      if (member && !this.socketsFor(node).some(s => s !== closing)) next = Math.min(next, member.seen + (node ? STATION_TIMEOUT : HOST_TIMEOUT) + 1000);
     }
     await this.ctx.storage.setAlarm(Math.max(next, now + 1000));
   }
@@ -410,7 +411,7 @@ export class WonderRoomV2 {
     const member = this.room?.members[attached.node];
     if (!member || member.token !== attached.token) return;
     member.seen = Date.now();
-    await this.save(); await this.schedule();
+    await this.save(); await this.schedule(socket);
   }
   async webSocketError(socket) { await this.webSocketClose(socket); }
   async alarm() {

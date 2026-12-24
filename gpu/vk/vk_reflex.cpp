@@ -1,10 +1,17 @@
 // (longshot) NVIDIA Reflex through VK_NV_low_latency2, without NVIDIA's Streamline (vk_reflex.h).
 //
-// While the Insert menu's NVIDIA Reflex row (Off / On / On + Boost; RX_VK_REFLEX=0 / 1 / 2 over it) is on, the swapchain is
-// made with latency mode on (VkSwapchainLatencyCreateInfoNV) and its sleep mode set from the row; turning the row on or off
-// makes the swapchain again (reflex_swapchain_stale, at the next present). Off is the game as without Reflex: no latency
-// mode, no markers, no sleep, no present ids, nothing logged. The device's extensions are enabled whenever it has them, so
-// the row needs no restart: enabled alone they do nothing, nothing of them is used until the row is on. Each frame the driver gets markers with the
+// The swapchain is made with latency mode on (VkSwapchainLatencyCreateInfoNV) and its sleep mode set from the Insert menu's
+// NVIDIA Reflex row (Off / On / On + Boost; RX_VK_REFLEX=0 / 1 / 2 over it) at each frame's sleep.
+//
+// REFLEX OFF STILL MAKES THE CALLS (longshot #4491). NVIDIA's Reflex programming guide: the sleep and the markers "must always
+// be called even when Reflex Low Latency mode is Off", and without them its driver holds vkQueuePresentKHR with the queue's
+// lock held. Off only turns low latency and boost off in the sleep mode. RX_VK_REFLEX_OFF_PACED=0, for A/B runs: Off as
+// without Reflex (no latency mode, no markers, no sleep, no present ids; a change between Off and on then makes the
+// swapchain again, reflex_swapchain_stale). The device's extensions are enabled whenever it has them, so the row needs no
+// restart.
+//
+// In an Online Campaign session (menu_coop_ticks) the session paces the game's ticks itself: low latency is off, the sleep is
+// called and not waited for, so nothing here adds a wait. Each frame the driver gets markers with the
 // present's id: the game's simulation start (and input) once the sleep returns, its end and the rendering's submission start
 // at the game's present (do_present), the submission's end before the present's submit, and the present's start and end
 // around vkQueuePresentKHR. vkLatencySleepNV after the present waits until the driver wants the next frame to start: with
@@ -41,6 +48,7 @@
 
 #include "longshot_env.h"
 #include "vk_menu.h"
+#include "menu_module.h"   // (menu_coop_ticks)
 #include "vk_framegen.h"   // (framegen_on: the cap under FIFO, fifo_min_interval_us)
 #include "vk_work.h"   // (last: RX_VK_RECORDER=defer drains before the latency-sleep wait; =thread does not need to, the driver signals it)
 
@@ -72,6 +80,7 @@ struct Reflex {
     uint64_t pid_value = 0;              // (the present id the present carries: the frame it shows)
     uint64_t presenting = 0;             // (the frame of the present in progress: its end marker)
     uint64_t last_present_id = 0;        // (present ids only go up)
+    uint64_t handed = 0;                 // (the presenter's last present id on this swapchain, as the presents handed out say)
     std::mutex mu;
 };
 Reflex& rx() {
@@ -84,11 +93,19 @@ int wanted_mode() {
     return std::clamp(e && *e ? atoi(e) : opts.reflex, 0, 2);
 }
 
-/// With r.mu held: the row on, the extension and its feature, and a swapchain made with latency mode. With frame generation
-/// too: its presents are told apart by reflex_present_frame
+/// Whether Reflex's calls are made with the row Off (the file's top: keep them)
+bool off_paced() {
+    static const bool v = env_on_or("RX_VK_REFLEX_OFF_PACED", 1);
+    return v;
+}
+/// The swapchain in latency mode and the calls made: the row on, or Off with off_paced
+bool engaged() { return wanted_mode() > 0 || off_paced(); }
+
+/// With r.mu held: the extension and its feature, a swapchain made with latency mode, and the calls wanted. With frame
+/// generation too: its presents are told apart by reflex_present_frame
 bool on() {
     Reflex& r = rx();
-    return r.ready && r.swapchain && r.latency && wanted_mode() > 0;
+    return r.ready && r.swapchain && r.latency && engaged();
 }
 
 /// A marker for a frame: the one being made (id 0), or the one a present shows
@@ -128,7 +145,7 @@ uint32_t fifo_min_interval_us() {
 /// With r.mu held: the sleep mode the menu's row asks for, with that minimum (fifo_min_interval_us, from before the lock)
 void apply_mode(uint32_t minimum) {
     Reflex& r = rx();
-    const int want = wanted_mode();
+    const int want = menu_coop_ticks() ? 0 : wanted_mode();
     const uint32_t interval = want > 0 ? minimum : 0;
     if (want == r.mode && interval == r.interval_us) return;
     VkLatencySleepModeInfoNV m{VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV};
@@ -219,8 +236,8 @@ bool reflex_available() { return rx().ready; }
 
 void reflex_swapchain_info(VkSwapchainCreateInfoKHR& ci) {
     Reflex& r = rx();
-    r.latency_next = r.ready && wanted_mode() > 0;
-    if (!r.latency_next) return;   // (Off: the swapchain as without Reflex)
+    r.latency_next = r.ready && engaged();
+    if (!r.latency_next) return;   // (Off with RX_VK_REFLEX_OFF_PACED=0: the swapchain as without Reflex)
     r.latency_info.pNext = ci.pNext;
     r.latency_info.latencyModeEnable = VK_TRUE;
     ci.pNext = &r.latency_info;
@@ -229,7 +246,7 @@ void reflex_swapchain_info(VkSwapchainCreateInfoKHR& ci) {
 bool reflex_swapchain_stale() {
     Reflex& r = rx();
     std::lock_guard lk(r.mu);
-    return r.ready && r.swapchain && r.latency != (wanted_mode() > 0);
+    return r.ready && r.swapchain && r.latency != engaged();
 }
 
 void reflex_swapchain_created(VkSwapchainKHR swapchain) {
@@ -239,7 +256,7 @@ void reflex_swapchain_created(VkSwapchainKHR swapchain) {
     const bool was = r.latency;
     ++r.swapchain_generation;
     r.swapchain = swapchain, r.mode = -1, r.frame_marked = false, r.latency = r.latency_next;
-    r.last_present_id = r.presenting = 0;   // (a new swapchain's present ids start again)
+    r.last_present_id = r.presenting = r.handed = 0;   // (a new swapchain's present ids start again, the presenter's too)
     if (r.latency) apply_mode(r.interval_us);   // (the next frame's sleep sets the minimum for this chain)
     else if (was) logf("vk: NVIDIA Reflex: off");
 }
@@ -306,13 +323,18 @@ const void* reflex_present_id(const void* next) {
     Reflex& r = rx();
     std::lock_guard lk(r.mu);
     r.presenting = 0;
+    // (every present comes here, in the order the presenter takes them: one without our id gets the presenter's own, the one
+    // after its last (vk_replay.cpp presenter_loop); one with ours, ours when it goes up from that, else its own too)
+    const uint64_t before = r.handed;
+    r.handed = before + 1;
     if (!on()) return next;
     uint64_t id = reflex_present_frame;
     if (id == kReflexThisFrame) {   // (the frame being made, presented as it is: no frame generation)
-        if (!r.frame_marked) return next;
+        if (!r.frame_marked || r.id <= before) return next;   // (the presenter would give it its own id: it goes up from ours)
         id = r.id;
     }
     if (!id || id <= r.last_present_id) return next;   // (a made frame; or an id that would not go up: frame generation turned on or off)
+    r.handed = id;
     mark(VK_LATENCY_MARKER_PRESENT_START_NV, id);
     r.presenting = r.last_present_id = r.pid_value = id;
     r.pid.pNext = next, r.pid.swapchainCount = 1, r.pid.pPresentIds = &r.pid_value;
@@ -350,10 +372,18 @@ void reflex_sleep() {
         generation = r.swapchain_generation;
         apply_mode(minimum);   // (the menu's row, or the minimum, may have changed)
         if (r.frame_marked) log_timings(), r.id++;
+        // (past the ids the presenter gave presents without ours: a swapchain's first present is unmarked and takes id 1)
+        if (!framegen_on() && r.id <= r.handed) r.id = r.handed + 1;
         VkLatencySleepInfoNV s{VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV};
         s.signalSemaphore = r.wake, s.value = ++r.wake_value;
         value = s.value;
         if (r.sleep(dev.device, r.swapchain, &s) != VK_SUCCESS) return;
+        if (menu_coop_ticks()) {   // (the session paces its ticks: the call is made, its end is not waited for)
+            mark(VK_LATENCY_MARKER_SIMULATION_START_NV);
+            mark(VK_LATENCY_MARKER_INPUT_SAMPLE_NV);
+            r.frame_marked = true;
+            return;
+        }
     }
     VkSemaphoreWaitInfo w{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     w.semaphoreCount = 1, w.pSemaphores = &r.wake, w.pValues = &value;

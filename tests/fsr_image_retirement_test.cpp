@@ -13,6 +13,7 @@
 #include <mutex>
 #include <utility>
 #include <vector>
+#define submit_or_retry(si, fence) vkQueueSubmit2(dev.queue, 1, &(si), fence)   // (submit_retry.h: test_submit_retry.py)
 using VmaAllocation = void*;
 struct { VkDevice device{}; VkQueue queue{}; std::mutex present_mu; } dev;
 VkSemaphore timeline = reinterpret_cast<VkSemaphore>(uintptr_t(1));

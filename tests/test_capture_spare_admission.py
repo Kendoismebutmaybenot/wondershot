@@ -52,6 +52,7 @@ static bool async_free;
 static unsigned allocations, next_buffer = 100;
 static std::vector<VkBuffer> destroyed, queued;
 static uint64_t linux_pressure_shortfall() { return shortfall; }
+[[maybe_unused]] static bool submit_refused_lately() { return false; }   // (no submit refused for want of memory)
 static uint64_t cap_spare_max() { return budget; }
 static bool cap_free_async_on() { return async_free; }
 static void release(VkBuffer b, std::vector<VkBuffer>& into) {

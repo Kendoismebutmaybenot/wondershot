@@ -209,6 +209,8 @@ int hos_mods_file(const char *rel, char *out, size_t cap) { (void)out, (void)cap
 int hos_mods_quit_sized(void) { return sized; }
 const char *rx_quit_text(int which) { return which == MKWVK_QUIT_LABEL ? "Quit" : which == MKWVK_QUIT_ASK ? "Sure?" : "Unsaved"; }
 void rx_quit_game(void) { quits++; }
+static int pressed_here = 1;
+int hos_wonder_coop_pressed(int button) { return button == 0 && pressed_here; }
 int hos_pcm_ptr_ok(uint64_t p) { return p >= 0x1000 && p < 0x10000 && !(p & 7); }
 void hos_pcm_box_text(Ctx *c, uint64_t box, const char *t) { (void)c; texts++, text_box = box; snprintf(text, sizeof text, "%s", t); }
 /* the panes: a parent at +0x18, a name at +0xb0 */
@@ -321,6 +323,10 @@ int main(int argc, char **argv) {
     CHECK(dialog() == 1);
     hos_quit_ui_key(MENU);
     CHECK(is(press(DIALOG, "Choice2"), "Choice1") && quits == 2);
+    /* pressed by another player of an online session: the dialog closes as everywhere, this PC's game stays */
+    pressed_here = 0;
+    CHECK(is(press(MENU, "QuitGameOut"), "Out") && dialog() == 1 && is(press(DIALOG, "Choice2"), "Choice1") && quits == 2);
+    pressed_here = 1;
     /* and a dialog with the game's own text never quits */
     CHECK(is(press(MENU, "QuitGameOut"), "Out"));
     hos_quit_ui_key(MENU);

@@ -444,6 +444,7 @@ static int aux_ring_write(AuxRing *r, const int32_t *src, int count) {
     memcpy(r->data, src + first, (size_t)(count - first) * sizeof *src);
     r->write = r->capacity ? (r->write + count) % r->capacity : 0;
     r->count += count;
+    HOS_WRITTEN(r->data, (size_t)r->capacity * sizeof *r->data);
     return count;
 }
 static void aux_reset(Aux *a) { aux_ring_reset(&a->send); aux_ring_reset(&a->ret); }
@@ -1760,6 +1761,83 @@ static void stream_mix(int16_t *pcm, int channels) {
     }
 }
 
+/* ---- by the game's ticks (Wondershot) ------------------------------------------------------------------------------
+   An online campaign session runs the same game on every PC (host/wonder_coop.c), and the game goes by its sound: blocks move
+   to the music's beat, and a scene waits for a jingle's end. So there the frames are mixed by the ticks, 800 samples each, and
+   not by this PC's clock: the game's sound threads get the same number of them everywhere before a tick starts. What they give
+   waits in a short ring for the device. A game that runs slow, or waits for another player, empties it: played slower then
+   (down to half), with a fade where nothing is left, for a gap at every tick would crackle. */
+enum { TICK_RING = RATE, TICK_AIM = RATE / 20 };   /* (sample frames: the most kept, what is aimed for) */
+static int16_t tick_ring[TICK_RING][OUT_MAX_CH];
+static int64_t tick_put, tick_got;   /* (with the lock held) */
+static int tick_channels, tick_dry = 1;
+static double tick_part, tick_level = TICK_AIM;
+static volatile int by_ticks;
+static volatile int64_t last_tick_ns;
+static int64_t last_update_frame;
+
+/* How fast the ring is played, by how full it has been: as it comes for a third around the aim, so no pitch wavers */
+static double tick_speed(double level) {
+    const double off = level / TICK_AIM - 1.0, past = off > 0.35 ? off - 0.35 : off < -0.35 ? off + 0.35 : 0.0, speed = 1.0 + 2.0 * past;
+    return speed < 0.5 ? 0.5 : speed > 1.5 ? 1.5 : speed;
+}
+/* With the lock held: the next 5 ms for the device, out of the ring */
+static void tick_play(int16_t *pcm, int channels) {
+    static float last[OUT_MAX_CH];
+    if (channels != tick_channels) tick_got = tick_put, tick_channels = channels, tick_dry = 1;
+    if (tick_put - tick_got > 6 * TICK_AIM) tick_got = tick_put - TICK_AIM;   /* (far behind: on from here) */
+    tick_level += ((double)(tick_put - tick_got) - tick_level) * 0.2;
+    if (tick_dry && tick_put - tick_got >= TICK_AIM) tick_dry = 0, tick_level = TICK_AIM;
+    const double speed = tick_speed(tick_level);
+    for (int f = 0; f < FRAME; f++) {
+        if (!tick_dry && tick_put - tick_got < 2) tick_dry = 1;
+        const int16_t *a = tick_ring[tick_got % TICK_RING], *b = tick_ring[(tick_got + 1) % TICK_RING];
+        for (int ch = 0; ch < channels; ch++) {
+            last[ch] = tick_dry ? last[ch] * 0.98f : (float)a[ch] + ((float)b[ch] - (float)a[ch]) * (float)tick_part;
+            pcm[f * channels + ch] = (int16_t)lrintf(last[ch]);
+        }
+        if (tick_dry) continue;
+        tick_part += speed;
+        while (tick_part >= 1.0) tick_part -= 1.0, tick_got++;
+    }
+}
+/* One frame of the game's sound, and its threads told */
+static void mix_frame(int16_t *pcm, int channels) {
+    au_lock();
+    /* (no update came: see "parameter updates") */
+    if (ncmds && (by_ticks ? elapsed_frames - last_update_frame > 10 : hos_now_ns() - last_update_ns > 50000000)) commit();
+    render_frame(pcm, channels);
+    stream_mix(pcm, channels);
+    au_unlock();
+}
+static void mix_told(void) {
+    elapsed_frames++;
+    if (renderer_event) hos_system_event_signal(renderer_event);
+}
+/* (wonder_coop.c) A tick is about to start: from here on this PC's clock mixes nothing. What it mixed before the first is
+   another number on every PC */
+void hos_audio_by_ticks(void) {
+    last_tick_ns = hos_now_ns();
+    if (by_ticks) return;
+    au_lock();
+    by_ticks = 1, elapsed_frames = 0, last_update_frame = 0;
+    au_unlock();
+}
+/* (wonder_coop.c, between two ticks; the mixer's thread for a frame that waits for a sound) 0: the renderer does not run */
+int hos_audio_tick_frame(int heard) {
+    static int16_t pcm[FRAME * OUT_MAX_CH];
+    if (!renderer_running) return 0;
+    const int channels = out_channels;
+    mix_frame(pcm, channels);
+    au_lock();
+    if (heard && channels == tick_channels)
+        for (int f = 0; f < FRAME; f++) memcpy(tick_ring[tick_put++ % TICK_RING], pcm + f * channels, (size_t)channels * sizeof *pcm);   /* (a tick that is run again was heard the first time) */
+    au_unlock();
+    mix_told();
+    return 1;
+}
+int hos_threads_frame_waits(void);   /* (hos_thread.c) */
+
 static DWORD WINAPI renderer_main(void *p) {
     (void)p;
     hos_thread_boost(2);
@@ -1770,6 +1848,7 @@ static DWORD WINAPI renderer_main(void *p) {
     int gain_frames = 0;
     uint64_t stat_at = au_ms();
     unsigned stat_played = 0, stat_peak = 0;
+    int waits = 0;
     for (;;) {
         hos_sleep_ns(next - hos_now_ns());
         if (au_ms() - stat_at >= 5000) {   /* (HOS_AUDIO_TRACE=1: a heartbeat: blocks played, loudest sample, streams, so a silence can be placed) */
@@ -1789,10 +1868,12 @@ static DWORD WINAPI renderer_main(void *p) {
         next = audio_mix_deadline(hos_now_ns(), next, period);
         if (!renderer_running) continue;
         output_route_update();
+        /* (a frame of the game that waits for its sound threads, and they for the next of these) */
+        waits = by_ticks && hos_now_ns() - last_tick_ns > 50000000 && hos_threads_frame_waits() ? waits + 1 : 0;
+        if (waits > 5) hos_audio_tick_frame(1);
         au_lock();
-        if (ncmds && hos_now_ns() - last_update_ns > 50000000) commit();   /* (no update came: see "parameter updates") */
-        render_frame(pcm, out_channels);
-        stream_mix(pcm, out_channels);
+        if (by_ticks) tick_play(pcm, out_channels);
+        else mix_frame(pcm, out_channels), mix_told();
         au_unlock();
         if (gain_frames-- <= 0) gain_want = audio_player_gain(), gain_frames = 20;   /* (the menu read every 100 ms) */
         gain = audio_apply_gain(pcm, FRAME, out_channels, gain, gain_want);
@@ -1803,8 +1884,6 @@ static DWORD WINAPI renderer_main(void *p) {
             if (a > stat_peak) stat_peak = a;
         }
         output_frame(pcm);
-        elapsed_frames++;
-        if (renderer_event) hos_system_event_signal(renderer_event);
     }
 }
 
@@ -1840,7 +1919,7 @@ HLE(_ZN2nn5audio26RequestUpdateAudioRendererENS0_19AudioRendererHandleEPKNS0_19A
     update_calls++;
     au_lock();
     commit();
-    last_update_ns = hos_now_ns();
+    last_update_ns = hos_now_ns(), last_update_frame = elapsed_frames;
     au_unlock();
     RET(0);
 }
@@ -2539,6 +2618,14 @@ static Delay *delay_of(uint64_t obj) {   /* (with the lock held) */
         if (delays[e].used && delays[e].obj == obj) return &delays[e];
     return NULL;
 }
+/* (a line let go in a tick that is undone is needed again: hos_audio_rewind. The last few are kept) */
+static void line_free(float *line) {
+    static float *gone[64];
+    static unsigned n;
+    if (!hos_rewind_on || !line) { free(line); return; }
+    free(gone[n % 64]);
+    gone[n++ % 64] = line;
+}
 static void add_delay(Ctx *c) {
     au_lock();
     Delay *d = delay_of(ARG(1));
@@ -2552,7 +2639,7 @@ static void add_delay(Ctx *c) {
         RET(0x1A9 << 9 | 153);   /* (out of effects: an audio result) */
         return;
     }
-    free(d->line);
+    line_free(d->line);
     memset(d, 0, sizeof *d);
     const int64_t max_ns = (int64_t)ARG(5);
     const double seconds = max_ns > 0 ? (double)max_ns / 1e9 : 0.0;
@@ -2579,7 +2666,7 @@ static void remove_delay(Ctx *c) {
     const uint64_t buffer = d ? d->buffer : 0;
     if (d) {
         AUT("audio: delay removed at %#llx, loudest input %.3f", (unsigned long long)ARG(1), d->peak);
-        free(d->line);
+        line_free(d->line);
         memset(d, 0, sizeof *d);
     }
     au_unlock();
@@ -2768,4 +2855,60 @@ HLE(_ZN2nn5audio25GetI3dl2ReverbInputOutputEPKNS0_15I3dl2ReverbTypeEPaS4_Pii) {
         *(int8_t *)GP(ARG(2) + k) = rv->out[k];
     }
     if (ARG(3)) G32(ARG(3)) = (uint32_t)n;
+}
+
+/* (Wondershot, wonder_rewind.c) What the mixer knows outside the game's memory, kept with it and put back: place `at` of
+   `places`, between two ticks. Only what is in use is copied; the mixes' samples are made anew each frame */
+void hos_audio_rewind(int at, int places, int back) {
+    enum { MIX_HEAD = offsetof(Mix, buf) };
+    typedef struct {
+        Voice voices[MAX_VOICES];
+        uint8_t mixes[MAX_MIXES][MIX_HEAD];
+        Splitter splitters[MAX_SPLITTERS];
+        Reverb reverbs[MAX_EFFECTS];
+        Aux auxes[MAX_EFFECTS];
+        Delay delays[MAX_EFFECTS];
+        OutStream streams[STREAMS];
+        FxTrack bq_track[FX_TRACK], lim_track[FX_TRACK];
+        uint64_t split_bq_epoch, effect_order;
+        int sink_mix, sink_n, lim_enabled, ncmds, cmds_cap;
+        float lim_in, lim_out, lim_threshold, lim_env;
+        int8_t sink_in[8];
+        int64_t elapsed_frames, last_update_frame;
+        Cmd *cmds;
+        float *lines[MAX_EFFECTS];
+        size_t line_size[MAX_EFFECTS];
+    } Kept;
+    static Kept **all;
+    if (!all) all = hos_xcalloc((size_t)places, sizeof *all, "rewind: sound");
+    if (!all[at]) all[at] = hos_xcalloc(1, sizeof **all, "rewind: sound");
+    Kept *k = all[at];
+#define BOTH(kept, live, size) do { if (back) memcpy((live), (kept), (size)); else memcpy((kept), (live), (size)); } while (0)
+#define ONE(name) BOTH(&k->name, (void *)&name, sizeof name)
+#define USED(name, i, size) do { \
+        if (back ? *(int *)&k->name[i] : name[i].used) BOTH(&k->name[i], &name[i], (size)); \
+        else if (back) memset(&name[i], 0, sizeof(int)); else memset(&k->name[i], 0, sizeof(int)); \
+    } while (0)
+    au_lock();
+    for (int i = 0; i < MAX_VOICES; i++) USED(voices, i, sizeof(Voice));
+    for (int i = 0; i < MAX_MIXES; i++) BOTH(k->mixes[i], &mixes[i], MIX_HEAD);   /* (one not used may still be the game's handle's) */
+    for (int i = 0; i < MAX_SPLITTERS; i++) USED(splitters, i, sizeof(Splitter));
+    for (int i = 0; i < MAX_EFFECTS; i++) {
+        USED(reverbs, i, sizeof(Reverb));
+        USED(delays, i, sizeof(Delay));
+        const Delay *d = &delays[i];
+        const size_t n = d->used && d->line ? (size_t)d->channels * (size_t)d->len * sizeof(float) : 0;
+        if (!back && n > k->line_size[i]) k->lines[i] = hos_xrealloc(k->lines[i], k->line_size[i] = n, "rewind: an echo");
+        if (n) BOTH(k->lines[i], d->line, n);
+    }
+    ONE(auxes); ONE(bq_track); ONE(lim_track); ONE(split_bq_epoch); ONE(effect_order); ONE(sink_mix); ONE(sink_n); ONE(lim_enabled);
+    ONE(lim_in); ONE(lim_out); ONE(lim_threshold); ONE(lim_env); ONE(sink_in); ONE(elapsed_frames); ONE(last_update_frame);
+    for (int i = 0; i < STREAMS; i++) if (streams[i].state || (back && k->streams[i].state)) BOTH(&k->streams[i], &streams[i], sizeof(OutStream)); else k->streams[i].state = 0;
+    if (!back && ncmds > k->cmds_cap) k->cmds = hos_xrealloc(k->cmds, (size_t)(k->cmds_cap = ncmds * 2) * sizeof *k->cmds, "rewind: sound");
+    ONE(ncmds);
+    if (ncmds) BOTH(k->cmds, cmds, (size_t)ncmds * sizeof *cmds);
+    au_unlock();
+#undef USED
+#undef ONE
+#undef BOTH
 }

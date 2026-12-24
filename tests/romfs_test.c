@@ -18,6 +18,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+/* (host/nn_fs.c's in the game: here a refused read of the game's data is only said) */
+void hos_romfs_unreadable(uint64_t at, uint64_t n, unsigned long error) {
+    fprintf(stderr, "unreadable: %llu bytes at %llu (error %lu)\n", (unsigned long long)n, (unsigned long long)at, error);
+}
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>

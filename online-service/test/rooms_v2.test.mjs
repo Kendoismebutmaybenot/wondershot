@@ -228,6 +228,17 @@ describe('protocol 3 rooms', () => {
     await durable.alarm();
     expect(durable.room).toBe(null); expect(storage.size).toBe(0);
   });
+  it('gives a dropped host its grace period even while its closing socket is still listed', async () => {
+    let alarm = 0; const sockets = [];
+    const ctx = { storage: { get: async () => undefined, put: async () => {}, deleteAll: async () => {}, setAlarm: async at => { alarm = at; } },
+      blockConcurrencyWhile: f => f(), getWebSockets: () => sockets, acceptWebSocket() {} };
+    const durable = new WonderRoomV2(ctx, {});
+    const created = await (await durable.fetch(new Request('https://room/create', { method: 'POST', body: JSON.stringify({ code: 'c'.repeat(32), admission: ADMISSION, identity: identity(), capacity: 4 }) }))).json();
+    const socket = { deserializeAttachment: () => ({ node: 0, token: created.token }), send() {}, close() {} };
+    sockets.push(socket);
+    await durable.schedule(); expect(alarm).toBe(durable.room.expires);
+    await durable.webSocketClose(socket); expect(alarm).toBeLessThanOrEqual(Date.now() + 61000);
+  });
   it('validates host network info before storing it', () => {
     const roomState = { capacity: 2, members: [{ actor: 5 }, null, null, null, null, null, null, null] };
     const broken = bytes(hostInfo()); broken[0x26a] = 0xff; broken[0x26b] = 0xff;

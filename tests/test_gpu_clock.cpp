@@ -38,75 +38,83 @@ static void expect(bool ok, const char* what) {
 
 int main() {
     using namespace gpu_clock;
-    expect(steam_deck("AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, true), "the Deck LCD by its name");
-    expect(steam_deck("AMD Custom GPU 0932 (RADV VANGOGH)", nullptr, true), "the Deck OLED by its name");
-    expect(steam_deck("AMD Radeon 780M (RADV PHOENIX)", "1", true), "SteamOS's SteamDeck=1");
-    expect(!steam_deck("AMD Radeon 780M (RADV PHOENIX)", "0", true) && !steam_deck("AMD Radeon 780M (RADV PHOENIX)", nullptr, true),
-           "another APU is not the Deck");
-    expect(!steam_deck("AMD Radeon RX 7900 XTX (RADV NAVI31)", "1", false),
-           "Steam's SteamDeck=1 on a discrete card (Gaming Mode on a desktop) is not the Deck");
+    const char* lcd = "AMD Custom GPU 0405 (RADV VANGOGH)";
+    const char* oled = "AMD Custom GPU 0932 (RADV VANGOGH)";
+    // (the lock: the Deck's own APU as the integrated GPU, on firmware that names no other computer)
+    expect(measured_deck(true, false, lcd) && measured_deck(true, false, oled), "both Decks");
+    expect(!measured_deck(false, false, lcd), "a Deck APU's name on a GPU that is not integrated");
+    expect(!measured_deck(true, true, lcd), "a Deck APU on another computer's firmware");
+    const char* others[] = {"AMD Ryzen Z1 Extreme (RADV PHOENIX)", "AMD Radeon 780M (RADV PHOENIX)",   // (ROG Ally, Legion Go)
+                            "AMD Ryzen Z2 Go (RADV REMBRANDT)", "AMD Radeon RX 7900 XTX (RADV NAVI31)",
+                            "NVIDIA GeForce RTX 4080", nullptr};
+    for (const char* name : others) expect(!measured_deck(true, false, name), "another machine is not a Deck");
 
-    expect(deck_apu("AMD Custom GPU 0932 (RADV VANGOGH)") && !deck_apu("AMD Radeon 780M (RADV PHOENIX)") && !deck_apu(nullptr),
-           "the Deck's own APU by its name only");
-    Facts unset;
-    unset.amd = true, unset.deck = true, unset.deck_apu = true, unset.level = "auto";
-    expect(choose(unset).pstate == PEAK && looked_at(unset), "unset on the Deck's APU, its level auto: the peak by default");
-    unset.level = "manual";
-    expect(choose(unset).pstate == NONE, "unset on the Deck with a level someone chose: left alone");
-    unset.level = nullptr;
-    expect(choose(unset).pstate == NONE, "unset on the Deck, its level unread: left alone");
-    Facts flagged = unset;
-    flagged.deck_apu = false, flagged.level = "auto";
-    expect(choose(flagged).pstate == NONE && !looked_at(flagged),
-           "unset on another handheld with SteamDeck=1: not by default, nothing read");
-    flagged.env = "1";
-    expect(choose(flagged).pstate == PEAK && looked_at(flagged), "but RX_VK_GPU_CLOCK=1 there: the Deck's rule");
-    Facts desk;
-    desk.amd = true, desk.level = "auto";
-    expect(choose(desk).pstate == NONE && !looked_at(desk), "unset on another AMD GPU: the driver's own, nothing read");
-    unset.env = "";
-    unset.level = "auto";
-    expect(choose(unset).pstate == NONE && !looked_at(unset), "an empty RX_VK_GPU_CLOCK: off, on the Deck too");
-    expect(!asked(nullptr) && !asked("") && !asked("0") && !asked("off") && asked("1") && asked("peak"),
-           "asked: only a value other than 0 or off");
+    expect(setting_word(1) == nullptr, "Balanced, the default: an unset switch");
+    expect(!strcmp(setting_word(0), "0"), "System managed: the switch's 0");
+    expect(!strcmp(setting_word(2), "maximum"), "Maximum");
+    expect(setting_word(7) == nullptr && setting_word(-1) == nullptr, "a value the file should not hold: the default");
 
     Facts deck;
-    deck.amd = true, deck.deck = true, deck.deck_apu = true, deck.level = "auto", deck.env = "1";
-    expect(choose(deck).pstate == PEAK, "RX_VK_GPU_CLOCK=1, the Deck, its level auto: the peak");
+    deck.amd = true, deck.deck = true, deck.level = "auto";
+    deck.env = setting_word(1);
+    expect(looked_at(deck) && choose(deck).pstate == PEAK, "Balanced on a Deck: the peak, as before the row");
+    deck.env = setting_word(0);
+    expect(!looked_at(deck) && choose(deck).pstate == NONE, "System managed: nothing read, nothing asked");
+    deck.env = setting_word(2);
+    expect(looked_at(deck) && choose(deck).pstate == PEAK, "Maximum's fallback: the peak");
+    for (int row : {1, 2})
+        for (const char* level : {"manual", "high", "low", "profile_standard", "profile_peak"}) {
+            deck.env = setting_word(row), deck.level = level;
+            expect(choose(deck).pstate == NONE, "a level someone chose stays");
+        }
+    deck.env = nullptr, deck.level = nullptr;
+    expect(choose(deck).pstate == NONE, "a level that cannot be read: left alone");
 
-    Facts chosen = deck;
-    for (const char* level : {"manual", "high", "low", "profile_standard", "profile_peak", "profile_min_sclk"}) {
-        chosen.level = level;
-        expect(choose(chosen).pstate == NONE, "the Deck with a level someone chose: left alone");
+    // (the switch over the row, on a Deck)
+    deck.level = "auto";
+    for (const char* e : {"", "0", "off"}) {
+        deck.env = e;
+        expect(!looked_at(deck) && choose(deck).pstate == NONE, "RX_VK_GPU_CLOCK=0 or off");
     }
-    chosen.level = nullptr;
-    expect(choose(chosen).pstate == NONE, "the Deck, its level unread: left alone");
+    deck.env = "1";
+    expect(choose(deck).pstate == PEAK, "RX_VK_GPU_CLOCK=1");
+    deck.env = "yes";
+    expect(choose(deck).pstate == NONE, "a value it does not know");
+    deck.env = "standard", deck.level = "manual";
+    expect(choose(deck).pstate == STANDARD, "asked by name: whatever the level");
+    deck.env = "peak";
+    expect(choose(deck).pstate == PEAK, "asked by name: whatever the level");
 
-    Facts apu;
-    apu.amd = true, apu.level = "auto", apu.env = "1";
-    expect(choose(apu).pstate == NONE, "RX_VK_GPU_CLOCK=1 on another AMD GPU: not measured, left to the driver");
-
-    Facts off = deck;
-    for (const char* e : {"0", "off"}) {
-        off.env = e;
-        expect(choose(off).pstate == NONE && !looked_at(off), "RX_VK_GPU_CLOCK=0 or off: the driver's own, on the Deck too");
+    // (the lock: nothing anywhere else, whatever the row or the switch says)
+    Facts handheld;
+    handheld.amd = true, handheld.level = "auto";
+    for (const char* e : {(const char*)nullptr, "0", "1", "peak", "standard", "maximum"}) {
+        handheld.env = e;
+        expect(!looked_at(handheld) && choose(handheld).pstate == NONE, "another AMD handheld: never");
     }
-
-    Facts asked = apu;
-    asked.env = "peak";
-    expect(choose(asked).pstate == PEAK, "RX_VK_GPU_CLOCK=peak on another AMD GPU");
-    asked.env = "standard";
-    expect(choose(asked).pstate == STANDARD, "RX_VK_GPU_CLOCK=standard");
-    asked.level = "manual", asked.env = "peak";
-    expect(choose(asked).pstate == PEAK, "asked by name: whatever the level");
-    asked.env = "1";
-    expect(choose(asked).pstate == NONE, "RX_VK_GPU_CLOCK=1 with a level someone chose: left alone");
-    asked.env = "yes";
-    expect(choose(asked).pstate == NONE, "a value it does not know: the driver's own");
-
     Facts nvidia;
-    nvidia.deck = false, nvidia.level = "auto", nvidia.env = "peak";
-    expect(choose(nvidia).pstate == NONE, "not AMD: nothing, even asked");
+    nvidia.level = "auto", nvidia.env = "peak";
+    expect(choose(nvidia).pstate == NONE && !looked_at(nvidia), "not AMD: nothing, even asked");
+
+    // (the firmware's names, read from a folder of the test's own)
+    const auto firmware = [](const char* vendor, const char* board, const char* product) {
+        const char* names[] = {"sys_vendor", "board_vendor", "product_name"};
+        const char* texts[] = {vendor, board, product};
+        for (int i = 0; i < 3; ++i) {
+            std::remove(names[i]);
+            if (!texts[i]) continue;
+            FILE* f = std::fopen(names[i], "w");
+            std::fputs(texts[i], f);
+            std::fclose(f);
+        }
+        return firmware_names_other(".");
+    };
+    expect(!firmware("Valve\n", "Valve\n", "Jupiter\n") && !firmware("Valve\n", "Valve\n", "Galileo\n"), "a Deck's firmware");
+    expect(!firmware(nullptr, nullptr, nullptr), "no firmware names: nothing contradicts the GPU");
+    expect(firmware("LENOVO\n", "LENOVO\n", "83E1\n"), "a Legion Go's firmware");
+    expect(firmware("ASUSTeK COMPUTER INC.\n", nullptr, "ROG Ally RC71L\n"), "a ROG Ally's firmware");
+    expect(firmware("LENOVO\n", "Valve\n", "Jupiter\n"), "one vendor that says otherwise");
+    expect(firmware("Valve\n", "Valve\n", "Jupiter X300\n"), "another product");
 
     expect(!strcmp(name(PEAK), "peak") && !strcmp(name(STANDARD), "standard"), "the names for the log");
 

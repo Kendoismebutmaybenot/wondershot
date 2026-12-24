@@ -28,6 +28,7 @@ struct NoteRef {
 /// walked to its end with no read or seek failing (a file missing, held, failing part way or with another stamp gives false)
 std::vector<NoteRef> pipe_notes_refs(bool* whole = nullptr);
 std::vector<uint64_t> program_cache_compute_keys();   // (vk_progcache.cpp: the kept compute programs, for the first start's warm)
+void program_cache_add_fallback_keys(std::vector<uint64_t>& keys);   // (vk_progcache.cpp: the kept mesh fallback programs)
 size_t program_cache_fallback_steps();   // (vk_progcache.cpp: the load at create's steps, for the first start's bar)
 std::string load_fallback_path();   // (wondershot_load_start.txt beside the notes: load_default.h)
 std::string pipe_notes_file();   // (wondershot_pipelines.bin's path)

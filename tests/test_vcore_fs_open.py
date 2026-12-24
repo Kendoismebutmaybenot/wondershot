@@ -28,6 +28,7 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 
 
 HARNESS = r"""
@@ -202,7 +203,7 @@ def main():
         raise SystemExit("C++ compiler not found: " + args.cxx)
     with tempfile.TemporaryDirectory(prefix="vcore-fs-open-") as temporary:
         folder = Path(temporary)
-        (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
+        (folder / "fixture.cpp").write_text(COOP_STUBS + fixture, encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
         subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w", "-I", str(ROOT / "host"), str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
                        timeout=120)

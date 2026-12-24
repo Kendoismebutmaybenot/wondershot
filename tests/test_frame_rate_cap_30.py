@@ -9,6 +9,7 @@ import tempfile
 
 RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
+COOP_STUBS = (ROOT / "tests" / "coop_stubs.h").read_text(encoding="utf-8")
 
 def block(text, marker):
     start = text.index(marker)
@@ -102,7 +103,7 @@ int main(int argc, char **argv) {
     with tempfile.TemporaryDirectory(prefix="cap-30-") as tmp:
         source = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture.exe"
-        source.write_text(fixture, encoding="utf-8")
+        source.write_text(COOP_STUBS + fixture, encoding="utf-8")
         subprocess.run([args.cc, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(source), "-o", str(exe)],
                        check=True)
         for cap, env, expected in [(-1,"unset",60), (0,"unset",60), (0,"30",30), (6,"30",30), (-1,"30",30),

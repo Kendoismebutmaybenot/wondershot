@@ -64,6 +64,7 @@ static int fixture_fps = 60;
 static int fixture_follow = 0;   /* (StartFrame rewritten to floor(clock) every frame: stopped/re-anchored graph) */
 static uint64_t fixture_key = 1;
 static int fps_max(void) { return fixture_fps; }
+static int fps_step(void) { return fixture_fps; }
 static void a64_vset64(uint64_t *d, uint64_t v) { d[0] = v; d[1] = 0; }
 static uint64_t recomp_fp_to_int(uint64_t bits, unsigned fp_bits, unsigned int_bits, unsigned is_signed,
                                  unsigned rmode, uint64_t fpcr, uint64_t *fpsr) {

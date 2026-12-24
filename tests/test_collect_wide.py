@@ -50,6 +50,7 @@ FIXTURE = r"""
 
 #define A64_DIRTY_PAGES (1ull << 16)
 static uint8_t a64_dirty[A64_DIRTY_PAGES];
+static int hos_rewind_on; extern uint8_t hos_rewind_marks[]; void hos_rewind_marks_lock(int on); uint8_t hos_rewind_marks[A64_DIRTY_PAGES]; void hos_rewind_marks_lock(int on) { (void)on; }   /* (host/wonder_rewind.c: no session) */
 static uint64_t guest_size = A64_DIRTY_PAGES << 12;
 static uint64_t hos_guest_size(void) { return guest_size; }
 static int word_wide_calls, wide_calls, vector_calls, vector256_calls, logged;

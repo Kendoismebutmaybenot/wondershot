@@ -220,9 +220,9 @@ static int reserve_guest(void) {
            size_limit_mb (64 MB unless raised) is imported as several dma-bufs bound into one sparse buffer, so no setting is
            needed. HOS_GUEST_MEMFD=1: the memfd all the same) */
         const char *e = getenv("HOS_GUEST_MEMFD");
-        int usable = 0;
+        int usable = 0, why = 0;   /* (why: errno of the open that failed) */
         {
-            const int u = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+            const int u = open("/dev/udmabuf", O_RDWR | O_CLOEXEC); why = u < 0 ? errno : 0;
             if (u < 0 && (errno == EACCES || errno == EPERM)) {
                 const int err = errno;
                 static int warned;
@@ -250,7 +250,9 @@ static int reserve_guest(void) {
             }
             if (!usable && !e)
                 hos_log("mem: guest memory stays host-pointer imports for the GPU (slow submissions on AMD): "
-                        "/dev/udmabuf cannot be opened");
+                        "/dev/udmabuf cannot be opened (%s)%s", strerror(why),
+                        why == ENOENT ? "; `sudo modprobe udmabuf` loads the device where the kernel has it as a module (see "
+                                        "\"Linux: faster GPU memory\" in Wondershot's docs/user/advanced.md)" : "");
         }
         if (e ? !env_value_off(e) : usable) {
             const int fd = (int)syscall(SYS_memfd_create, "longshot-guest", 1u /* MFD_CLOEXEC */ | 2u /* MFD_ALLOW_SEALING */);
@@ -2185,12 +2187,16 @@ int hos_wonder_aspect_applied_window(void) { return (int)__atomic_load_n(&wonder
 int hos_wonder_live_requested(void) { return (int)__atomic_load_n(&wonder_live_requested, __ATOMIC_ACQUIRE); }
 int hos_wonder_aspect_applied_ratio(void) { return (int)(wonder_aspect_last_ratio * 1e6 + 0.5); }
 
+/* An online co-op session is 16:9 for all: the picture's shape is how much of the course is awake, the same on every PC */
+int hos_coop_session(void);   /* (wonder_coop_room.c) */
+
 /* Publish a live aspect choice from the menu (host/rx_backend.c MkwVkHost.wonder_aspect_set). Returns 1 when the live
    path can match a fresh launch at that choice; 0 when the change keeps its restart prompt (Window mode from a booted
    wide/tall UI layout, or a 4:3, 16:10, 21:9 or 32:9 UI layout the boot did not load). On 1 the game's own render-size
    routine applies it at the next frame boundary. */
 int hos_wonder_aspect_set(int window_mode, double ratio) {
     /* mode: 0 fixed ratio, 1 Window mode, 2 Monitor's shape (the host works out its ratio). */
+    if (hos_coop_session()) return 0;
     if (window_mode == 1) {
         /* Window mode is live from any fixed shape: the display publishes the client area on every resize and
            fullscreen toggle, and the renderer fits the game's 16:9 layouts to it. A run that booted with the wide_ui
@@ -2269,7 +2275,7 @@ static void wonder_wide_init(size_t image_size, unsigned width, unsigned height)
     int follow_window = 0;
 #if !defined(A64_MEM_ZERO)
     uint64_t hos_wonder_window_pixels(void);
-    const uint64_t pixels = hos_wonder_window_pixels();
+    const uint64_t pixels = hos_coop_session() ? 0 : hos_wonder_window_pixels();
     if (pixels) {
         width = (uint32_t)pixels;
         height = (uint32_t)(pixels >> 32);
@@ -2298,6 +2304,7 @@ static void wonder_wide_init(size_t image_size, unsigned width, unsigned height)
             wonder_aspect_req_ratio = (double)width / (double)height;
         }
         unsigned w = 0, h = 0;
+        if (hos_coop_session()) wonder_aspect_req_ratio = 16.0 / 9.0;
         hos_wonder_aspect_picture(width, height, wonder_aspect_req_ratio, &w, &h);
         width = w, height = h;
         if (!width || !height) return;
@@ -2749,6 +2756,8 @@ static int game_main(int argc, char **argv) {
                 (unsigned long long)(hos_image_end - IMAGE_BASE));
         return 1;
     }
+    void hos_rewind_begin(void), hos_vi_rewind_state(void), hos_crypto_rewind_state(void);
+    if (hos_coop_session() || getenv("HOS_COOP_LAB")) hos_rewind_begin(), hos_vi_rewind_state(), hos_crypto_rewind_state();   /* (wonder_rewind.c) */
     hos_mem_init(hos_image_end);
     uint32_t hos_output_size(int height);
     if (!strcmp(hos_main_build_id, "ec47e6f8846d2a7b6892e2682845c7255f7117ae")) {
@@ -2832,6 +2841,8 @@ static int game_main(int argc, char **argv) {
     uint64_t sp = c->x[31];
     void hos_prof_start(void);
     hos_prof_start();   /* HOS_PROFILE_EVERY=<seconds>, the samplers, HOS_PROFILE=1 */
+    void hos_slow_stretch_start(void);
+    hos_slow_stretch_start();   /* (a slow stretch's log line: what the PC did in it, host/slow_stretch.h) */
     void hos_chain_start(void);
     hos_chain_start();  /* HOS_CHAIN=<path> */
     hos_ab_start();     /* (longshot) HOS_AB=<switch>=<value>: an A/B within the run (host/hos_ab.c), before the game's threads */

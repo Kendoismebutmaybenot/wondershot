@@ -1,7 +1,6 @@
 // The Character customisation tab's Yoshi colours (Wonder): a colour of the player's own for each of the four Yoshis, off by default. Cosmetic
-// and local: only the textures this PC draws change (gpu/vk/yoshi_colour.h), so it works online too and nothing is sent. The
-// two Toads' cap spots have the same rows (gpu/vk/outfit_colour.h), and the Custom skins' colours one set of them for the part chosen;
-// theirs rest while playing online.
+// only: textures alone change (gpu/vk/yoshi_colour.h). While playing online the others see it too (host/wonder_looks.c). The
+// two Toads' cap spots have the same rows (gpu/vk/outfit_colour.h), and the Custom skins' colours one set of them for the part chosen.
 #include "menu_module.h"
 
 #include "yoshi.h"
@@ -89,7 +88,7 @@ template <int V> void reset() {
 std::string degrees(int v) { return std::to_string(v); }
 std::string percent(int v) { return menu_text::percent(v); }
 
-const char* toad_lock() { return menu_wonder_online() ? "Not available while playing online." : nullptr; }
+const char* toad_lock() { return menu_coop_session() ? "Not available while playing online." : nullptr; }
 
 /// Some skin is Custom: the picker is on one of those characters' parts
 bool skin_custom_shown() {
@@ -123,7 +122,7 @@ void skin_rows(menu::PageBuilder& tab) {
               .choices = {"Default", "Pink", "Purple", "Orange", "Dark blue", "Brown", "Black", "White", "Custom"},
               .preset_exempt = true, .shown = skin_custom_shown, .locked = toad_lock, .step_fn = next_preset, .on_change = picked<V>})
         .row({.key = kIds[V][1], .label = "Hex colour",
-              .help = "This part's colour as RRGGBB. Press confirm to type it; leave it empty for the game's own colour. Only you see it.",
+              .help = "This part's colour as RRGGBB. Press confirm to type it; leave it empty for the game's own colour.",
               .kind = menu::Kind::Action, .preset_exempt = true, .shown = skin_custom_shown, .locked = toad_lock})
         .row({.key = kIds[V][2], .label = "Hue", .help = "The shade of this part's colour.", .kind = menu::Kind::Slider,
               .value = &sliders[V][0], .lo = 0, .hi = 359, .preset_exempt = true, .shown = skin_custom_shown, .locked = toad_lock, .text = degrees, .on_change = slid<V>})
@@ -138,7 +137,7 @@ void skin_rows(menu::PageBuilder& tab) {
 template <int V> void rows(menu::PageBuilder& tab) {
     follow(V);
     constexpr bool toad = V >= yoshi_colour::kVariants;
-    const auto locked = toad ? toad_lock : +[]() -> const char* { return nullptr; };
+    const auto locked = toad_lock;
     // (the colour's rows, its sliders too, only while it is on)
     const auto on = [] { return enabled[V] != 0; };
     tab.heading(kIds[V][0], kHeadings[V])
@@ -153,9 +152,8 @@ template <int V> void rows(menu::PageBuilder& tab) {
               .preset_exempt = true, .shown = on, .locked = locked, .step_fn = next_preset, .on_change = picked<V>})
         .row({.key = kIds[V][1],
               .label = "Hex colour",
-              .help = toad ? "The circles' colour as RRGGBB. Press confirm to type it; leave it empty for the game's own colour. Only you see it."
-                           : "The body colour as RRGGBB. Press confirm to type it; leave it empty for the game's own colour. Only the "
-                             "colour changes, on this PC only.",
+              .help = toad ? "The circles' colour as RRGGBB. Press confirm to type it; leave it empty for the game's own colour."
+                           : "The body colour as RRGGBB. Press confirm to type it; leave it empty for the game's own colour.",
               .kind = menu::Kind::Action,
               .preset_exempt = true, .shown = on, .locked = locked})
         .row({.key = kIds[V][2], .label = "Hue", .help = toad ? "The shade of the circles' colour." : "The shade of the body colour.", .kind = menu::Kind::Slider,

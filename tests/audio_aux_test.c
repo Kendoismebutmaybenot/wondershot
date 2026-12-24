@@ -18,6 +18,9 @@ static void hos_log(const char *format, ...) { (void)format; }
 #define GP(value) ((void *)(uintptr_t)(value))
 #define G64(value) (*(uint64_t *)GP(value))
 #define G32(value) (*(uint32_t *)GP(value))
+#ifndef HOS_WRITTEN
+#define HOS_WRITTEN(p, n) ((void)0)
+#endif
 #include "audio_aux.inc"
 
 #define AUX_ADD imp__ZN2nn5audio6AddAuxEPNS0_19AudioRendererConfigEPNS0_7AuxTypeEPNS0_10SubMixTypeEPvS7_m

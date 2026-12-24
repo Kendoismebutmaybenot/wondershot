@@ -675,8 +675,8 @@ class Hookshot(Case):
         self.assertEqual(oot.USER_ID, (high + low).lower())
         fs = (ROOT / "host" / "nn_fs.c").read_text(encoding="utf-8")
         self.assertIn("#define SAVE_UID_WORD(arg, word) G64(ARG(arg) + 8 * (word))", fs)
-        self.assertIn(r'"save\\%016llx%016llx", (unsigned long long)SAVE_UID_WORD(1, 1), '
-                      r'(unsigned long long)SAVE_UID_WORD(1, 0)', fs)
+        self.assertIn("save_sub(sub, sizeof sub, SAVE_UID_WORD(1, 1), SAVE_UID_WORD(1, 0));", fs)
+        self.assertIn(r'"save\\%016llx%016llx", (unsigned long long)high, (unsigned long long)low', fs)
 
     def test_found_on_linux_and_listed(self):
         self.assertEqual(oot.locate(oot.HOOKSHOT, None, "--hookshot"), (str(self.data / "hookshot"), {oot.USER_ID: str(self.hk)}))

@@ -45,6 +45,20 @@ inline int custom(int variant) {
     const uint32_t v = g_custom[variant].load();
     return v ? (int)(v & 0xffffff) : -1;
 }
+/// While playing online: the colours of whoever plays each Yoshi (host/wonder_looks.c), in place of this PC's player's
+inline std::atomic<bool> g_shared{false};
+inline std::atomic<uint32_t> g_theirs[kVariants];
+inline void set_theirs(int variant, int rgb) {
+    const uint32_t v = rgb < 0 ? 0 : kSet | ((uint32_t)rgb & 0xffffff);
+    if (g_theirs[variant].exchange(v) != v) g_serial.fetch_add(1);
+}
+inline void set_shared(bool on) { if (g_shared.exchange(on) != on) g_serial.fetch_add(1); }
+/// The colour shown
+inline int worn(int variant) {
+    if (!g_shared.load()) return custom(variant);
+    const uint32_t v = g_theirs[variant].load();
+    return v ? (int)(v & 0xffffff) : -1;
+}
 
 struct Hsv { float h, s, v; };   // h in degrees [0, 360)
 inline Hsv to_hsv(int r, int g, int b) {

@@ -59,6 +59,7 @@ struct Texture {
     bool uploaded = false;    // from guest memory, as of upload_gen
     uint64_t upload_gen = 0;
     uint64_t retry_frame = 0;   // (longshot) an image whose upload failed: tried again from this frame (vk_texture.cpp)
+    std::vector<std::pair<uint64_t, uint64_t>> retry_dirty;   // (and, over one the GPU wrote, the ranges that upload had to take)
     uint64_t map_sig = 0;     // (a texture in a virtual pool: its pages' mapping when last uploaded)
     std::vector<uint64_t> page_map;   // (and each 64 KB page's guest address then: what a remap changed)
     struct Run { uint64_t off, guest, n; };   // (and its storage as runs of contiguous guest memory)
@@ -274,5 +275,30 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
 /// affinity, the replay's one core inside a ReplayPin (vk_replay.cpp), until it registers with host/posix/win32_posix.c,
 /// which gives it the process's affinity, as Windows starts a new thread. Nothing on Windows (vk_texture.cpp)
 void helper_thread_start();
+
+/// (longshot) The barrier before a dispatch of the game's: a full one, left out after nothing but dispatches of the game's since
+/// the last full barrier (RX_VK_DISPATCH_WAIT=1: never left out)
+void dispatch_start_barrier(VkCommandBuffer cmd);
+/// Around the one command that is the game's dispatch: it goes on such a run
+struct GameDispatch {
+    const bool run;
+    explicit GameDispatch(VkCommandBuffer cmd);
+    ~GameDispatch();
+};
+/// dispatch()'s way out, whichever it takes: nothing is owed past it (vk_work.h dispatch_barrier_owed)
+struct DispatchOwedEnd {
+    ~DispatchOwedEnd();
+};
+/// Around the renderer's copy of an indirect dispatch's grid: it reads the 12 bytes the dispatch itself reads, so what holds for
+/// the dispatch holds for it, and no barrier is owed to it
+struct DispatchArgsRead {
+    const bool owed;
+    DispatchArgsRead();
+    ~DispatchArgsRead();
+};
+/// The left-out dispatch barriers recorded after all, before work of the renderer's own, since the start
+int64_t dispatch_barriers_owed();
+/// The dispatch barriers left out, since the start (barrier_stats counts them too, with full_barrier's own)
+int64_t dispatch_barriers_left_out();
 
 } // namespace mkwvk

@@ -390,6 +390,7 @@ static int modal_run(Browser *b) {
 #else
 /* Linux renders the same controller-first browser in a separate optional GTK process. */
 #include "wonder_avatar_dialog_gtk.inc"
+#include "wonder_text_dialog_gtk.inc"
 #endif
 
 extern int hos_vcore_away(void);

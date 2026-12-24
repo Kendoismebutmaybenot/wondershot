@@ -143,27 +143,44 @@ int main(int argc, char** argv) {
     CHECK(place(sa + 1, 0x10a9cca400ull) != at_a);
     CHECK(place(0, 0x10a9cca400ull) == 0);       // (no signature: no entry)
 
-    // ---- the list is bounded: full, it starts again with the next new texture ----
+    // ---- the list is bounded: full, the entry used longest ago gives its place to a new one ----
     // (a save loaded again puts some of its textures elsewhere, each a new entry: it would grow without end)
-    std::unordered_set<uint64_t> list;
-    CHECK(remember(&list, 5) && list.size() == 1);
-    CHECK(!remember(&list, 5) && list.size() == 1);                       // (one it has)
-    for (uint64_t i = 1; list.size() < kDrawnMax; i++) CHECK(remember(&list, i << 8));
-    CHECK(!remember(&list, 5) && list.size() == kDrawnMax);               // (full, and one it has: nothing changes)
-    CHECK(remember(&list, 7) && list.size() == 1 && list.count(7) == 1);  // (full, and a new one: it starts again)
+    {
+        DrawnList list;
+        CHECK(list.add(5) && list.size() == 1);
+        CHECK(!list.add(5) && list.size() == 1);                       // (one it has)
+        for (uint64_t i = 1; list.size() < kDrawnMax; i++) CHECK(list.add(i << 8));
+        CHECK(!list.add(5) && list.size() == kDrawnMax);               // (full, and one it has: nothing goes)
+        CHECK(list.add(7) && list.size() == kDrawnMax && list.count(7) == 1);   // (full, and a new one: one goes)
+        CHECK(list.count(5) == 1 && list.count(1 << 8) == 0);          // (the one used longest ago, not the one just used)
+    }
     CHECK(kDrawnMax >= 8192);
+    // a load's textures, used again by the next load, outlast a long session of new ones (cleared whole, they were lost)
+    {
+        DrawnList list;
+        const uint64_t load = 1ull << 40, other = 2ull << 40, play = 3ull << 40;
+        for (uint64_t i = 0; i < 1500; i++) CHECK(list.add(load + i));
+        for (uint64_t i = 0; i < 20000; i++) CHECK(list.add(other + i));
+        for (uint64_t i = 0; i < 1500; i++) CHECK(list.use(load + i));
+        for (uint64_t i = 0; i < 30000; i++) CHECK(list.add(play + i));
+        for (uint64_t i = 0; i < 1500; i++) CHECK(list.count(load + i) == 1);
+        CHECK(list.size() == kDrawnMax);
+        CHECK(!list.use(5) && list.count(5) == 0);   // (looked for and not there: not put in)
+    }
 
     // ---- the signatures drawn before, kept in a file between runs ----
     if (argc > 1) {
         const std::string path = std::string(argv[1]) + "/drawn.bin";
-        std::unordered_set<uint64_t> set{1, 2, 0xfeedfacecafebeefull}, back;
-        CHECK(!load_drawn(path.c_str(), &back) && back.empty());   // (no file yet)
+        const auto entries = [](const DrawnList& l) { return std::vector<uint64_t>(l.begin(), l.end()); };
+        DrawnList set, back;
+        set.add(1), set.add(2), set.add(0xfeedfacecafebeefull);
+        CHECK(!load_drawn(path.c_str(), &back) && back.size() == 0);   // (no file yet)
         CHECK(save_drawn(path.c_str(), set));
-        CHECK(load_drawn(path.c_str(), &back) && back == set);
-        set.insert(77);
-        CHECK(save_drawn(path.c_str(), set));                      // (over the one there)
-        back.clear();
-        CHECK(load_drawn(path.c_str(), &back) && back == set);
+        CHECK(load_drawn(path.c_str(), &back) && entries(back) == entries(set));
+        set.add(77), set.use(1);
+        CHECK(save_drawn(path.c_str(), set));                      // (over the one there; the order of use is kept)
+        DrawnList again;
+        CHECK(load_drawn(path.c_str(), &again) && entries(again) == entries(set) && *again.begin() == 2);
         // (a file cut short, or not one of these: nothing taken from it)
         std::FILE* f = std::fopen(path.c_str(), "rb+");
         CHECK(f);
@@ -174,8 +191,8 @@ int main(int argc, char** argv) {
         std::vector<char> junk((size_t)size - 3, 'x');
         std::fwrite(junk.data(), 1, junk.size(), f);
         std::fclose(f);
-        back.clear();
-        CHECK(!load_drawn(path.c_str(), &back) && back.empty());
+        DrawnList none_read;
+        CHECK(!load_drawn(path.c_str(), &none_read) && none_read.size() == 0);
         // (a list from before: version 1 held textures drawn at any time, version 2 signatures without their place: not taken)
         f = std::fopen(path.c_str(), "wb");
         const uint32_t old_head[2] = {kDrawnMagic, 2};
@@ -183,7 +200,7 @@ int main(int argc, char** argv) {
         std::fwrite(old_head, sizeof old_head, 1, f);
         std::fwrite(&none, sizeof none, 1, f);
         std::fclose(f);
-        CHECK(kDrawnVersion == 3 && !load_drawn(path.c_str(), &back) && back.empty());
+        CHECK(kDrawnVersion == 3 && !load_drawn(path.c_str(), &none_read) && none_read.size() == 0);
         // (one that says it holds more than a list ever does: not taken)
         f = std::fopen(path.c_str(), "wb");
         const uint32_t head[2] = {kDrawnMagic, kDrawnVersion};
@@ -193,7 +210,7 @@ int main(int argc, char** argv) {
         std::fwrite(&count, sizeof count, 1, f);
         std::fwrite(many.data(), sizeof(uint64_t), many.size(), f);
         std::fclose(f);
-        CHECK(!load_drawn(path.c_str(), &back) && back.empty());
+        CHECK(!load_drawn(path.c_str(), &none_read) && none_read.size() == 0);
     }
     std::printf("PASS: textures prepared ahead\n");
     return 0;

@@ -21,7 +21,9 @@ def wiring():
     assert "j.present_at = game_at, j.present_period = period;" in replay
     assert "j.present_at, j.present_wait, j.present_period);" in replay
     assert "held_present.present_at, held_present.present_wait, held_present.present_period);" in replay
-    assert "use_period(present_budget, fifo, refresh, framegen_on())" in replay
+    assert "use_period(moments ? -present_budget : present_budget, fifo, refresh, framegen_on())" in replay
+    assert "host->version >= 55 && host->native_present_shows_ago_ns" in replay
+    assert "period < 0 ? present_pace::shown(line, now, game_at)" in replay
     assert "realtime_step(now, step_shown && cap < FPS_UNCAPPED ? shown : now, cap);" in vi
 
 

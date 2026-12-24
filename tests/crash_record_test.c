@@ -110,7 +110,9 @@ static int fixture_raise(int sig) {
 #define signal fixture_signal
 #define raise fixture_raise
 #include "signal_context.h"
+__attribute__((weak)) void hos_vi_present_trace_end(void);
 /* POSIX_ADAPTER */
+__attribute__((weak)) void hos_vi_present_trace_end(void) {}   /* (nn_vi.c, HOS_PRESENT_TRACE's held rows) */
 #undef signal
 #undef raise
 #endif
@@ -139,6 +141,7 @@ static int log_queue(const char *line) { (void)line; return 0; }
 volatile int hos_control_on;
 void hos_control_log(const char *line) { (void)line; }
 void hos_log_flush(void) {}
+void hos_coop_bye(void) {}
 static void hos_ab_end(void) {}   /* (host/hos_ab.c: no A/B here) */
 static void log_flush(void) {}
 void hos_backtrace(void) {}

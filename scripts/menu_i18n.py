@@ -25,7 +25,7 @@ def overlay_files(root=ROOT):
     out = [vk / n for n in ("vk_menu.cpp", "vk_ui.h", "menu_module.h", "fps_stats.h", "upscaler_rows.h", "upscale_route.h",
                          "pc_settings_layout.h")]
     out += sorted((vk / "menu").glob("*.cpp"))
-    out += [root / "host" / "wonder_online" / "menu.inc"]
+    out += [root / "host" / "wonder_online" / name for name in ("menu.inc", "coop_menu.inc")]
     return out
 
 
@@ -220,7 +220,6 @@ def check(root=ROOT):
 
 def report(root=ROOT):
     tables, langs, _ = catalog(root / "gpu" / "vk" / "menu_i18n.h")
-    allow = allowlist()
     keys = set().union(*(dict(t) for t in tables.values()))
     lines = ["# In-game menu translations", "",
              "Written by `python -I scripts/menu_i18n.py --report docs/menu-translations.md`. %d texts a language." % len(keys), "",

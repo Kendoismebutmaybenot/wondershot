@@ -41,6 +41,8 @@ extern "C" __declspec(dllimport) int __stdcall GetThreadTimes(void*, void*, void
 namespace mkwvk {
 thread_local uint64_t work_epoch = 0;   // (vk_work.h's counts, as vk_texture.cpp defines them)
 thread_local bool other_work_since_barrier = true;
+thread_local bool dispatch_barrier_owed = false;   // (no dispatch barrier is left out here)
+void dispatch_owed_barrier() {}
 bool gprof_glue_on() { return false; }   // (vk_work.h's profiler glue, off as with RX_VK_PASS_TIMING under 3)
 GprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}
 GprofGlue::~GprofGlue() {}
@@ -393,6 +395,8 @@ F(vkCmdSetRasterizerDiscardEnable, (VkCommandBuffer cb, VkBool32 v), handle(cb),
 F(vkCmdSetPolygonModeEXT, (VkCommandBuffer cb, VkPolygonMode v), handle(cb), put(v);)
 F(vkCmdSetDepthClampEnableEXT, (VkCommandBuffer cb, VkBool32 v), handle(cb), put(v);)
 F(vkCmdSetAlphaToCoverageEnableEXT, (VkCommandBuffer cb, VkBool32 v), handle(cb), put(v);)
+F(vkCmdSetFragmentShadingRateKHR, (VkCommandBuffer cb, const VkExtent2D* size, const VkFragmentShadingRateCombinerOpKHR ops[2]),
+  handle(cb), put(size->width), put(size->height), put(ops[0]), put(ops[1]);)
 F(vkCmdSetColorBlendEnableEXT, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBool32* v), handle(cb), put(first);
   each(v, n, [](VkBool32 x) { put(x); });)
 F(vkCmdSetColorBlendEquationEXT, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkColorBlendEquationEXT* v), handle(cb), put(first); A(v, n);)
@@ -644,6 +648,12 @@ static void dynamic_state(VkCommandBuffer cmd, int d) {
     vkCmdSetPolygonModeEXT(cmd, VK_POLYGON_MODE_FILL);
     vkCmdSetDepthClampEnableEXT(cmd, VK_FALSE);
     vkCmdSetAlphaToCoverageEnableEXT(cmd, d == 2);
+    {
+        const VkExtent2D size{1u + (d & 1u), 1u + (d & 1u)};
+        const VkFragmentShadingRateCombinerOpKHR keep[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+                                                            VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+        vkCmdSetFragmentShadingRateKHR(cmd, &size, keep);
+    }
     vkCmdSetColorBlendEnableEXT(cmd, 0, 3, s.en);
     vkCmdSetColorBlendEquationEXT(cmd, 0, 3, s.eq);
     vkCmdSetColorWriteMaskEXT(cmd, 0, 3, s.wm);

@@ -44,7 +44,8 @@ import a64_lift  # noqa: E402
 import entry_hooks  # noqa: E402
 
 ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
-HOOKS = {"memcpy": 0, "memmove": 0, "memset": 8, "memcmp": 16, "strlen": 0, "strcmp": 0}   # (with their size gates)
+HOOKS = {"memcpy": 0, "memmove": 0, "memset": 8, "memcmp": 16, "strlen": 0, "strcmp": 0,   # (with their size gates)
+         "_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm": 0}
 CC = "gcc"
 
 # ---- the splice ------------------------------------------------------------------------------------------------------
@@ -116,7 +117,7 @@ class Splice(unittest.TestCase):
 
     def test_the_hooks_host_defines(self):
         self.assertEqual(entry_hooks.hooks(), HOOKS)
-        self.assertEqual(entry_hooks.hooked_symbols(), ["memcmp>=16", "memcpy", "memmove", "memset>=8", "strcmp", "strlen"])
+        self.assertEqual(entry_hooks.hooked_symbols(), ["_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm", "memcmp>=16", "memcpy", "memmove", "memset>=8", "strcmp", "strlen"])
 
     def test_a_gated_line(self):
         """memset under 8 bytes stays in the lifted code: the size is tested in the line, before any call"""

@@ -60,6 +60,7 @@ static LONG64 InterlockedIncrement64(volatile LONG64 *v) { return ++*v; }
 static LONG64 InterlockedExchange64(volatile LONG64 *v, LONG64 x) { LONG64 o = *v; *v = x; return o; }
 static LONG64 InterlockedCompareExchange64(volatile LONG64 *v, LONG64 x, LONG64 c) { LONG64 o = *v; if (o == c) *v = x; return o; }
 static int64_t clock_ns = 1;
+static int hos_rewind_on;   /* (no online co-op session) */
 static int64_t hos_now_ns(void) { return clock_ns; }
 static int logs;
 static long long logged_looks, logged_misses;

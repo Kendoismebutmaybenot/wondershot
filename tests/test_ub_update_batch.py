@@ -263,6 +263,7 @@ def main():
         if want not in note:
             raise SystemExit("FAIL: vk_work.h: not found: " + want)
     note += "thread_local uint64_t work_epoch = 0;\nthread_local bool other_work_since_barrier = true;\n"
+    note += "thread_local bool dispatch_barrier_owed = false;\nvoid dispatch_owed_barrier() {}\n"
     wrappers = [between(work, "#define " + name + "(", "\n")
                 for name in ("vkCmdPipelineBarrier2", "vkCmdUpdateBuffer", "vkCmdCopyBuffer")]
     prefix = PREFIX.replace("@@BUFFERREF@@", block((vk / "vk_internal.h").read_text(encoding="utf-8"), "struct BufferRef {")) \

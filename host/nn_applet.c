@@ -14,6 +14,14 @@
 #include <time.h>
 #include <windows.h>   /* (the exe's folder; the browser build: the Microsoft C runtime's time functions) */
 #include "hos_atomic_file.h"   /* (language.txt's first write is whole or not at all) */
+#include "wonder_coop_room.h"   /* (a session's seed and rewind, for the random bytes) */
+#include "wonder_rewind.h"
+#ifdef _WIN32
+#include <ntsecapi.h>   /* (RtlGenRandom) */
+#else
+#include <errno.h>
+#include <sys/random.h>
+#endif
 #include "game_language.h"
 #include "romfs.h"   /* (the languages, shared with the Insert menu) */
 
@@ -380,6 +388,51 @@ static void socket_poll(Ctx *c) {
 }
 HLE(_ZN2nn6socket6detail4PollEP6pollfdmi) { socket_poll(c); }
 HLE(_ZN2nn6socket6detail4PollEPNS0_6PollFdEmi) { socket_poll(c); }
+
+/* (longshot #3959) nn::crypto::GenerateCryptographicallyRandomBytes(void* out, size_t n). The SDK fetches them from the
+   csrng service over HIPC, which the runtime does not serve, and aborts. In Wonder only the online libraries ask (npln and
+   the network stack), as a save linked to a Nintendo Account can wake them at the title; nothing goes online.
+   In a co-op session every PC must be handed the same bytes, and a tick run again the same ones again: a generator from the
+   session's seed, its count of draws put back with the game's memory (wonder_rewind.h). Else the OS's random bytes. A range
+   outside the guest window is left to the SDK's own. */
+static uint64_t session_draws;
+/* (called where a session starts, beside hos_rewind_begin in hos_main.c: the list of host memory a rewind puts back must not
+   change while ticks are being copied) */
+void hos_crypto_rewind_state(void) { hos_rewind_host(&session_draws, sizeof session_draws); }
+static void session_random(uint8_t *out, uint64_t n) {
+    const uint64_t words = (n + 7) / 8;
+    uint64_t at = (uint64_t)InterlockedExchangeAdd64((volatile LONG64 *)&session_draws, (LONG64)words);
+    for (uint64_t i = 0; i < n; i += 8, at++) {   /* (splitmix64 of the seed and the draw's number) */
+        uint64_t x = hos_coop_seed() + (at + 1) * 0x9E3779B97F4A7C15ULL;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+        x ^= x >> 31;
+        memcpy(out + i, &x, n - i < 8 ? (size_t)(n - i) : 8);
+    }
+}
+static int os_random(uint8_t *out, uint64_t n) {
+#ifdef _WIN32
+    return n <= 0xffffffffULL && RtlGenRandom(out, (ULONG)n) != 0;
+#else
+    for (uint64_t done = 0; done < n;) {
+        const ssize_t got = getrandom(out + done, (size_t)(n - done), 0);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return 0;
+        done += (uint64_t)got;
+    }
+    return 1;
+#endif
+}
+ENTRY_HOOK_SYM(_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm) {
+    const uint64_t out = ARG(0), n = ARG(1);
+    if (!n) return 1;
+    if (!hos_guest_range(out, n)) return 0;
+    int ok = 1;
+    if (hos_coop_session()) session_random((uint8_t *)GP(out), n);
+    else ok = os_random((uint8_t *)GP(out), n);
+    HOS_WRITTEN(GP(out), n);   /* (a failure may have written part of it: marked either way, before the SDK's own) */
+    return ok;
+}
 
 /* (longshot) nn::account::EnsureNetworkServiceAccountIdTokenCacheAsync(AsyncContext*, UserHandle const&): offline,
    so no network service account. The generic stub's 0 said the task started, and OoT's npln worker (main

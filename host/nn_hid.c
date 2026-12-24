@@ -27,6 +27,7 @@
    Npad states share one layout (NpadCommonState): { s64 sampling; u64 buttons; s32 lx, ly; s32 rx, ry; u32 attributes;
    pad } = 0x28 bytes. */
 #include "hos.h"
+#include "wonder_coop.h"
 #include "hos_sdl.h"
 #include "vibration.h"
 #include "hos_paths.h"
@@ -1593,6 +1594,20 @@ static void lr_held_note(int player, uint64_t buttons, const int32_t stick[4]) {
 }
 
 /* GetNpadStates(State* out, int count, unsigned int const& npadId): the latest state first */
+/* (Wondershot, wonder_coop.c) This PC's player's controller now, for a co-op session's tick: every pad, the keyboard and the
+   Controls page's bindings and hold toggles, as player 1's outside one. Nothing while a menu of Wondershot's is open */
+void hos_hid_local_pad(uint64_t *buttons, int32_t stick[4]) {
+    uint64_t taps = 0;
+    *buttons = 0, memset(stick, 0, 4 * sizeof *stick);
+    read_input(buttons, &taps, stick);
+    const int menu_open = rx_option(1, 0);
+    const uint64_t plus_minus = (1ULL << B_PLUS) | (1ULL << B_MINUS);
+    const uint64_t enabled = (uint32_t)rx_option(HOS_OPT_HOLD_TOGGLE, 0) & ~plus_minus;
+    const int reset = InterlockedExchange(&toggle_reset, 0) || menu_open || (*buttons & ~toggles.previous & plus_minus);
+    *buttons = (hold_toggle_apply(&toggles, *buttons & ~(1ULL << B_SPRINT), enabled, reset) | taps) & 0xffff;
+    input_snapshot_active = 0;
+    hos_hid_last_read = hos_now_ns();
+}
 static void npad_states(Ctx *c) {
     uint64_t out = ARG(0);
     /* (longshot) at most the 16 states a console keeps, all in guest memory: a count from the game's arguments wrote
@@ -1603,6 +1618,23 @@ static void npad_states(Ctx *c) {
         return;
     }
     uint32_t id = G32(ARG(2));
+    if (hos_wonder_coop_on()) {   /* (Wondershot) a co-op session: the tick's controllers, the same on every PC */
+        int on = 0;
+        for (int i = 0; i < count; i++) {
+            const uint64_t e = out + (uint64_t)i * STATE_SIZE;
+            uint64_t number, pressed;
+            int32_t st[4];
+            const int here = hos_wonder_coop_pad(id, i, &number, &pressed, st);
+            if (!i) on = here;
+            memset(GP(e), 0, STATE_SIZE);
+            G64(e) = number;
+            G64(e + 8) = pressed;
+            hos_guest_copy(e + 16, st, 16);
+            G32(e + 32) = on ? ATTR_CONNECTED : 0;
+        }
+        RET(count);
+        return;
+    }
     if (id <= 3 && id != (uint32_t)kb_player) {   /* (Wondershot) the players but the keyboard's: their own pads, none of its keyboard, sprint or toggles */
         uint64_t raw = 0, pb = 0;
         int32_t ps[4] = {0};
@@ -1742,6 +1774,7 @@ HLE(_ZN2nn3hid13GetNpadStatesEPNS0_17NpadJoyRightStateEiRKj) { npad_states(c); }
 /* GetNpadStyleSet(unsigned int const&) -> BitFlagSet<32, NpadStyleTag> */
 HLE(_ZN2nn3hid15GetNpadStyleSetERKj) {
     const uint32_t id = G32(ARG(0));
+    if (hos_wonder_coop_on()) { RET(hos_wonder_coop_has(id) ? STYLE_FULLKEY : 0); return; }
     RET(id == NPAD_NO1 || id == (uint32_t)kb_player || (id <= 3 && player_connected((int)id)) ? STYLE_FULLKEY : 0);   /* (Wondershot: player 1 always, the keyboard's player, and a player with a pad) */
 }
 
@@ -1762,7 +1795,7 @@ HLE(_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE) {}
 /* ShowControllerSupport(ControllerSupportResultInfo*, ControllerSupportArg const&) -> Result: one player, No.1 */
 HLE(_ZN2nn3hid21ShowControllerSupportEPNS0_27ControllerSupportResultInfoERKNS0_20ControllerSupportArgE) {
     memset(GP(ARG(0)), 0, 8);
-    *(uint8_t *)GP(ARG(0)) = 1;
+    *(uint8_t *)GP(ARG(0)) = (uint8_t)(hos_wonder_coop_on() ? hos_wonder_coop_players() : 1);
     G32(ARG(0) + 4) = NPAD_NO1;
     RET(0);
 }
@@ -1806,7 +1839,7 @@ HLE(_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxi
     static const char *background_env;
     static int background_looked;
     if (!background_looked) background_looked = 1, background_env = getenv("HOS_INPUT_BACKGROUND");
-    const int counts = motion_counts(game_in_front(), background_env, rx_option(4, 0));
+    const int counts = motion_counts(game_in_front(), background_env, rx_option(4, 0)) && !hos_wonder_coop_on();
     const int live = count && counts ? hos_sdl_motion_history(pl, h, count) : 0;
     /* (each switch between live and at rest moves the numbers a whole history past the last ones given out, so no entry
        of one ever has a number an entry of the other had) */

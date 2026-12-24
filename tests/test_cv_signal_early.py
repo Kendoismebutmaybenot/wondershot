@@ -69,7 +69,7 @@ typedef struct Obj {
     unsigned life;
     uint64_t gen;
     int reserved;
-    int cv_waiting, cv_in, cv_owed, cv_mixed;
+    int cv_waiting, cv_in, cv_owed, cv_mixed, cv_woken;
     struct Obj *cv_mutex, *cv_owed_mutex[8];
     uint64_t cv_owed_gen[8];
 } Obj;

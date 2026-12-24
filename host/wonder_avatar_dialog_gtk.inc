@@ -28,6 +28,12 @@ extern char **environ;
     X(void *, gdk_pixbuf_new_from_data, (const unsigned char *, int, int, int, int, int, int, void *, void *)) \
     X(void *, gtk_image_new_from_pixbuf, (void *)) X(void, g_object_unref, (void *)) \
     X(unsigned long, g_signal_connect_data, (void *, const char *, void *, void *, void *, int)) \
+    X(void *, gtk_entry_new, (void)) X(void, gtk_entry_set_text, (void *, const char *)) X(const char *, gtk_entry_get_text, (void *)) \
+    X(void, gtk_entry_set_max_length, (void *, int)) X(void, gtk_entry_set_visibility, (void *, int)) \
+    X(void, gtk_entry_set_alignment, (void *, float)) X(void, gtk_editable_set_position, (void *, int)) \
+    X(void, gtk_widget_set_sensitive, (void *, int)) X(void, gtk_widget_set_can_focus, (void *, int)) \
+    X(void, gtk_widget_set_halign, (void *, int)) X(void, gtk_widget_grab_focus, (void *)) \
+    X(void, gtk_window_set_keep_above, (void *, int)) \
     X(unsigned, g_timeout_add, (unsigned, int (*)(void *), void *)) X(void, gtk_main, (void)) X(void, gtk_main_quit, (void))
 #define DECL(ret, name, args) static ret (*name) args;
 GTK_SYMBOLS(DECL)
@@ -255,8 +261,10 @@ static void redraw(GtkBrowser *g) {
     add_button(g,line,SHOWN+1,b->label.back,-1,WMP_BACK,0);
     gtk_widget_show_all(g->win);
 }
+static int text_child(void);   /* (wonder_text_dialog_gtk.inc) */
 /* Called at process entry, before loading game resources or saves. */
 int wonder_avatar_helper_main(int argc,char **argv) {
+    if(argc==2 && !strcmp(argv[1],"--wonder-text")) return text_child();
     if(argc!=2 || strcmp(argv[1],"--wonder-controller-picture")) return -1;
     if(!start_gtk()) return 2;
     LocalText t; unsigned char op;
