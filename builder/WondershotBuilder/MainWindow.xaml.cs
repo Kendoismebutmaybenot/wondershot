@@ -63,6 +63,7 @@ public partial class MainWindow : Window
     bool updatingBuilder, uiReady, chooseMissingNup;
     string view = "home";
     Button? homeFocus;
+    Control? pageEntry;   // (where the page shown now starts: Down from Back goes there)
     bool initialSizing = true;
     bool compactSetup;
     static readonly string AlertPath = Path.Combine(AppContext.BaseDirectory, "last-update-alert.txt");
@@ -567,6 +568,10 @@ public partial class MainWindow : Window
             "settings" => WorkspaceChoice, "tools" => Dlss,
             "prepare" when BuildButton.IsEnabled => BuildButton,
             "build" when building => CancelButton, "build" => ReadyPlay,
+            // never open on Back when the page has something to do
+            "prepare" => SourceButton,
+            "install" => InstalledStrip.Visibility == Visibility.Visible ? InstalledPlay : GoToBuild,
+            "error" => RetryGame.Visibility == Visibility.Visible ? RetryGame : BackToBuildButton,
             _ => HomeButton,
         };
         if (which == "home") RefreshBuildButton();
@@ -574,7 +579,9 @@ public partial class MainWindow : Window
         controller?.ReleaseFirst();
         Motion.Enter(Body);
         if (returning && opener is { IsEnabled: true, Visibility: Visibility.Visible }) focus = opener;
+        pageEntry = focus;
         Body.UpdateLayout();
+        if (returning && opener is { IsEnabled: true, Visibility: Visibility.Visible }) pageEntry = null;
         if (!focus.Focus()) HomeButton.Focus();
     }
 
@@ -743,8 +750,10 @@ public partial class MainWindow : Window
         }
         if (!line.StartsWith("@@progress ") && !line.StartsWith("@@eta "))
         {
+            // follow the newest line unless the player has scrolled up to read
+            bool follow = LogBox.VerticalOffset + LogBox.ViewportHeight >= LogBox.ExtentHeight - 2;
             LogBox.AppendText(line + Environment.NewLine);
-            LogBox.ScrollToEnd();
+            if (follow) LogBox.ScrollToEnd();
         }
     }
 

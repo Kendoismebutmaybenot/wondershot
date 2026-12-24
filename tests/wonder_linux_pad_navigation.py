@@ -42,14 +42,17 @@ def run(tmp):
     page = window.setup["tools"][0]
     terms = next(w for w in page.findChildren(gui.QLabel) if w.openExternalLinks())
     build = next(b for b in page.findChildren(gui.QPushButton) if "Build" in b.text())
-    ring = [window.dlss, terms, window.fsr4, window.portable, build, window.home_button]
-    for sign, key in ((1, "down"), (-1, "up")):
-        for n in range(1, 3 * len(ring) + 1):
-            target = ring[(sign * n) % len(ring)]
-            assert_focus(send(key), target)
+    # Down follows the left column, then Build, then Back, and Down from Back returns to where the page starts.
+    for cycle in range(3):
+        for target in (terms, window.fsr4, build, window.home_button, window.dlss):
+            assert_focus(send("down"), target)
             assert target.property("cues") is True
+    assert_focus(send("up"), window.home_button)
+    window.dlss.setFocus()
     assert_focus(send("right"), window.portable)
-    assert_focus(send("left"), terms)
+    assert_focus(send("down"), build)
+    assert_focus(send("up"), window.portable)
+    assert send("left") in (window.dlss, terms)
     window.dlss.setFocus()
     assert_focus(send("down"), terms)
     # Intercept Qt's normal external link action, rather than opening a browser.
@@ -66,7 +69,6 @@ def run(tmp):
     assert window.fsr4.isChecked() and window.update_plan(window.version)["fsr4"]
     send("confirm")
     assert not window.fsr4.isChecked()
-    assert_focus(send("down"), window.portable)
     assert_focus(send("down"), build)
     send("confirm")
     assert window.pages.currentWidget() is window.setup["build"][0]
@@ -85,14 +87,40 @@ def run(tmp):
     send("back")
     assert not app.activePopupWidget()
     assert_focus(send("back"), window.preferences)
-    # Horizontal navigation keeps its spatial target but wraps where none exists.
+    # A page whose main button is disabled starts on the next action, never on Back, and a row's end stays put.
     window.show_setup("build")
-    enabled = [b for b in window.setup["build"][0].findChildren(gui.QPushButton) if b.isVisible() and b.isEnabled()]
-    assert len(enabled) == 1
-    enabled[0].setFocus()
-    assert send("right") is not enabled[0]
-    before = app.focusWidget()
-    assert send("left") is not before
+    app.processEvents()
+    assert_focus(app.focusWidget(), window.build_source)
+    assert_focus(send("right"), window.build_source)
+    assert_focus(send("left"), window.build_source)
+    assert_focus(send("up"), window.home_button)
+    assert_focus(send("down"), window.build_source)
+    window.show_home()
+    window.show_setup("play")
+    app.processEvents()
+    assert_focus(app.focusWidget(), window.go_build)
+    # A long log scrolls before Up and Down leave it.
+    window.details.setPlainText("\n".join(f"line {i}" for i in range(300)))
+    window.show_page(window.error_page, window.details)
+    app.processEvents()
+    bar = window.details.verticalScrollBar()
+    assert bar.value() == 0
+    assert_focus(send("down"), window.details)
+    assert bar.value() > 0
+    bar.setValue(bar.maximum())
+    assert send("down") is not window.details
+    # The folder picker opens a folder on its first child and returns to it from the parent.
+    for name in ("a", "b/inner"):
+        (tmp / "pick" / name).mkdir(parents=True)
+    picker = gui.Picker(window, False, tmp / "pick")
+    assert picker.list.currentRow() == 2
+    picker.list.setCurrentRow(3)
+    picker.choose()
+    assert picker.folder.name == "b" and picker.list.currentRow() == 2
+    picker.list.setCurrentRow(0)
+    picker.choose()
+    assert picker.list.currentRow() == 3
+    picker.close()
     window.close()
     print("LINUX_BUILDER_PAD_NAVIGATION_PASS")
 

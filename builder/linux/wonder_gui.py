@@ -486,7 +486,7 @@ class Builder(QWidget):
         self.requirements = label(summary, "", "dim", True)
         actions = group(build, True)
         actions.addStretch()
-        button(actions, "Your Game", lambda: self.show_setup("game"))
+        self.build_source = button(actions, "Your Game", lambda: self.show_setup("game"))
         self.build = button(actions, "Build Wondershot", self.primary, "primary")
 
         play = self.setup["play"][1]
@@ -498,7 +498,7 @@ class Builder(QWidget):
         self.installed_path = label(install, "", "dim")
         self.installed_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         actions = group(install, True)
-        button(actions, "Play", self.play, "primary")
+        self.installed_play = button(actions, "Play", self.play, "primary")
         button(actions, "Game Settings", lambda: self.play(True))
         button(actions, "Open folder", lambda: self.open(self.folder))
         self.strip = button(actions, "Rebuild", self.start)
@@ -507,8 +507,8 @@ class Builder(QWidget):
         self.missing = missing.parentWidget()
         self.missing.setObjectName("setupPanel")
         label(missing, "Build Wondershot before playing.", "soft", True)
-        build_link = button(missing, "Go to Build", lambda: self.show_setup("build"))
-        missing.setAlignment(build_link, Qt.AlignLeft)
+        self.go_build = button(missing, "Go to Build", lambda: self.show_setup("build"))
+        missing.setAlignment(self.go_build, Qt.AlignLeft)
 
         page = self.setup["update"][1]
         summary = group(page, margin=(16, 14, 16, 14), gap=6)
@@ -572,7 +572,9 @@ class Builder(QWidget):
         if self.game:
             short(self.source, self.game, self.source.width())
 
-    def show_page(self, page, focus=None):
+    def show_page(self, page, focus=None, returning=False):
+        # Where the page starts: controller Down from Back goes there.
+        self.page_entry = None if returning else focus
         self.pages.setCurrentWidget(page)
         self.preferences.setVisible(page is self.home)
         self.pads.blocked = True
@@ -601,7 +603,7 @@ class Builder(QWidget):
                 self.layout_game()
                 if opener and opener.isHidden():
                     opener = self.folder_button
-            self.show_page(page, opener if opener and opener.isEnabled() else self.home_button)
+            self.show_page(page, opener if opener and opener.isEnabled() else self.home_button, returning=True)
         else:
             self.show_home()
 
@@ -633,6 +635,11 @@ class Builder(QWidget):
             focus = self.advanced if self.primary_update.isHidden() else self.primary_update
         if key == "advanced":
             focus = self.update_button if self.game_update.isHidden() else self.game_update
+        # Never open on Back when the page has something to do.
+        if key == "build":
+            focus = self.build if self.build.isEnabled() else self.build_source
+        if key == "play":
+            focus = self.installed_play if not self.installed.isHidden() else self.go_build
         self.show_page(page, focus if focus and not focus.isHidden() else self.home_button)
 
     def keyPressEvent(self, event):
@@ -740,7 +747,7 @@ class Builder(QWidget):
         row.addStretch()
         self.retry = button(row, "Retry game update", self.retry_update)
         self.retry.hide()
-        button(row, "Back to Build", self.back, "primary")
+        self.back_to_build = button(row, "Back to Build", self.back, "primary")
 
     def look_for_update(self):
         found = self.launcher.find_update(self.version)
@@ -1282,7 +1289,7 @@ class Builder(QWidget):
             self.bar.stop()
             self.details.setPlainText(self.log.toPlainText()[-6000:] or p.errorString())
             self.tiles[2].set_caption("Stopped")
-            self.show_page(self.error_page, self.home_button)
+            self.show_page(self.error_page, self.retry if self.retry_plan else self.back_to_build)
         else:
             self.refresh()
             self.tiles[2].set_caption("Built")

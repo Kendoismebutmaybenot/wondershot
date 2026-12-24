@@ -295,7 +295,7 @@
                                 </StackPanel>
                             </Border>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-                                <Button Content="Your Game" Tag="game" Style="{StaticResource GlassButton}" Click="Tile_Click" Margin="0,0,10,0"/>
+                                <Button x:Name="SourceButton" Content="Your Game" Tag="game" Style="{StaticResource GlassButton}" Click="Tile_Click" Margin="0,0,10,0"/>
                                 <Button x:Name="BuildButton" Content="Build Wondershot" MinWidth="214" Height="44" Style="{StaticResource PinkButton}" Click="Build_Click" IsEnabled="False"/>
                             </StackPanel>
                         </StackPanel>
@@ -306,7 +306,7 @@
                                     <TextBlock x:Name="InstalledSub" FontSize="14" Foreground="{StaticResource DimBrush}" Margin="0,5,0,0"/>
                                     <TextBlock x:Name="InstallLocation" FontSize="14" Foreground="{StaticResource DimBrush}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="0,4,0,0"/>
                                     <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-                                        <Button Content="Play" Style="{StaticResource PinkButton}" Click="PlaySetup_Click" Height="42" MinWidth="132" Margin="0,0,9,0"/>
+                                        <Button x:Name="InstalledPlay" Content="Play" Style="{StaticResource PinkButton}" Click="PlaySetup_Click" Height="42" MinWidth="132" Margin="0,0,9,0"/>
                                         <Button Content="Game Settings" Style="{StaticResource GlassButton}" Click="GameSettingsSetup_Click" Margin="0,0,9,0"/>
                                         <Button Content="Open folder" Style="{StaticResource GlassButton}" Click="OpenFolder_Click" Margin="0,0,9,0"/>
                                         <Button x:Name="StripButton" Content="Rebuild" Style="{StaticResource GlassButton}" Click="Rebuild_Click"/>
@@ -316,7 +316,7 @@
                             <Border x:Name="NoInstall" Style="{StaticResource Panel}">
                                 <StackPanel>
                                     <TextBlock Text="Build Wondershot before playing." FontSize="17"/>
-                                    <Button Content="Go to Build" Tag="prepare" Style="{StaticResource GlassButton}" HorizontalAlignment="Left" Click="Tile_Click" Margin="0,14,0,0"/>
+                                    <Button x:Name="GoToBuild" Content="Go to Build" Tag="prepare" Style="{StaticResource GlassButton}" HorizontalAlignment="Left" Click="Tile_Click" Margin="0,14,0,0"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -396,7 +396,7 @@
                     <Button Content="Open log folder" Style="{StaticResource GlassButton}" Click="OpenLogs_Click" Margin="0,0,9,0"/>
                     <Button Content="Copy details" Style="{StaticResource GlassButton}" Click="CopyLog_Click" Margin="0,0,9,0"/>
                     <Button x:Name="RetryGame" Content="Retry game update" Click="RetryGame_Click" Style="{StaticResource GlassButton}" Visibility="Collapsed" Margin="0,0,9,0"/>
-                    <Button Content="Back to Build" Style="{StaticResource GlassButton}" Click="Back_Click"/>
+                    <Button x:Name="BackToBuildButton" Content="Back to Build" Style="{StaticResource GlassButton}" Click="Back_Click"/>
                 </StackPanel>
             </Grid>
         </Grid>

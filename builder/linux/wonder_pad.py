@@ -3,7 +3,7 @@ import ctypes as c
 from pathlib import Path
 import time
 
-from PySide6.QtCore import QEvent, Qt, QTimer, QRectF
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, QRectF
 from PySide6.QtGui import QFontMetrics, QKeyEvent, QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QLabel,
                                QListWidget, QMenu, QPlainTextEdit, QVBoxLayout, QWidget)
@@ -16,6 +16,7 @@ class Picker(QDialog):
         self.resize(min(680, owner.width()), min(510, owner.height()))
         self.files = files
         self.selection = None
+        self.folder = None
         layout = QVBoxLayout(self)
         self.path = QLabel()
         self.path.setWordWrap(True)
@@ -37,11 +38,16 @@ class Picker(QDialog):
         except OSError as error:
             self.path.setText(str(error))
             return
+        left, self.folder = self.folder, folder
         self.path.setText(str(folder))
         self.list.clear()
         self.choices = choices
         self.list.addItems([label for label, _ in choices])
-        self.list.setCurrentRow(0)
+        # Going up lands on the folder just left. Otherwise the first thing inside, so A never steps straight back out.
+        # (row 0 is Parent folder: it names the folder just left when going down)
+        row = next((i for i, (_, path) in enumerate(choices) if i and path == left and path != folder),
+                   min(1 if self.files else 2, len(choices) - 1))
+        self.list.setCurrentRow(row)
         self.parentWidget().motion.enter(self.list, True)
 
     def choose(self):
@@ -243,38 +249,105 @@ class Pads:
         elif key in ("back", "confirm"):
             code = Qt.Key_Escape if key == "back" else Qt.Key_Return
             QApplication.sendEvent(active, QKeyEvent(QEvent.KeyPress, code, Qt.NoModifier))
+        elif (key in ("up", "down") and isinstance(focus, QPlainTextEdit) and
+              self.scroll(focus.verticalScrollBar(), -3 if key == "up" else 3)):
+            pass   # Up and Down read a long log before they leave it.
         else:
-            section = active is self.owner and self.owner.pages.currentWidget() is not self.owner.home
-            scope = self.owner.pages.currentWidget() if section else active
-            # Use one traversal in layout construction order; grouping by type strands
-            # controls across columns and a pure Y search stops at the last row.
-            controls = scope.findChildren(QWidget)
-            if section:
-                controls.append(self.owner.home_button)
-            candidates = [w for w in controls if w.isVisible() and w.isEnabled() and
-                          w.focusPolicy() != Qt.NoFocus and
-                          (isinstance(w, (QAbstractButton, QComboBox, QPlainTextEdit)) or
-                           isinstance(w, QLabel) and w.property("padLink"))]
-            if not candidates:
+            self.move(active, focus, key)
+
+    @staticmethod
+    def scroll(bar, lines):
+        before = bar.value()
+        bar.setValue(before + lines)
+        return bar.value() != before
+
+    def move(self, root, focus, key):
+        """The d-pad follows what is on screen, by the same rules as the Windows Builder."""
+        targets = [w for w in root.findChildren(QWidget)
+                   if w.isVisible() and w.isEnabled() and w.focusPolicy() != Qt.NoFocus and
+                   (isinstance(w, (QAbstractButton, QComboBox, QPlainTextEdit)) or
+                    isinstance(w, QLabel) and w.property("padLink"))]
+        if not targets:
+            return
+
+        def go(w):
+            w.setFocus(Qt.TabFocusReason if key in ("right", "down") else Qt.BacktabFocusReason)
+
+        if focus not in targets:
+            return go(targets[0])
+        home = self.owner.home_button
+        entry = getattr(self.owner, "page_entry", None)
+        if focus is home and key == "down" and entry is not home and entry in targets:
+            return go(entry)
+
+        def rect(w):
+            return QRect(w.mapTo(root, QPoint(0, 0)), w.size())
+
+        def column(w):
+            """A control inside a card, or a row of choices, is as wide as the card or the row."""
+            node = w.parentWidget()
+            while node and node is not root:
+                if node.objectName() == "setupPanel" or node is getattr(self.owner, "mode_group", None):
+                    card = rect(node)
+                    return card.left(), card.left() + card.width()
+                node = node.parentWidget()
+            own = rect(w)
+            return own.left(), own.left() + own.width()
+
+        def gap(start, end, other_start, other_end):
+            return max(0, other_start - end, start - other_end)
+
+        vertical = key in ("up", "down")
+        at = rect(focus)
+
+        def spans(r, horizontal):
+            return (r.left(), r.left() + r.width()) if horizontal else (r.top(), r.top() + r.height())
+
+        def across(w):
+            return gap(*spans(at, vertical), *spans(rect(w), vertical))
+
+        def along(w):
+            return gap(*spans(at, not vertical), *spans(rect(w), not vertical))
+
+        def centres(w):
+            delta = rect(w).center() - at.center()
+            return abs(delta.x() if vertical else delta.y())
+
+        def is_ahead(w):
+            r = rect(w)
+            if key == "up":
+                return r.top() + r.height() <= at.top() + 1
+            if key == "down":
+                return r.top() >= at.top() + at.height() - 1
+            if key == "left":
+                return r.left() + r.width() <= at.left() + 1
+            return r.left() >= at.left() + at.width() - 1
+
+        def nearest(found):
+            return min(found, key=lambda w: (along(w) + 2 * across(w), centres(w)))
+
+        others = [w for w in targets if w is not focus]
+        ahead = [w for w in others if is_ahead(w)]
+        if not vertical:
+            # Left and Right stay in their row. A control alone on its line may step to one nearly level with it.
+            reach = 120 if all(across(w) > 0 for w in others) else 0
+            ahead = [w for w in ahead if across(w) <= reach]
+            if ahead:
+                go(nearest(ahead))
+            return
+        if not ahead:
+            if not others:
                 return
-            def ordered():
-                step = 1 if key in ("down", "right") else -1
-                index = (candidates.index(focus) + step) if focus in candidates else (0 if step == 1 else -1)
-                candidates[index % len(candidates)].setFocus(Qt.TabFocusReason if step == 1 else Qt.BacktabFocusReason)
-            if section and key in ("up", "down"):
-                ordered()
-                return
-            def center(w):
-                return w.mapToGlobal(w.rect().center())
-            def score(w):
-                delta = center(w) - center(focus)
-                along, across = (delta.x(), delta.y()) if key in ("left", "right") else (delta.y(), delta.x())
-                if key in ("left", "up"):
-                    along = -along
-                return along + 2 * abs(across) if along > 2 else float("inf")
-            if focus not in candidates:
-                candidates[0].setFocus()
-            elif score(best := min(candidates, key=score)) < float("inf"):
-                best.setFocus(Qt.TabFocusReason if key in ("right", "down") else Qt.BacktabFocusReason)
-            elif section:
-                ordered()
+            # Up and Down wrap to the far end of the page.
+            end = (min(others, key=lambda w: rect(w).top()) if key == "down"
+                   else max(others, key=lambda w: rect(w).top() + rect(w).height()))
+            row = [w for w in others if gap(*spans(rect(end), False), *spans(rect(w), False)) == 0]
+            return go(min(row, key=lambda w: (across(w), centres(w))))
+        mine = column(focus)
+        same = [w for w in ahead if gap(*mine, *column(w)) == 0]
+        if same:
+            go(min(same, key=lambda w: (along(w), centres(w))))
+        elif key == "up" and home in ahead:
+            go(home)   # the top of a column: Up is Back, not the next column over
+        else:
+            go(nearest(ahead))

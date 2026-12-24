@@ -220,51 +220,136 @@ public partial class MainWindow
         controller = new Controller(tools?.Root, PadPrompts, Navigate) { Building = building };
     }
 
-    // WPF spatial navigation can put focus on an inline licence link without a cue and then
-    // bounce between two controls at the page edge. Use the visible page's own reading order for
-    // Up/Down, and keep Left/Right spatial when it finds another real action on the same page.
-    bool MoveSetupFocus(IInputElement? focus, PadKey key)
+    // The d-pad follows what is on screen. WPF's own spatial navigation jumps from a row's end to the far corner and can
+    // land on a licence link with no cue, so every page and dialog picks its target here, from where the controls are drawn.
+    static List<(IInputElement Element, Rect At)> PadTargets(Window root)
     {
-        var actions = new List<IInputElement>();
-        void VisitInlines(InlineCollection inlines)
+        var found = new List<(IInputElement, Rect)>();
+        void Inlines(InlineCollection inlines, TextBlock text)
         {
             foreach (var inline in inlines)
-                if (inline is Hyperlink link && link.Focusable && link.IsEnabled) actions.Add(link);
-                else if (inline is Span span) VisitInlines(span.Inlines);
+                if (inline is Hyperlink { Focusable: true, IsEnabled: true } link)
+                {
+                    var at = link.ContentStart.GetCharacterRect(LogicalDirection.Forward);
+                    at.Union(link.ContentEnd.GetCharacterRect(LogicalDirection.Backward));
+                    found.Add((link, text.TransformToAncestor(root).TransformBounds(at)));
+                }
+                else if (inline is Span span) Inlines(span.Inlines, text);
         }
         void Visit(DependencyObject node)
         {
             if (node is UIElement { IsVisible: false } or UIElement { IsEnabled: false }) return;
-            if (node is Control control && node is ButtonBase or ComboBox)
+            if (node is Control control && node is ButtonBase or ComboBox or TextBox)
             {
-                if (control.Focusable && control.IsTabStop) actions.Add(control);
-                return;  // template thumbs, toggle buttons and popup items aren’t page actions
+                if (control.Focusable && control.IsTabStop)
+                    found.Add((control, control.TransformToAncestor(root).TransformBounds(new Rect(control.RenderSize))));
+                return;  // template thumbs, toggle buttons and popup items aren't page actions
             }
             if (node is TextBlock text)
             {
-                VisitInlines(text.Inlines);
+                Inlines(text.Inlines, text);
                 return;
             }
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++) Visit(VisualTreeHelper.GetChild(node, i));
         }
-        Visit(SetupPage);
-        if (HomeButton is { IsVisible: true, IsEnabled: true }) actions.Add(HomeButton);
-        if (actions.Count == 0) return false;
+        Visit(root);
+        return found;
+    }
 
-        int index = focus == null ? -1 : actions.IndexOf(focus);
-        if (index >= 0 && key is PadKey.Left or PadKey.Right && focus is UIElement control &&
-            control.PredictFocus(key == PadKey.Left ? FocusNavigationDirection.Left : FocusNavigationDirection.Right)
-                is IInputElement target && target != focus && actions.Contains(target) &&
-            Keyboard.Focus(target) == target)
-            return true;
-        int step = key is PadKey.Up or PadKey.Left ? -1 : 1;
-        for (int i = 0; i < actions.Count; ++i)
+    // Up and Down follow columns: a control inside a card, or a row of choices, is as wide as the card or the row.
+    Rect Column(Window root, IInputElement element, Rect at)
+    {
+        for (var node = element as DependencyObject; node != null;
+             node = node is FrameworkContentElement content ? content.Parent : VisualTreeHelper.GetParent(node))
+            if (node is Border panel && panel.Style != null && panel.Style == TryFindResource("Panel")
+                || element is RadioButton && node is UniformGrid)
+            {
+                var border = (FrameworkElement)node;
+                var card = border.TransformToAncestor(root).TransformBounds(new Rect(border.RenderSize));
+                return new Rect(card.Left, at.Top, card.Width, at.Height);
+            }
+        return at;
+    }
+
+    static double Gap(double from, double to, double otherFrom, double otherTo) =>
+        Math.Max(0, Math.Max(otherFrom - to, from - otherTo));
+
+    void MovePadFocus(Window root, IInputElement? focus, PadKey key)
+    {
+        // Up and Down read a long log before they leave it.
+        if (focus is TextBox box && key is PadKey.Up or PadKey.Down &&
+            (key == PadKey.Up ? box.VerticalOffset > 0.5 : box.VerticalOffset + box.ViewportHeight < box.ExtentHeight - 0.5))
         {
-            index = index < 0 ? (step > 0 ? 0 : actions.Count - 1) : (index + step + actions.Count) % actions.Count;
-            var next = actions[index];
-            if (Keyboard.Focus(next) == next) return true;
+            for (int i = 0; i < 3; ++i)
+                if (key == PadKey.Up) box.LineUp();
+                else box.LineDown();
+            box.UpdateLayout();
+            return;
         }
-        return false;
+        var targets = PadTargets(root);
+        if (targets.Count == 0) return;
+        int index = targets.FindIndex(t => t.Element == focus);
+        if (index < 0)
+        {
+            Keyboard.Focus(targets[0].Element);
+            return;
+        }
+        // Down from Back goes to where the page starts.
+        if (focus == HomeButton && key == PadKey.Down && pageEntry != HomeButton &&
+            pageEntry != null && targets.Any(t => t.Element == pageEntry))
+        {
+            Keyboard.Focus(pageEntry);
+            return;
+        }
+        var at = targets[index].At;
+        var others = targets.Where(t => t.Element != focus).ToList();
+        bool vertical = key is PadKey.Up or PadKey.Down;
+        double Across(Rect r) => vertical ? Gap(at.Left, at.Right, r.Left, r.Right) : Gap(at.Top, at.Bottom, r.Top, r.Bottom);
+        double Along(Rect r) => Gap(vertical ? at.Top : at.Left, vertical ? at.Bottom : at.Right,
+            vertical ? r.Top : r.Left, vertical ? r.Bottom : r.Right);
+        double Centres(Rect r) => Math.Abs(vertical ? r.Left + r.Width / 2 - at.Left - at.Width / 2
+            : r.Top + r.Height / 2 - at.Top - at.Height / 2);
+        var ahead = others.Where(t => key switch
+        {
+            PadKey.Up => t.At.Bottom <= at.Top + 1, PadKey.Down => t.At.Top >= at.Bottom - 1,
+            PadKey.Left => t.At.Right <= at.Left + 1, _ => t.At.Left >= at.Right - 1,
+        }).ToList();
+        if (!vertical)
+        {
+            // Left and Right stay in their row. A control alone on its line may step to one nearly level with it.
+            bool alone = others.All(t => Across(t.At) > 0);
+            ahead = ahead.Where(t => Across(t.At) <= (alone ? 120 : 0)).ToList();
+        }
+        else if (ahead.Count == 0 && others.Count != 0)
+        {
+            // Up and Down wrap to the far end of the page.
+            var end = key == PadKey.Down ? others.MinBy(t => t.At.Top).At : others.MaxBy(t => t.At.Bottom).At;
+            ahead = others.Where(t => Gap(end.Top, end.Bottom, t.At.Top, t.At.Bottom) == 0).ToList();
+            Keyboard.Focus(ahead.OrderBy(t => Across(t.At)).ThenBy(t => Centres(t.At)).First().Element);
+            return;
+        }
+        if (ahead.Count == 0) return;
+        if (vertical)
+        {
+            var mine = Column(root, targets[index].Element, at);
+            var column = ahead.Where(t =>
+            {
+                var theirs = Column(root, t.Element, t.At);
+                return Gap(mine.Left, mine.Right, theirs.Left, theirs.Right) == 0;
+            }).ToList();
+            if (column.Count != 0)
+            {
+                Keyboard.Focus(column.OrderBy(t => Along(t.At)).ThenBy(t => Centres(t.At)).First().Element);
+                return;
+            }
+            // the top of a column: Up is Back, not the next column over
+            if (key == PadKey.Up && ahead.Any(t => t.Element == HomeButton))
+            {
+                Keyboard.Focus(HomeButton);
+                return;
+            }
+        }
+        Keyboard.Focus(ahead.OrderBy(t => Along(t.At) + 2 * Across(t.At)).ThenBy(t => Centres(t.At)).First().Element);
     }
 
     void Navigate(PadKey key)
@@ -345,20 +430,6 @@ public partial class MainWindow
             }
             return;
         }
-        if (active == this && SetupPage.IsVisible && MoveSetupFocus(focus, key)) return;
-        var direction = key switch
-        {
-            PadKey.Left => FocusNavigationDirection.Left, PadKey.Right => FocusNavigationDirection.Right,
-            PadKey.Up => FocusNavigationDirection.Up, _ => FocusNavigationDirection.Down
-        };
-        var request = new TraversalRequest(direction);
-        var moved = focus switch
-        {
-            UIElement control => control.MoveFocus(request),
-            ContentElement content => content.MoveFocus(request),
-            _ => false
-        };
-        if (!moved) active.MoveFocus(new TraversalRequest(key is PadKey.Up or PadKey.Left ?
-            FocusNavigationDirection.Previous : FocusNavigationDirection.Next));
+        MovePadFocus(active, focus, key);
     }
 }

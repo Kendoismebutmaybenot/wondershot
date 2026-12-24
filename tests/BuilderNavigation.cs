@@ -47,9 +47,14 @@ public partial class MainWindow
             Navigate(PadKey.Down);
             Check(FocusedLicense("AMD"), "AMD link has a visible focus cue after the third press");
             Navigate(PadKey.Down);
-            Check(PortableWorkspace.IsKeyboardFocused, "workspace reachable after AMD link");
-            Navigate(PadKey.Down);
             Check(Keyboard.FocusedElement is Button { Tag: "prepare" }, "Build reachable");
+            Navigate(PadKey.Up);
+            Check(PortableWorkspace.IsKeyboardFocused, "Up from Build stays in the right column");
+            Navigate(PadKey.Left);
+            Check(Dlss.IsKeyboardFocused || FocusedLicense("NVIDIA"), "Left crosses to the tools column");
+            Check(PortableWorkspace.Focus(), "workspace");
+            Navigate(PadKey.Down);
+            Check(Keyboard.FocusedElement is Button { Tag: "prepare" }, "Down from the workspace is Build");
             Navigate(PadKey.Down);
             Check(HomeButton.IsKeyboardFocused, "Back reachable");
             Navigate(PadKey.Down);
@@ -57,6 +62,8 @@ public partial class MainWindow
         }
         Navigate(PadKey.Up);
         Check(HomeButton.IsKeyboardFocused, "Up wraps in reverse");
+        Navigate(PadKey.Down);
+        Check(Dlss.IsKeyboardFocused, "Down from Back returns to the page's start");
         Navigate(PadKey.Back);
         Check(view == "home" && ToolsTile.IsKeyboardFocused, "controller Back restores Build Tools tile");
 
@@ -238,6 +245,39 @@ public partial class MainWindow
                 Back();
                 log.Add("picker " + button.Content);
             }
+            // Controller folder picker: into a folder lands inside it, back up lands on the folder just left.
+            var tree = Path.Combine(AppContext.BaseDirectory, "pick");
+            Directory.CreateDirectory(Path.Combine(tree, "a"));
+            Directory.CreateDirectory(Path.Combine(tree, "b", "inner"));
+            Page("game");
+            var was = game;
+            game = tree;
+            ChooseGameFolder.Focus();
+            var rows = new List<int>();
+            _ = Dispatcher.BeginInvoke(async () =>
+            {
+                await Task.Delay(120);
+                var box = Descendants<ListBox>(Application.Current.Windows.OfType<PadPicker>().Single()).Single();
+                rows.Add(box.SelectedIndex);                             // a, the first folder inside
+                foreach (var key in new[] { PadKey.Down, PadKey.Confirm })
+                {
+                    Navigate(key);
+                    await Task.Delay(60);
+                }
+                rows.Add(box.SelectedIndex);                             // b opened: on inner
+                foreach (var key in new[] { PadKey.Up, PadKey.Up, PadKey.Confirm })
+                {
+                    Navigate(key);
+                    await Task.Delay(60);
+                }
+                rows.Add(box.SelectedIndex);                             // back up: on b again
+                Navigate(PadKey.Back);
+            });
+            Navigate(PadKey.Confirm);
+            Check(rows.SequenceEqual(new[] { 2, 2, 3 }), "picker rows " + string.Join(",", rows));
+            game = was;
+            Back();
+            log.Add("picker into a folder and back up");
             building = true;
             Bar.Begin();
             Bar.Report(.75);

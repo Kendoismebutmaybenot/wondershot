@@ -59,9 +59,9 @@ sealed class PadPicker : Window
                 rows.AddRange(Directory.GetLogicalDrives().Select(d => new Entry(d,d)));
             else
             {
-                rows.Add(new Entry("?  Parent folder", Directory.GetParent(folder)?.FullName));
+                rows.Add(new Entry("\u2191  Parent folder", Directory.GetParent(folder)?.FullName));
                 if (!files) rows.Add(new Entry("Select this folder", folder));
-                rows.AddRange(Directory.EnumerateDirectories(folder).Order().Select(d => new Entry(Path.GetFileName(d) + "  ?", d)));
+                rows.AddRange(Directory.EnumerateDirectories(folder).Order().Select(d => new Entry(Path.GetFileName(d) + "  \u203a", d)));
                 if (files) rows.AddRange(Directory.EnumerateFiles(folder, "*.nup").Order().Select(f => new Entry(Path.GetFileName(f), f)));
             }
         }
@@ -71,10 +71,15 @@ sealed class PadPicker : Window
             else Browse(null);
             return;
         }
+        var from = current;
         current = folder;
         path.Text = folder ?? "Drives";
         list.ItemsSource = rows;
-        list.SelectedIndex = 0;
+        // Going up lands on the folder just left. Otherwise the first thing inside, so A never steps straight back out.
+        // (below the drive list, row 0 is Parent folder: it names the folder just left when going down)
+        int back = from == null ? -1 : rows.FindIndex(folder == null ? 0 : 1, r => r.Full == from && r.Full != folder);
+        int inside = folder == null ? 0 : files ? 1 : 2;
+        list.SelectedIndex = back >= 0 ? back : inside < rows.Count ? inside : rows.Count - 1;
         list.ScrollIntoView(list.SelectedItem);
         Motion.Enter(list, true);
     }
