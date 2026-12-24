@@ -2834,6 +2834,8 @@ static int game_main(int argc, char **argv) {
     wonder_wide_ui_init(image);   /* (after the mods: theirs come first) */
     void hos_quit_ui_init(const char *image_path, const char *shape);
     hos_quit_ui_init(image, wonder_wide_ui_folder(wonder_wide_ui_active));   /* (wonder_quit_button.c: over the shape's layouts) */
+    void hos_title_ui_init(const char *image_path, const char *shape);
+    hos_title_ui_init(image, wonder_wide_ui_folder(wonder_wide_ui_active));   /* (wonder_title_button.c: the same) */
     void hos_cheats_init(void);
     hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
 

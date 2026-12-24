@@ -305,7 +305,7 @@ static int ends_with_nup(const char *name) {
 }
 
 static int skipped_at_top(const char *name) {
-    static const char *const own[] = {"romfs", "dlc", "wide_ui", "quit_ui", "cache", "cache.hdr-aside", "shader_overrides",
+    static const char *const own[] = {"romfs", "dlc", "wide_ui", "quit_ui", "title_ui", "cache", "cache.hdr-aside", "shader_overrides",
                                       "build-workspace", "logs", "user", "prompts", "mods"};
     for (size_t i = 0; i < sizeof own / sizeof *own; i++) {
         size_t k = 0;

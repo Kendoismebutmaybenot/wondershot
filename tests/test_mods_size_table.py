@@ -313,6 +313,7 @@ int64_t hos_now_ns(void) { return 0; }
 const char *hos_romfs_dir;   /* (no game RomFS here: mods.c merges no table of its own, the last mod's is the base) */
 int rx_option(int id, int otherwise) { (void)id; return otherwise; }
 int hos_quit_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }   /* (host/wonder_quit_button.c: no button here) */
+int hos_title_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }   /* (host/wonder_title_button.c: none here) */
 const char *hos_options_file(void) {   /* (host/options_path.c: beside the game, as for a game started without --user) */
     static char p[4096];
     snprintf(p, sizeof p - 32, "%s", getenv("TEST_GAME_EXE"));

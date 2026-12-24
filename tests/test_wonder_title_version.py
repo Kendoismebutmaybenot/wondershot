@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "nx2"), str(ROOT / "tests")]
@@ -81,6 +82,32 @@ class Tests(unittest.TestCase):
                 self.assertEqual(text.pop("T_Version"), z(version))
                 self.assertEqual(text, {k:v for k,v in old_strings.items() if k != "T_Version"})
                 self.assertEqual(result, {k:v for k,v in old.items() if k != title.MEMBER})
+
+    def test_the_title_button_is_relabelled_only_where_it_was_made(self):
+        msg = fixture_message()
+        with mock.patch.object(title, "BUTTON_LABEL", b"Before"):
+            out = strings(title.title_message(msg, "v1.0.0", "PC settings"))
+            self.assertEqual(out["Before"], z("PC settings"))
+            self.assertEqual(out["T_Version"], z("v1.0.0"))
+            self.assertEqual(out["After"], strings(msg)["After"])
+            self.assertEqual(strings(title.title_message(msg, "v1.0.0"))["Before"], strings(msg)["Before"])
+        # (no such label: the version alone)
+        self.assertEqual(strings(title.title_message(msg, "v1.0.0", "PC settings"))["Before"], strings(msg)["Before"])
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(title, "BUTTON_LABEL", b"Before"):
+            root = Path(temp)
+            mals = root / "romfs" / "Mals"
+            mals.mkdir(parents=True)
+            names = {"EUfr.Product.110.sarc.zs": "Paramètres PC", "THth.Product.121.sarc.zs": "PC settings"}
+            for name in names:
+                (mals / name).write_bytes(title.compress(archive()))
+            made = lambda name: strings(members(title.decompress((root / "texts" / name.lower()).read_bytes()))[title.MEMBER])
+            title.generate(root, "v1.0.0")
+            self.assertEqual(made("EUfr.Product.110.sarc.zs")["Before"], strings(msg)["Before"])
+            (root / "title_ui").mkdir()
+            (root / "title_ui" / "version.txt").write_text("1\n")
+            title.generate(root, "v1.0.0")
+            for name, said in names.items():
+                self.assertEqual(made(name)["Before"], z(said))
 
     def test_formatter_required_to_avoid_editing_a_different_field(self):
         with self.assertRaisesRegex(ValueError, "formatter"):

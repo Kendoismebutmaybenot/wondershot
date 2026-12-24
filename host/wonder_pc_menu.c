@@ -822,6 +822,11 @@ static void pcm_sync_rows(Ctx *c, uint64_t screen) {
 
 static int pcm_coop_asked, pcm_coop_direct;
 void hos_pcm_coop_ask(void) { pcm_coop_asked = 1; }   /* (wonder_quit_button.c: the screen opens on Online Campaign) */
+/* (wonder_title_button.c: the title screen's cogwheel was pressed, so the screen about to open is on PC Settings. Only for
+   a few seconds: a press the sequence did not follow must not turn a later Options into this) */
+static int64_t pcm_title_until;
+static int pcm_title_direct;
+void hos_pcm_title_ask(void) { pcm_title_until = hos_now_ns() + 10000000000LL; }
 void hos_pcm_open(Ctx *c, uint64_t screen) {
     if (!pcm_is_options(c, screen)) return;
     pcm_screen = screen;
@@ -833,12 +838,15 @@ void hos_pcm_open(Ctx *c, uint64_t screen) {
         pcm_title(c, screen, PCM_STOCK);
     }
     pcm_coop_direct = pcm_coop_asked, pcm_coop_asked = 0;
+    pcm_title_direct = pcm_title_until && hos_now_ns() < pcm_title_until, pcm_title_until = 0;
     if (pcm_coop_direct) pcm_queue(MKWVK_PCM_COOP, 0);
+    else if (pcm_title_direct) pcm_queue(MKWVK_PCM_LIST, 0);
 }
 void hos_pcm_destroy(Ctx *c, uint64_t screen) {
     (void)c;
     if (screen != pcm_screen) return;
     pcm_screen = 0;
+    pcm_title_direct = 0;
 }
 /* (f_814510e0, f_81451300: Left and Right on the focused row) 1: the PC Settings row or a page of PC Settings, whose values are
    the host's */
@@ -851,7 +859,8 @@ int hos_pcm_no_value(Ctx *c, uint64_t screen) {
 static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
     const int option = pcm_focused_option(c, screen);
     const int at = option >= PCM_ID ? option - PCM_ID : -1;
-    if (key == PCM_KEY_B && pcm_page == MKWVK_PCM_COOP && !pcm_depth) {   /* (opened by Online Campaign: back to the Main Menu) */
+    /* (opened by Online Campaign, or by the title's cogwheel: back to the Main Menu, or the title) */
+    if (key == PCM_KEY_B && !pcm_depth && (pcm_page == MKWVK_PCM_COOP || (pcm_title_direct && pcm_page == MKWVK_PCM_LIST))) {
         rx_pc_menu_save();
         return 0;
     }

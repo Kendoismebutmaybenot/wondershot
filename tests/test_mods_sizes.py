@@ -196,6 +196,7 @@ static DWORD hos_game_path_a(char *buf, DWORD size) { return (DWORD)snprintf(buf
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }   /* (host/texts.c: no texts of the build's here) */
 int hos_quit_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }   /* (host/wonder_quit_button.c: no button here) */
+int hos_title_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }   /* (host/wonder_title_button.c: none here) */
 ''' + "\n".join(pieces) + FIXTURE_MAIN
     with tempfile.TemporaryDirectory(prefix="mods-sizes-") as tmp:
         tmp = Path(tmp)

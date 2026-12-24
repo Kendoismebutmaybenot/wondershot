@@ -958,6 +958,8 @@ static int wide_ui_romfs(const char *rel, char *out, size_t cap) {
 /* The pause menus' Quit Game button (nx2/wonder_quit_button.py, host/wonder_quit_button.c), over the wide/tall UI's files,
    which its own were made from */
 int hos_quit_ui_romfs(const char *rel, char *out, size_t cap);
+/* The title screen's PC settings button (nx2/wonder_title_button.py, host/wonder_title_button.c) */
+int hos_title_ui_romfs(const char *rel, char *out, size_t cap);
 
 int hos_mods_romfs(const char *rel, char *out, size_t cap) {
     char key[MAX_PATH];
@@ -982,7 +984,7 @@ int hos_mods_romfs(const char *rel, char *out, size_t cap) {
     Entry *e = table_n ? find(key) : NULL;
     if (!e || e->is_dir)
         return hos_prompts_romfs(key, NULL, out, cap) || hos_texts_romfs(key, NULL, out, cap) ||
-               hos_quit_ui_romfs(rel, out, cap) || wide_ui_romfs(rel, out, cap);
+               hos_quit_ui_romfs(rel, out, cap) || hos_title_ui_romfs(rel, out, cap) || wide_ui_romfs(rel, out, cap);
     const int merged = hos_prompts_romfs(key, e->host, out, cap);   /* (the size table: the prompts' entries merged in) */
     if (!merged) snprintf(out, cap, "%s", e->host);
     static volatile LONG logged;

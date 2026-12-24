@@ -1,4 +1,5 @@
-"""Give just the native title-screen version pane the release that built this install.
+"""Give the native title-screen version pane the release that built this install, and, where the title screen's Switch
+button was made the PC settings cogwheel (nx2/wonder_title_button.py), that button its label.
 All message assets are derived locally from the player's RomFS; none are distributed.
 """
 import contextlib
@@ -15,6 +16,15 @@ from wonder_wide_ui import compress, decompress, sarc_nodes
 
 MEMBER = "LayoutMsgRef/TitleRef.msbt"
 LABEL = b"T_Version"
+BUTTON_LABEL = b"L_SwitchBtn-T_BtnNameTwo"
+# The button's label, by a language archive's first four letters: gpu/vk/menu_i18n.h's "PC Settings", English in the
+# sentence case of the game's own buttons (and for a language without a table, as Thai)
+BUTTON_TEXT = {
+    "CNzh": "PC 设置", "EUde": "PC-Einstellungen", "EUen": "PC settings", "EUes": "Ajustes de PC", "EUfr": "Paramètres PC",
+    "EUit": "Impostazioni PC", "EUnl": "Pc-instellingen", "EUpl": "Ustawienia PC", "EUpt": "Definições do PC",
+    "EUru": "Настройки ПК", "JPja": "PC設定", "KRko": "PC 설정", "THth": "PC settings", "TWzh": "PC 設定",
+    "USen": "PC settings", "USes": "Configuración de PC", "USfr": "Paramètres PC", "USpt": "Configurações do PC",
+}
 PRODUCT = re.compile(r"[A-Za-z]{4}\.Product\.\d+\.sarc\.zs\Z")
 VERSION_TAG = struct.pack("<4H", 14, 10, 29, 0)
 
@@ -27,8 +37,9 @@ def p32(n):
     return struct.pack("<I", n)
 
 
-def title_message(msg, version):
-    """Keep every unrelated string, tag and label index. Never grow the game's resource budget."""
+def title_message(msg, version, button=None):
+    """Keep every unrelated string, tag and label index. Never grow the game's resource budget.
+    button: the title button's new label, where the message file has one"""
     if msg[:10] != b"MsgStdBn\xff\xfe" or msg[12:14] != bytes((1, 3)):
         raise ValueError("unsupported title message format")
     blocks = {}
@@ -41,16 +52,16 @@ def title_message(msg, version):
         at += 16 + ((n + 15) & ~15)
     labels = blocks[b"LBL1"][1]
     records = []
-    slot = None
+    slots = {}
     for bucket in range(u32(labels)):
         n, pos = struct.unpack_from("<II", labels, 4 + 8 * bucket)
         for _ in range(n):
             size = labels[pos]
             end = pos + 5 + size
             records.append(labels[pos:end])
-            if labels[pos+1:pos+1+size] == LABEL:
-                slot = u32(labels, end-4)
+            slots[labels[pos+1:pos+1+size]] = u32(labels, end-4)
             pos = end
+    slot = slots.get(LABEL)
     if slot is None:
         raise ValueError("no native title version label")
     txt = blocks[b"TXT2"][1]
@@ -58,15 +69,20 @@ def title_message(msg, version):
     offsets = list(struct.unpack_from("<%dI" % n, txt, 4)) + [len(txt)]
     if slot >= n or offsets != sorted(offsets) or offsets[0] < 4 + 4*n:
         raise ValueError("invalid title text offsets")
-    start, end = offsets[slot:slot+2]
-    old = txt[start:end]
+    old = txt[offsets[slot]:offsets[slot+1]]
     if not any(old[i:i+8] == VERSION_TAG for i in range(0, len(old)-7, 2)):
         raise ValueError("unrecognized title version formatter")
-    new = (version + "\0").encode("utf-16-le")
-    delta = len(new) - len(old)
-    text = bytearray(txt[:start] + new + txt[end:])
-    for i in range(slot + 1, n):
-        struct.pack_into("<I", text, 4 + 4*i, offsets[i] + delta)
+    replaced = {slot: (version + "\0").encode("utf-16-le")}
+    if button and BUTTON_LABEL in slots:
+        if slots[BUTTON_LABEL] >= n or slots[BUTTON_LABEL] == slot:
+            raise ValueError("invalid title button label")
+        replaced[slots[BUTTON_LABEL]] = (button + "\0").encode("utf-16-le")
+    strings = [replaced.get(i, txt[offsets[i]:offsets[i+1]]) for i in range(n)]
+    text = bytearray(txt[:offsets[0]] + b"".join(strings))
+    at = offsets[0]
+    for i, string in enumerate(strings):
+        struct.pack_into("<I", text, 4 + 4*i, at)
+        at += len(string)
 
     def build(label_data):
         out = bytearray(msg[:32])
@@ -86,13 +102,13 @@ def title_message(msg, version):
     return data
 
 
-def patch_archive(arc, version):
+def patch_archive(arc, version, button=None):
     nodes = sarc_nodes(arc)
     match = [(node, a, b) for name, node, a, b in nodes if name == MEMBER]
     if not match:
         return None
     (node, a, b), = match
-    msg = title_message(arc[a:b], version)
+    msg = title_message(arc[a:b], version, button)
     if len(msg) > b - a:
         # Do not give the loader a resource larger than its size-table entry.
         # Store only a genuinely identical, read-only message file once, using
@@ -137,6 +153,7 @@ def generate(game, version):
         dest = game / "texts"
         manifest = dest / ".wondershot-title-files"
         owned = set(manifest.read_text(encoding="ascii").splitlines()) if manifest.is_file() else set()
+        cog = (game / "title_ui" / "version.txt").is_file()   # (the title button is the cogwheel)
         if not src and not owned:
             return 0
         dest.mkdir(exist_ok=True)
@@ -151,7 +168,7 @@ def generate(game, version):
                     if any(decompress(read()) != original for read in readers[1:]):
                         print("Title version: left distinct base/add-on texts alone:", fn)
                         continue
-                    arc = patch_archive(original, version)
+                    arc = patch_archive(original, version, BUTTON_TEXT.get(fn[:4], "PC settings") if cog else None)
                 except (ValueError, struct.error, KeyError, IndexError, zstandard.ZstdError) as exc:
                     # A modified or future message format is not a broken game.
                     # Keep this locale's own file and continue preparing the rest.

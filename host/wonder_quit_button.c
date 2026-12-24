@@ -69,6 +69,7 @@ int hos_quit_ui_romfs(const char *rel, char *out, size_t cap) {
 const char *rx_quit_text(int which);
 void rx_quit_game(void);
 int hos_wonder_coop_pressed(int button);   /* (wonder_coop.c) */
+void hos_title_ui_name(Ctx *c, uint64_t screen, uint64_t buf);   /* (wonder_title_button.c) */
 /* (wonder_pc_menu.c) */
 void hos_pcm_coop_ask(void);
 uint64_t hos_pcm_pane(Ctx *c, uint64_t pane, const char *name);
@@ -202,6 +203,7 @@ void hos_quit_ui_name(Ctx *c, uint64_t screen, uint64_t buf) {
 #ifdef WONDER_WITH_ONLINE
     if (campaign_result(c, buf)) return;
 #endif
+    hos_title_ui_name(c, screen, buf);
     if (!quit_ui_dir[0]) return;
     guest_string(c, buf, name, sizeof name);
     if (screen == quit_from) quit_from = 0;

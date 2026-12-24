@@ -824,7 +824,7 @@ def nup_dump(game, work):
 
 
 # ---- direct reads: the game reads romfs and the add-on from the .nup, through an index in its folder (host/romfs.h) ----
-REPLACED_FOLDERS = ("romfs", "dlc", "wide_ui", "quit_ui", "cache", "cache.hdr-aside", "shader_overrides", "build-workspace")
+REPLACED_FOLDERS = ("romfs", "dlc", "wide_ui", "quit_ui", "title_ui", "cache", "cache.hdr-aside", "shader_overrides", "build-workspace")
 
 
 def within(path, folder):
@@ -1584,9 +1584,11 @@ def dump_hdr_programs(out, dumps):
 
 def make_wide_ui(out):
     """wide_ui/ for 21:9, 32:9, 4:3 and 16:10 screens, from the folder's own layouts; a failure leaves the 16:9 UI in the
-    middle. Then quit_ui/, the pause menus' Quit Game button over those and the 16:9 ones; a failure leaves the menus the game's"""
+    middle. Then quit_ui/ and title_ui/, the pause menus' Quit Game button and the title screen's PC settings button over those
+    and the 16:9 ones; a failure leaves the menus the game's"""
     for script, folder, what in (("wonder_wide_ui.py", "wide_ui", "The wide/tall UI"),
-                                 ("wonder_quit_button.py", "quit_ui", "The pause menus' Quit Game button")):
+                                 ("wonder_quit_button.py", "quit_ui", "The pause menus' Quit Game button"),
+                                 ("wonder_title_button.py", "title_ui", "The title screen's PC settings button")):
         r = subprocess.run(PY + [os.path.join(HERE, script), "--game", out], cwd=ROOT, capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

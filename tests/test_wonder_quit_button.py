@@ -209,6 +209,7 @@ int hos_mods_file(const char *rel, char *out, size_t cap) { (void)out, (void)cap
 int hos_mods_quit_sized(void) { return sized; }
 const char *rx_quit_text(int which) { return which == MKWVK_QUIT_LABEL ? "Quit" : which == MKWVK_QUIT_ASK ? "Sure?" : "Unsaved"; }
 void rx_quit_game(void) { quits++; }
+void hos_title_ui_name(Ctx *c, uint64_t screen, uint64_t buf) { (void)c, (void)screen, (void)buf; }
 static int pressed_here = 1;
 int hos_wonder_coop_pressed(int button) { return button == 0 && pressed_here; }
 int hos_pcm_ptr_ok(uint64_t p) { return p >= 0x1000 && p < 0x10000 && !(p & 7); }

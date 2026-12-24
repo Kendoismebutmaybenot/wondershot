@@ -43,6 +43,7 @@ int hos_mods_quit_sized(void) { return 0; }
 const char *rx_quit_text(int which) { (void)which; return "text"; }
 void rx_quit_game(void) {}
 int hos_wonder_coop_pressed(int button) { (void)button; return 1; }
+void hos_title_ui_name(Ctx *c, uint64_t screen, uint64_t buf) { (void)c, (void)screen, (void)buf; }
 int hos_pcm_ptr_ok(uint64_t p) { return p >= 0x1000 && p < 0x10000 && !(p & 7); }
 void hos_pcm_box_text(Ctx *c, uint64_t box, const char *t) { (void)c, (void)box, (void)t; }
 uint64_t hos_pcm_pane(Ctx *c, uint64_t from, const char *name) { (void)c, (void)from, (void)name; return 0; }
