@@ -124,7 +124,29 @@ class Sequence(unittest.TestCase):
             B.patch_pack(sarc([(B.SEQUENCE, sequence())]))
 
 
+BUTTON = "blyt/LSwitchBtn.bflyt"
+
+
+def balloon(x=-6, one=-0.5, two=-0.7):
+    """Synthetic line panes and centre materials with the fields the patch checks."""
+    mat = bytearray(12 + 28 * 4)
+    for index, name, shift in ((8, b"W_BGC ", one), (11, b"W_BGShC ", one),
+                               (24, b"W_BGTwoC ", two), (27, b"W_BGShTwoC ", two)):
+        struct.pack_into("<I", mat, 12 + index * 4, len(mat))
+        mat.extend(struct.pack("<28s20x5f36x", name, shift, 0, 0, 1.2, 1.2))
+    struct.pack_into("<4sIH", mat, 0, b"mat1", len(mat), 28)
+    panes = b"".join(struct.pack("<4sI4x32sff32x", b"pan1", 84, name, x, -140)
+                     for name in (b"N_LineOne", b"N_LineTwo"))
+    return struct.pack("<4s2xH4xIH2x", b"FLYT", 20, 20 + len(mat) + len(panes), 3) + mat + panes
+
+
 class Picture(unittest.TestCase):
+    def test_balloon_moves_with_its_text_and_recentres_both_tails(self):
+        self.assertEqual(B.center_balloon(balloon()), balloon(18, 0, 0))
+        for other in (balloon(x=1), balloon(two=0), balloon().replace(b"N_LineOne", b"N_Missing")):
+            with self.assertRaises(ValueError):
+                B.center_balloon(other)
+
     def test_the_tiling_covers_each_place_once(self):
         self.assertEqual(sorted(B.gob_offset(x, y) for y in range(8) for x in range(64)), list(range(512)))
         # (the Switch 2 order: x4 above y0 and y1, then y2 and x5)
@@ -148,25 +170,28 @@ class Picture(unittest.TestCase):
         self.assertEqual(at(150 + 40, 150 - 97), 0)   # (between two teeth)
         self.assertEqual(cog, bytes(cog[(B.SIDE - 1 - y) * B.SIDE + x] for y in range(B.SIDE) for x in range(B.SIDE)))
 
-    def test_only_the_picture_changes(self):
-        archive = sarc([("timg/__Combined.bntx", bntx()), ("blyt/x.bflyt", b"layout")])
+    def test_only_the_picture_and_balloon_change(self):
+        archive = sarc([("timg/__Combined.bntx", bntx()), (BUTTON, balloon())])
         cog = B.draw_cog()
         out = B.patch_layout(archive, cog)
         self.assertEqual(len(out), len(archive))
         start, end = B.members(archive)["timg/__Combined.bntx"]
         data, size, log2 = B.texture(out[start:end], B.TEXTURE)
-        self.assertEqual(out[:start + data], archive[:start + data])
-        self.assertEqual(out[start + data + size:], archive[start + data + size:])
+        expected = bytearray(archive)
+        a, b = B.members(archive)[BUTTON]
+        expected[a:b] = balloon(18, 0, 0)
+        self.assertEqual(out[:start + data], expected[:start + data])
+        self.assertEqual(out[start + data + size:], expected[start + data + size:])
         self.assertEqual(out[start + data:start + data + size], B.encode_bc4(cog, B.SIDE, B.SIDE, log2))
         for other in (bntx(side=200), bntx(fmt=0x1A01), bntx(mips=2)):
             with self.assertRaises(ValueError):
-                B.patch_layout(sarc([("timg/__Combined.bntx", other)]), cog)
+                B.patch_layout(sarc([("timg/__Combined.bntx", other), (BUTTON, balloon())]), cog)
 
     def test_folder_has_every_shape_and_stamps_last(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             pack = B.compress(sarc([(B.SEQUENCE, sequence()), (B.OPTION, b"o")]))
-            layout = B.compress(sarc([("timg/__Combined.bntx", bntx())]))
+            layout = B.compress(sarc([("timg/__Combined.bntx", bntx()), (BUTTON, balloon())]))
             (root / "wide_ui" / "21x9").mkdir(parents=True)
             out = root / "title_ui"
             B.generate([lambda: pack, lambda: pack], [lambda: layout], str(root / "wide_ui"), str(out), say=lambda _: None)

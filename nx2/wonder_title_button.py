@@ -24,7 +24,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from wonder_wide_ui import SUFFIX, VARIANTS, compress, decompress, sarc_nodes  # noqa: E402
+from wonder_wide_ui import SUFFIX, VARIANTS, compress, decompress, pane_name, sarc_nodes, sections  # noqa: E402
 
 FOLDER = "title_ui"
 STAMP = "version.txt"
@@ -257,9 +257,52 @@ def texture(bntx, name):
     raise ValueError("no %s" % name)
 
 
+def center_balloon(layout):
+    """Align both line groups with the cog, keeping the game's AdjustToTextOn sizing."""
+    if layout[:4] != b"FLYT" or len(layout) < 20 or struct.unpack_from("<I", layout, 12)[0] != len(layout):
+        raise ValueError("unexpected LSwitchBtn layout")
+    # At full selection the cog is at -6 relative to N_Front01. N_Balloon is at -8,
+    # the text at -16 inside each line, so the line needs x=18. The window is
+    # two units to the right of the text, as in the original layout.
+    lines = {"N_LineOne", "N_LineTwo"}
+    edits = []
+    for at, tag, size in sections(layout):
+        if size < 8 or at + size > len(layout):
+            raise ValueError("invalid LSwitchBtn section")
+        if tag == b"pan1" and pane_name(layout, at) in lines:
+            if size != 84 or struct.unpack_from("<ff", layout, at + 44) != (-6, -140):
+                raise ValueError("unexpected balloon line position")
+            lines.remove(pane_name(layout, at))
+            edits.append((at + 44, 18))
+        if tag == b"mat1":
+            if size < 12 + 28 * 4 or struct.unpack_from("<H", layout, at + 8)[0] < 28:
+                raise ValueError("incomplete balloon material table")
+            # The tail is part of the centre texture. Cancel its horizontal
+            # translation on both the window and its shadow as the body moves.
+            for index, name, shift in ((8, b"W_BGC ", -0.5), (11, b"W_BGShC ", -0.5),
+                                       (24, b"W_BGTwoC ", -0.7), (27, b"W_BGShTwoC ", -0.7)):
+                offset = struct.unpack_from("<I", layout, at + 12 + index * 4)[0]
+                mat = at + offset
+                if (offset < 12 + 28 * 4 or offset + 104 > size or layout[mat:mat + 28] != name.ljust(28, b"\0")
+                        or layout[mat + 48:mat + 68] != struct.pack("<5f", shift, 0, 0, 1.2, 1.2)):
+                    raise ValueError("unexpected balloon material")
+                edits.append((mat + 48, 0))
+    if lines or len(edits) != 6:
+        raise ValueError("missing balloon panes or materials")
+    out = bytearray(layout)
+    for at, value in edits:
+        struct.pack_into("<f", out, at, value)
+    return bytes(out)
+
+
 def patch_layout(archive, cog):
     """The (decompressed) LSwitchBtn layout with the cog over the Switch logo: the same size"""
-    found = [(a, b) for n, (a, b) in members(archive).items() if n.endswith(".bntx")]
+    named = members(archive)
+    if "blyt/LSwitchBtn.bflyt" not in named:
+        raise ValueError("missing LSwitchBtn layout")
+    first, last = named["blyt/LSwitchBtn.bflyt"]
+    balloon = center_balloon(archive[first:last])
+    found = [(a, b) for n, (a, b) in named.items() if n.endswith(".bntx")]
     if len(found) != 1:
         raise ValueError("%s: not one texture file" % LAYOUT)
     start, end = found[0]
@@ -269,6 +312,7 @@ def patch_layout(archive, cog):
     if len(pixels) != size or data + size > len(bntx):
         raise ValueError("%s: another size" % TEXTURE)
     out = bytearray(archive)
+    out[first:last] = balloon
     out[start + data:start + data + size] = pixels
     return bytes(out)
 
