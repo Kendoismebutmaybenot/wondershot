@@ -61,6 +61,7 @@ static volatile LONG seen_nodes;
 
 void imp__ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb(Ctx *);
 void hos_system_event_signal(uint64_t);
+void hos_coop_make_way(void);   /* (wonder_coop_room.c) */
 void hos_wonder_online_room(int active); /* host/nn_vi.c: the frame cap is held at 60 while Local Wireless is in use */
 static void online_log(const char *message) { hos_log("wonder-online: %s", message); }
 /* Called by the transport's own thread when the members change or the room is lost. It must not take
@@ -157,6 +158,7 @@ static unsigned create_room(Ctx *c, int private_room) {
             if (ip >= VIRTUAL_IP(0) && ip < VIRTUAL_IP(254)) memcpy(addresses[address_count++], entry, 12);
         }
     }
+    hos_coop_make_way();
     hos_wonder_online_room(1);   /* (lockout before creating the session) */
     /* A one-node room is the game's own; the service needs room for at least one guest. */
     if (!wonder_online_prepare_host(security, capacity < 2 ? 2 : capacity)) return LDN_DISABLED;
@@ -236,6 +238,7 @@ static unsigned join_room(Ctx *c, int private_room) {
        the game reconnects to a new host after its host left, without scanning first. */
     const unsigned char *first = GP(ARG(0));
     const unsigned char *session = private_room ? (const unsigned char *)GP(ARG(2)) + 16 : first + 16;
+    hos_coop_make_way();
     hos_wonder_online_room(1);   /* (lockout before joining a session) */
     int refusal = 1;
     int node = wonder_online_prepare_join(first, session, GP(ARG(1)), version, &refusal);

@@ -883,7 +883,7 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
         pcm_sound_decide(c, screen);
         char typed[256];
         const int hex = !strncmp(item.key, "yoshi_", 6) || !strncmp(item.key, "toad_", 5);
-        const int max_chars = hex ? 7 : !strcmp(item.key, "wonder_online_name") ? 32 : 64;
+        const int max_chars = hex ? 7 : !strcmp(item.key, "wonder_online_name") ? 32 : !strcmp(item.key, "coop_code") ? 5 : 64;
         if (hos_text_input(item.label, item.note, item.raw ? item.value : "", max_chars, hex, typed, sizeof typed)) {
             const int did = rx_pc_menu_text(pcm_page, at, typed);
             if (did & MKWVK_PCM_DID_CHANGE) pcm_sound_decide(c, screen);

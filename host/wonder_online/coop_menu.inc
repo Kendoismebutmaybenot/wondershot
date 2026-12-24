@@ -17,13 +17,15 @@ const WonderCoopView& coop_view() {
     return v;
 }
 void coop_ask(int action, int number = 0) { if (auto fn = coop_call()) fn(action, &number, sizeof number); }
-TextField coop_code_field{{}, 0, 0, 9, nullptr, nullptr};
+TextField coop_code_field{{}, 0, 0, COOP_CODE, [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); },
+                          [](const TextField&) { return COOP_LETTERS; }};   // (the second: a controller's letters)
 const char* coop_code_apply() {
     if (!coop_code_field.text[0]) return nullptr;
+    for (char* c = coop_code_field.text; *c; c++)
+        if (*c >= 'a' && *c <= 'z') *c -= 32;
     auto fn = coop_call();
     if (fn) fn(COOP_UI_JOIN, coop_code_field.text, (unsigned)strlen(coop_code_field.text) + 1);
-    text_set(coop_code_field, "");
-    return nullptr;
+    return nullptr;   // (it stays in its row: seen to be taken, and easily put right)
 }
 const char* coop_status() {
     static const char* const says[COOP_SAYS_N] = {
@@ -32,7 +34,7 @@ const char* coop_status() {
         "Your save could not be read. Save in the game first.", "Turn on Online multiplayer in PC Settings first.",
         "The session ended: the host left.", "The session ended: the connection to the other players was lost.",
         "The session ended: the games went out of step.", "Not every player could start. Try again.",
-        "A room code has 8 letters and numbers."};
+        "A room code has 5 letters.", "No room has that code. Check it with the host."};
     const WonderCoopView& v = coop_view();
     if (v.choosing) return "How do you want to connect to other players?";
     if (v.says > 0 && v.says < COOP_SAYS_N) return says[v.says];
@@ -108,14 +110,14 @@ MENU_MODULE(wonder_online_coop) {
            [] { coop_ask(COOP_UI_HOST, 1); });
     menu::Setting code;
     code.key = "coop_code", code.label = "Join with a code", code.kind = menu::Kind::Action, code.shown = coop_idle, code.locked = coop_busy;
-    code.help = "Type the 8 letters and numbers the host sees.";
+    code.help = "Type the 5 letters the host sees.";
     page.row(std::move(code));
     action("coop_find", "Find public rooms", "Look for rooms anyone can join.", coop_idle, [] { coop_ask(COOP_UI_REFRESH); });
     coop_room_row<0>(page, "coop_room_1"), coop_room_row<1>(page, "coop_room_2"), coop_room_row<2>(page, "coop_room_3"), coop_room_row<3>(page, "coop_room_4");
     coop_room_row<4>(page, "coop_room_5"), coop_room_row<5>(page, "coop_room_6"), coop_room_row<6>(page, "coop_room_7"), coop_room_row<7>(page, "coop_room_8");
     menu::Setting shown;
     shown.key = "coop_shown_code", shown.label = "Room code", shown.kind = menu::Kind::Action, shown.shown = coop_in_lobby;
-    shown.text = [](int) { const std::string c = coop_view().code; return c.size() == COOP_CODE ? c.substr(0, 4) + " " + c.substr(4) : c; };
+    shown.text = [](int) { return std::string(coop_view().code); };
     page.row(std::move(shown));
     coop_player_row<0>(page, "coop_player_1", "Player 1"), coop_player_row<1>(page, "coop_player_2", "Player 2");
     coop_player_row<2>(page, "coop_player_3", "Player 3"), coop_player_row<3>(page, "coop_player_4", "Player 4");

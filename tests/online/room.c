@@ -12,6 +12,7 @@ void hos_system_event_signal(uint64_t key) { (void)key; InterlockedIncrement(&ev
 void hos_sleep_ns(int64_t ns) { Sleep((DWORD)(ns / 1000000)); }
 int hos_vcore_away(void) { return 0; }
 void hos_wonder_online_room(int active) { (void)active; }
+void hos_coop_make_way(void) {}
 void hos_vcore_back(void) {}
 void f_83e23480(Ctx *c) { (void)c; assert(!"Unexpected real SDK call"); }
 

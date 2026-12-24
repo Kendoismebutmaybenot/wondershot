@@ -102,18 +102,20 @@ static uint64_t last_cursor;     /* (hos_quit_ui_links) */
 static const char *part_name(Ctx *c, uint64_t part, char *name, size_t cap);
 /* Game Rooms' two buttons: Nintendo's play with friends is not here either, and Local Wireless goes over the internet
    (nn_wonder_ldn.c). They are the two ways to connect, both of them on to Local Wireless */
-static int rooms_seen, rooms_done;
+static int rooms_seen;
+static int64_t rooms_until;   /* (until then the choice is made: its result comes to both calls, as "Local" the second time) */
 int wonder_profile_set_privacy(int hidden);
 int wonder_profile_set_enabled(int on);
-static int campaign_result(Ctx *c, uint64_t buf, int first) {
+static int campaign_result(Ctx *c, uint64_t buf) {
     char name[32];
     guest_string(c, buf, name, sizeof name);
     const int friends = !strcmp(name, "Friend"), local = !strcmp(name, "Local");
     if (rooms_seen && (friends || local)) {
-        if (rooms_done && local) { rooms_done = 0; return 1; }   /* (the one of the two calls that comes second) */
-        wonder_profile_set_enabled(1), wonder_profile_set_privacy(friends);
+        if (local && hos_now_ns() < rooms_until) return 1;
+        const int kept = wonder_profile_set_enabled(1) && wonder_profile_set_privacy(friends);
+        hos_log("wonder-online: Game Rooms: %s chosen%s", friends ? "Private relay" : "Direct connection", kept ? "" : " (could not be saved)");
         if (friends) guest_string_set(c, buf, "Local");
-        rooms_done = first;
+        rooms_until = hos_now_ns() + 1000000000LL;
         return 1;
     }
     if (!strcmp(name, "Connect")) {
@@ -126,6 +128,7 @@ static int campaign_result(Ctx *c, uint64_t buf, int first) {
     if (strcmp(name, "NetworkSetting") || hos_now_ns() >= campaign_until) return 0;
     campaign_until = 0;
     guest_string_set(c, buf, "Option");
+    hos_coop_opened();
     hos_pcm_coop_ask();
     return 1;
 }
@@ -197,7 +200,7 @@ void hos_quit_ui_name(Ctx *c, uint64_t screen, uint64_t buf) {
     char name[32];
     quit_renamed = 0;
 #ifdef WONDER_WITH_ONLINE
-    if (campaign_result(c, buf, 1)) return;
+    if (campaign_result(c, buf)) return;
 #endif
     if (!quit_ui_dir[0]) return;
     guest_string(c, buf, name, sizeof name);
@@ -215,7 +218,7 @@ void hos_quit_ui_name(Ctx *c, uint64_t screen, uint64_t buf) {
 void hos_quit_ui_result(Ctx *c, uint64_t buf) {
     char name[32];
 #ifdef WONDER_WITH_ONLINE
-    if (campaign_result(c, buf, 0)) return;   /* (that window's buttons come only here) */
+    if (campaign_result(c, buf)) return;   /* (that window's buttons come only here) */
 #endif
     if (!quit_ui_dir[0]) return;
     if (quit_renamed) {

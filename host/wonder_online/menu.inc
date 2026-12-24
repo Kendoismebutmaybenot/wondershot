@@ -42,6 +42,12 @@ const char* picture_hint(int, int variant) {
 const char* picture_custom_only() {
     return picture_state == 2 ? nullptr : (picture_state == 1 ? "Default" : "Unavailable");
 }
+/// The rows' values as they are now: Game Rooms and Online Campaign ask how to connect too (a row's shown())
+bool online_as_it_is() {
+    WonderOnlineView view{};
+    if (auto fn = online_call(); fn && fn(WONDER_UI_GET, &view, sizeof view)) online_enabled = view.enabled, online_direct = !view.privacy;
+    return true;
+}
 TextField online_name_field{{}, 0, 0, 32, nullptr, nullptr};
 void online_profile_show() {
     refresh_picture();
@@ -70,6 +76,7 @@ MENU_MODULE(wonder_online) {
     enabled.help = "Use the network button in the game's Main Menu to create or find online rooms. Leave the current room before changing connection settings.";
     enabled.kind = menu::Kind::Toggle; enabled.value = &online_enabled; enabled.lo = 0; enabled.hi = 1;
     enabled.on_change = [](int v) { if (auto fn = online_call()) fn(WONDER_UI_ENABLE, &v, sizeof v); };
+    enabled.shown = online_as_it_is;
     page.row(std::move(enabled));
     menu::Setting name;
     auto profile = menu::tab("profile");
@@ -108,6 +115,7 @@ MENU_MODULE(wonder_online) {
     connection.kind = menu::Kind::Choice; connection.value = &online_direct; connection.lo = 0; connection.hi = 1;
     connection.choices = {"Private relay", "Direct preferred"};
     connection.on_change = [](int v) { int privacy = !v; if (auto fn = online_call()) fn(WONDER_UI_PRIVACY, &privacy, sizeof privacy); };
+    connection.shown = online_as_it_is;
     page.row(std::move(connection));
     menu::Setting status;
     status.key = "wonder_online_status"; status.label = "Connection status";

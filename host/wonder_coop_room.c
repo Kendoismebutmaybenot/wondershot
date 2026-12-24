@@ -1,8 +1,9 @@
 /* (Wondershot) Online couch co-op's rooms. https://github.com/Kendoismebutmaybenot/wondershot/issues/58
 
    A lobby is a room of the online service (host/wonder_online/transport.cpp), of a kind of its own: Local Wireless never shows
-   it, nor this one Local Wireless' rooms. Its code is the room's admission (the service keeps only a salted hash). The code's first
-   two characters are public, to find the room by; the other six are only ever tried against the service, which limits tries.
+   it, nor this one Local Wireless' rooms. Its code is the room's admission (the service keeps only a salted hash). A private code's
+   first letter is public, to find the room by; the other four (194,481 ways) are only ever tried against the service, which takes
+   6 wrong ones a minute for a room, whoever sends them.
 
    Start: the host gives each guest, over that guest's own encrypted channel, a key for the session, a token that says who it is,
    and a copy of the host's save. Every PC then starts the game again and the same moment of it is everyone's first tick. They meet
@@ -135,9 +136,8 @@ static int random_bytes(void *out, unsigned n) {
 
 /* ---- rooms: the service's NetworkInfo, as nn_wonder_ldn.c fills it */
 enum { INFO = 0x480, HOST_NODE = 0x68, AD_AT = 0x26a, PORT_LOBBY = 0xc0e0, PORT_TICKS = 0xc0e1, PORT_MEET = 0xc0e2,
-       KIND_PUBLIC = 1, KIND_PRIVATE = 2, KIND_SESSION = 3, PROTOCOL = 1 };
+       KIND_PUBLIC = 1, KIND_PRIVATE = 2, KIND_SESSION = 3, PROTOCOL = 2 };
 static const uint8_t COOP_ID[8] = {'W', 'S', 'C', 'O', 'O', 'P', 0, 1};
-static const char ALPHABET[33] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 static void secret(uint8_t out[68], const void *data, unsigned n) {   /* (a SecurityConfig: what the service admits by) */
     memset(out, 0, 68);
     out[0] = 0xc0, out[2] = (uint8_t)n, memcpy(out + 4, data, n);
@@ -162,7 +162,7 @@ static int open_room(const void *password, unsigned n, const uint8_t id[16], int
     uint8_t *ad = info + AD_AT;
     ad[0] = 16, ad[2] = (uint8_t)kind, ad[3] = PROTOCOL;
     if (kind == KIND_PUBLIC) memcpy(ad + 4, code, COOP_CODE);
-    if (kind == KIND_PRIVATE) memcpy(ad + 4, code, 2);
+    if (kind == KIND_PRIVATE) ad[4] = (uint8_t)code[0];
     if (wonder_online_publish_info(info, NULL, 0, NULL, 0)) return 1;
     wonder_online_disconnect();
     return 0;
@@ -180,7 +180,7 @@ static int find_rooms(Found *out, int cap) {
         memcpy(f->id, r + 0x10, 16);
         f->kind = ad[2], f->players = r[0x67], f->seats = r[0x66];
         memcpy(f->code, ad + 4, COOP_CODE);
-        for (int c = 0; c < COOP_CODE; c++) if (f->code[c] && !strchr(ALPHABET, f->code[c])) f->code[0] = 0;
+        for (int c = 0; c < COOP_CODE; c++) if (f->code[c] && !strchr(COOP_LETTERS, f->code[c])) f->code[0] = 0;
         for (int c = 0; c < 32; c++) f->name[c] = r[HOST_NODE + 12 + c] >= 32 && r[HOST_NODE + 12 + c] < 127 ? (char)r[HOST_NODE + 12 + c] : 0;
         f->name[27] = 0;   /* (the room list keeps this much of a name) */
     }
@@ -214,6 +214,8 @@ static uint32_t begin_sum;
 static int begin_slot, begin_players;
 static uint8_t begin_token[16];
 static int64_t start_at;
+static uint32_t mine;               /* (who this PC is in the lobby's room; another number is Local Wireless' room, which took its place) */
+static volatile int ask_connection, make_way;   /* (how to connect is asked; Local Wireless wants the connection) */
 
 static uint32_t sum32(const uint8_t *b, unsigned n) { uint32_t h = 2166136261u; for (unsigned i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u; return h; }
 static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
@@ -247,14 +249,18 @@ static void say(int phase, int says) {
     ReleaseSRWLockExclusive(&lock);
 }
 static void leave(int says) {
-    if (view.phase >= COOP_LOBBY) wonder_online_disconnect();
+    const uint32_t now = wonder_online_identity();
+    if (!now || now == mine) {   /* (never a room of Local Wireless' own) */
+        if (view.phase >= COOP_LOBBY) wonder_online_disconnect();
+        hos_wonder_online_room(0);
+    }
+    mine = 0;
     memset(guest, 0, sizeof guest), begun = 0, start_at = 0;
     AcquireSRWLockExclusive(&lock);
     view.phase = COOP_IDLE, view.is_host = view.players = view.can_start = 0, view.code[0] = 0;
     memset(view.player, 0, sizeof view.player);
     if (says >= 0) view.says = says;
     ReleaseSRWLockExclusive(&lock);
-    hos_wonder_online_room(0);
 }
 static void clean_name(char *out, const uint8_t *in) {
     int n = 0;
@@ -263,13 +269,19 @@ static void clean_name(char *out, const uint8_t *in) {
     if (!n) strcpy(out, "Player");
 }
 static void host_room(int is_public) {
+    enum { LETTERS = sizeof COOP_LETTERS - 1 };
     char code[COOP_CODE + 1] = {0};
     uint8_t r[COOP_CODE], id[16];
     say(COOP_BUSY, COOP_SAYS_NOTHING);
     hos_wonder_online_room(1);
     if (!random_bytes(r, sizeof r) || !random_bytes(id, sizeof id)) { leave(COOP_SAYS_NO_SERVICE); return; }
-    for (int i = 0; i < COOP_CODE; i++) code[i] = ALPHABET[r[i] & 31];
+    for (int i = 0; i < COOP_CODE; i++) {
+        while (r[i] >= 256 / LETTERS * LETTERS)   /* (every letter as likely) */
+            if (!random_bytes(&r[i], 1)) { leave(COOP_SAYS_NO_SERVICE); return; }
+        code[i] = COOP_LETTERS[r[i] % LETTERS];
+    }
     if (!open_room(code, COOP_CODE, id, is_public ? KIND_PUBLIC : KIND_PRIVATE, code, COOP_SEATS)) { leave(COOP_SAYS_NO_SERVICE); return; }
+    mine = wonder_online_identity();
     AcquireSRWLockExclusive(&lock);
     view.phase = COOP_LOBBY, view.is_host = 1, view.is_public = is_public, view.me = 0, view.players = 1;
     memcpy(view.code, code, sizeof code);
@@ -279,6 +291,7 @@ static void host_room(int is_public) {
 }
 static void joined(int node, const char *code) {
     if (node < 0) { leave(-node); return; }
+    mine = wonder_online_identity();
     AcquireSRWLockExclusive(&lock);
     view.phase = COOP_LOBBY, view.is_host = 0, view.is_public = 0, view.me = node, view.players = 0;
     snprintf(view.code, sizeof view.code, "%s", code);
@@ -291,7 +304,7 @@ static void join_code(const char *text) {
     for (const char *s = text; *s; s++) {
         char c = *s >= 'a' && *s <= 'z' ? (char)(*s - 32) : *s;
         if (c == ' ' || c == '-') continue;
-        if (n == COOP_CODE || !strchr(ALPHABET, c)) { say(-1, COOP_SAYS_BAD_CODE); return; }
+        if (n == COOP_CODE || c < 'A' || c > 'Z') { say(-1, COOP_SAYS_BAD_CODE); return; }
         code[n++] = c;
     }
     if (n != COOP_CODE) { say(-1, COOP_SAYS_BAD_CODE); return; }
@@ -300,12 +313,12 @@ static void join_code(const char *text) {
     Found all[32];
     const int count = find_rooms(all, 32);
     int node = count < 0 ? -COOP_SAYS_NO_SERVICE : -COOP_SAYS_NOT_FOUND, tries = 0;
-    for (int i = 0; i < count && node < 0 && tries < 3; i++) {
+    for (int i = 0; i < count && (node == -COOP_SAYS_NOT_FOUND || node == -COOP_SAYS_CLOSED) && tries < 8; i++) {
         const int whole = all[i].kind == KIND_PUBLIC;
-        if (all[i].kind == KIND_SESSION || memcmp(all[i].code, code, whole ? COOP_CODE : 2)) continue;
+        if (all[i].kind == KIND_SESSION || memcmp(all[i].code, code, whole ? COOP_CODE : 1)) continue;
         node = enter_room(all[i].id, code, COOP_CODE), tries++;
     }
-    joined(node, code);
+    joined(node == -COOP_SAYS_NOT_FOUND ? -COOP_SAYS_NO_SUCH_CODE : node, code);
 }
 static void refresh(void) {
     say(COOP_BUSY, COOP_SAYS_NOTHING);
@@ -486,7 +499,6 @@ static void take(int from, const uint8_t *m, unsigned n, int64_t now) {
         start_again();
     }
 }
-static volatile int ask_connection;   /* (asked for again, from the lobby) */
 static DWORD WINAPI lobby(LPVOID arg) {
     (void)arg;
     stamp_make();
@@ -496,6 +508,10 @@ static DWORD WINAPI lobby(LPVOID arg) {
         char text[32];
         memcpy(text, asked.text, sizeof text), asked.action = 0;
         ReleaseSRWLockExclusive(&lock);
+        if (make_way) {
+            if (view.phase >= COOP_LOBBY) forget_start(), leave(COOP_SAYS_NOTHING);
+            make_way = 0;
+        }
         const int idle = view.phase == COOP_IDLE;
         if (action == COOP_UI_RELAY || action == COOP_UI_DIRECT) {
             if (idle) wonder_profile_set_privacy(action == COOP_UI_RELAY), ask_connection = 0;
@@ -518,11 +534,22 @@ static DWORD WINAPI lobby(LPVOID arg) {
             int from, n;
             uint16_t port;
             while (view.phase >= COOP_LOBBY && (n = wonder_online_receive(m, sizeof m, PORT_LOBBY, 0xff, &from, &port)) >= 0) take(from, m, (unsigned)n, now);
-            if (wonder_online_node() < 0 && view.phase >= COOP_LOBBY) { forget_start(); leave(view.is_host ? COOP_SAYS_NO_SERVICE : COOP_SAYS_HOST_GONE); }
+            const uint32_t who = wonder_online_identity();
+            if (who && who != mine && view.phase >= COOP_LOBBY) { forget_start(); leave(COOP_SAYS_NOTHING); }
+            else if (wonder_online_node() < 0 && view.phase >= COOP_LOBBY) { forget_start(); leave(view.is_host ? COOP_SAYS_NO_SERVICE : COOP_SAYS_HOST_GONE); }
             else if (view.phase >= COOP_LOBBY) { if (view.is_host) host_step(now); else guest_step(now); }
         }
         Sleep(view.phase >= COOP_LOBBY ? 10 : 50);
     }
+}
+
+/* Local Wireless is about to use the connection (nn_wonder_ldn.c), and there is one: an open lobby is left first. Left to find out
+   by itself it said the service was gone, and closed the other's room */
+void hos_coop_make_way(void) {
+    if (session.on || view.phase == COOP_IDLE) return;
+    hos_log("wonder-coop: the lobby is left for Local Wireless");
+    make_way = 1;
+    for (int i = 0; i < 500 && make_way; i++) Sleep(10);
 }
 
 /* ---- a session's start: everyone in the room the key opens, who is who by the tokens */
@@ -632,6 +659,7 @@ void hos_coop_saved(void) {
 void hos_coop_session_begin(void) {}
 void hos_coop_saved(void) {}
 void hos_coop_bye(void) {}
+void hos_coop_make_way(void) {}
 #endif
 
 static DWORD WINAPI over(LPVOID arg) { (void)arg; start_again(); return 0; }
@@ -676,5 +704,20 @@ int wonder_coop_ui(int action, void *data, unsigned size) {
 #else
     (void)action, (void)data, (void)size;
     return 0;
+#endif
+}
+/* Online Campaign was chosen in the game's menu: how to connect is asked each time, and what was said last time is gone, but for
+   how a session ended, which is said once */
+void hos_coop_opened(void) {
+#ifdef WONDER_WITH_ONLINE
+    WonderCoopView now;
+    wonder_coop_ui(COOP_UI_VIEW, &now, sizeof now);   /* (the lobby's thread is there, and knows how the last session ended) */
+    AcquireSRWLockExclusive(&lock);
+    if (view.phase == COOP_IDLE) {
+        ask_connection = 1;
+        if (view.says != over_says) view.says = COOP_SAYS_NOTHING;
+        over_says = COOP_SAYS_NOTHING;
+    }
+    ReleaseSRWLockExclusive(&lock);
 #endif
 }

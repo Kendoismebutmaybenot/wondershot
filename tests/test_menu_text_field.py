@@ -510,6 +510,12 @@ int main() {
     CHECK(is(f, " ~Xb", 2));
     // (Enter and Esc end the edit and leave the text as it is: the menu sets it or puts it back)
     CHECK(text_edit(f, K | VK_RETURN) == kTextDone && text_edit(f, K | VK_ESCAPE) == kTextCancel && is(f, " ~Xb", 2));
+    // (a controller's letters: from X on to the next, whether the field's x is a letter of a code or a size's)
+    TextField letters{{}, 0, 0, 5, nullptr, [](const TextField&) { return "WXYZ"; }};
+    text_edit(letters, K | VK_INSERT), text_edit(letters, K | VK_UP);
+    CHECK(is(letters, "X", 0));
+    text_edit(letters, K | VK_UP);
+    CHECK(is(letters, "Y", 0));
     // (the length limit)
     TextField small;
     small.max = 5;

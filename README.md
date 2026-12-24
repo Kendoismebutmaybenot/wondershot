@@ -77,7 +77,7 @@ Update Wondershot on every PC first. To set the name other players see, open **F
 **Online Campaign**
 
 1. Save in the game. On the world map, open the Main Menu, choose the network button, then **Online Campaign**.
-2. The first time, choose how to connect. **Private relay** hides your IP address and is best for public rooms. **Direct connection** has less delay and is best for private rooms with friends, who can learn your IP address. **Connection** in the lobby changes it later.
+2. Choose how to connect. **Private relay** hides your IP address and is best for public rooms. **Direct connection** has less delay and is best for private rooms with friends, who can learn your IP address. You are asked each time, and **Connection** in the lobby changes it too.
 3. The host creates a private or public room. Everyone else joins with the room's code or from the list of public rooms.
 4. The host chooses **Start Online Campaign**. The game restarts for everyone, from the host's last save. The host then starts the game as usual: **Local Multiplayer** and the number of players are already chosen.
 

@@ -321,7 +321,8 @@ int text_edit(TextField& f, uint32_t in) {
             const int n = (int)strlen(chars), key = (int)(in & ~(uint32_t)HOS_TEXT_KEY);
             if (!n) break;
             const char c = f.caret < f.len ? f.text[f.caret] : 0;
-            const char* at = c ? strchr(chars, c == 'X' ? 'x' : c) : nullptr;
+            const char* at = c ? strchr(chars, c) : nullptr;
+            if (!at && c == 'X') at = strchr(chars, 'x');   // (a size's)
             const int next = key == VK_INSERT ? 0 : at ? ((int)(at - chars) + (key == VK_UP ? 1 : n - 1)) % n
                                                                       : key == VK_UP ? 0 : n - 1;
             if (key == VK_INSERT || f.caret == f.len) {

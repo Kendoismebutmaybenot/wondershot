@@ -27,8 +27,8 @@ int main(int argc, char **argv) {
     if (helper >= 0) return helper;
     if (argc > 1) script = argv[1];
     char out[64] = "";
-    const int r = hos_text_dialog("Join with a code", "Type the 8 letters and numbers the host sees.", argc > 2 ? argv[2] : "",
-                                  "1234567890\nQWERTYUIOP\nASDFGHJKL-\nZXCVBNM_. ", 0, 8, 0, 0, out, sizeof out);
+    const int r = hos_text_dialog("Join with a code", "Type the 5 letters the host sees.", argc > 2 ? argv[2] : "",
+                                  "1234567890\nQWERTYUIOP\nASDFGHJKL-\nZXCVBNM_. ", 0, 5, 0, 0, out, sizeof out);
     printf("result %d [%s]\n", r, out);
     return 0;
 }
