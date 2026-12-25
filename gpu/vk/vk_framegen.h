@@ -70,8 +70,18 @@ VkImageView framegen_scaled_view();   // final scale/CRT view for the existing H
 /// Native's scaled picture, else black: present_image).
 /// pq: src is the game's own HDR10 picture (Native), its PQ codes as they are at 100% contrast, else graded and written again;
 /// else the SDR picture, expanded. colour_vision: the Colour vision correction row's mode (0 Off), applied after grading
+/// world (mode 2): hdr_scene_now's
+struct HdrScene {
+    VkImageView view = VK_NULL_HANDLE;   // the picture as the tone mapper left it; null: it has no game world, all of it is menus
+    bool limit = false;                  // whether that is known (else the menus are not held to the paper white)
+};
 VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
-                     int mode, int colour_vision = 0);   // (mode: 0 SDR expanded, 1 the game's PQ, 2 Wonder's float picture)
+                     int mode, int colour_vision = 0, HdrScene world = {});   // (mode: 0 SDR expanded, 1 the game's PQ, 2 Wonder's float picture)
+/// (Wonder HDR) The picture right after the tone mapper drew the game's world into it, before the menus and the HUD go over it:
+/// kept, so that the HDR pass can hold those to the paper white. Outside a pass; from any of the replay's threads
+void hdr_scene_copy(VkCommandBuffer cmd, Texture* picture);
+HdrScene hdr_scene_now(uint32_t w);   // (at a present w wide: this frame's)
+void hdr_scene_tick();                // (each present: copies no longer made are let go)
 /// Each present: ultrawide's menus (the Insert menu's setting to the game's side, the sides blurred or black while a menu shows)
 void wide_sides_tick();
 /// Whether ultrawide's menu sides can show at all: Ultrawide with a margin and the Insert menu's setting on

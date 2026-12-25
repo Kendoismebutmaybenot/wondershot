@@ -23,6 +23,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
 layout(binding = 1, rgb10_a2) uniform writeonly image2D dst;
+layout(binding = 2) uniform sampler2D scene;   // (mode 2) the picture as the tone mapper left it, before the menus and the HUD were drawn over it
 layout(push_constant) uniform P {
     vec4 uv;          // the source's crop: x0, y0, x1, y1 (0 to 1)
     float white;      // paper white, nits
@@ -31,7 +32,8 @@ layout(push_constant) uniform P {
     float mode;       // 0 the SDR picture expanded, 1 the game's PQ picture
     float contrast;   // around mid grey: 1 none
     float exposure;   // a factor on the light: 1 none
-    float colour_vision, pad1;
+    float colour_vision;
+    float has_scene;  // (mode 2) 1: scene is this picture's; 0: it has no world, all of it is menus; 2: not known
 } pc;
 const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
 const vec3 Y2020 = vec3(0.2627, 0.6780, 0.0593);
@@ -89,12 +91,21 @@ vec3 wonder_nits(vec3 e) {
     if (cv_enabled(int(pc.colour_vision))) nits = cv_correct(nits, int(pc.colour_vision), true, 10000.0);
     return nits;
 }
+/// The menus and the HUD are SDR: light they add (a glow, a pattern drawn over a button) stops at the picture's white, as it does
+/// in the 8-bit window HDR off has. Only the game world's own highlights are above it, so a pixel is never brighter than white
+/// or than the world was there. What shows through a see-through menu is under that already and stays as it is
+vec3 wonder_menus_sdr(vec3 e, vec2 at) {
+    if (pc.has_scene > 1.5) return e;
+    const vec3 world = pc.has_scene > 0.5 ? textureLod(scene, at, 0.0).rgb : vec3(0.0);
+    return min(e, max(world, vec3(1.0)));
+}
 void main() {
     const ivec2 size = imageSize(dst);
     const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
     if (at.x >= size.x || at.y >= size.y) return;
     const vec2 t = (vec2(at) + 0.5) / vec2(size);
-    const vec3 c = textureLod(src, mix(pc.uv.xy, pc.uv.zw, t), 0.0).rgb;
+    const vec2 from = mix(pc.uv.xy, pc.uv.zw, t);
+    const vec3 c = textureLod(src, from, 0.0).rgb;
     // (Wondershot live HDR) Plain SDR-in-HDR handover frame: sRGB at the paper white, no expansion, no grade.
     if (pc.mode >= 2.5) {
         const vec3 lin = srgb_to_linear(clamp(c, 0.0, 1.0));
@@ -106,7 +117,7 @@ void main() {
     }
     // Native, ungraded and correction off: preserve the game's PQ codes.
     if (pc.mode >= 1.5) {   // (Wonder build) the float window picture: SuperWonders' hdr_present.frag, then BT.2020 PQ
-        imageStore(dst, at, vec4(pq(wonder_nits(c)), 1.0));
+        imageStore(dst, at, vec4(pq(wonder_nits(wonder_menus_sdr(c, from))), 1.0));
         return;
     }
     if (pc.mode >= 0.5 && pc.mode < 1.5 && pc.contrast == 1.0 && pc.exposure == 1.0 && !cv_enabled(int(pc.colour_vision))) {

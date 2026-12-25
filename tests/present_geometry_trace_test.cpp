@@ -67,7 +67,9 @@ void vkCmdClearColorImage(int, VkImage, int, const VkClearColorValue*, int, cons
 void image_barrier(int, VkImage, int, int) {}
 void full_barrier(int) {}
 VkImageView framegen_scaled_view() { return 19; }
-VkImage framegen_hdr(int, VkImageView, uint32_t, uint32_t, const int*, uint32_t, uint32_t, int input_mode, int colour = 0) {
+struct HdrScene { VkImageView view = 0; bool limit = false; };
+HdrScene hdr_scene_now(uint32_t) { return {}; }
+VkImage framegen_hdr(int, VkImageView, uint32_t, uint32_t, const int*, uint32_t, uint32_t, int input_mode, int colour = 0, HdrScene = {}) {
     hdr_input_mode = input_mode;
     hdr_colour = colour;
     ++hdr_calls;

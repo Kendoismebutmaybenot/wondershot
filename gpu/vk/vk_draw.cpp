@@ -58,7 +58,7 @@
 #include "wonder_shape_replay.h"
 #include "vk_dlss.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
-#include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark)
+#include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark; hdr_scene_copy)
 #include "vk_fsr3fi.h"     // (frames_wanted)
 #include "vk_fsr3.h"          // (AMD FSR 3.1 in the gameplay upscale's place)
 #include "vk_fsr3_inputs.h"
@@ -10330,6 +10330,20 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                      d.indirect ? " indirect" : "", d.count);
         }
     }
+    // (Wonder HDR) the tone mapper puts the game's world into the float picture; the menus and the HUD are drawn over it after this.
+    // First here, so that it runs last, once the queries below have ended inside the pass
+    struct SceneCopy {
+        VkCommandBuffer cmd;
+        const Pass& ps;
+        bool on;
+        ~SceneCopy() {
+            if (!on) return;
+            Texture* picture = ps.tex[0];
+            end_pass(cmd);
+            hdr_scene_copy(cmd, picture);
+        }
+    } scene_copy{cmd, ps, tone && wonder_hdr_programs_on() && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && ps.tex[0] &&
+                              !ps.level[0] && !ps.layer[0]};
     StatsQuery stats_query(cmd, p, d);   // (EvilOOT, RX_VK_DRAW_STATS)
     OccGuard occ(cmd, d);   // (longshot: after stats_query, so it ends first, inside the pass; begun by occ.issue())
     if (stats_frame_now() && stats_prog_wanted(code_key(p))) {   // (and the wanted programs' buffers: a mesh draw's stages, fragment)

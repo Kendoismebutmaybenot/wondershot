@@ -1378,7 +1378,7 @@ VkImageView framegen_scaled_view() { return scale.output_view; }
 /// Native's scaled picture, else black).
 /// src is the SDR picture, expanded, or with pq the game's own HDR10 picture (Native); either graded by the HDR contrast row
 VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
-                     int mode, int colour_vision) {
+                     int mode, int colour_vision, HdrScene world) {
     if (!src || !sw || !sh || !dw || !dh) return VK_NULL_HANDLE;
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     if (!source.w || !source.h) return VK_NULL_HANDLE;
@@ -1386,7 +1386,7 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         hdr.init = hdr.failed = true;
         const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         if (dev.push_descriptor && vkCmdPushDescriptorSetKHR && init_scale() &&
-            make_pipe(hdr.pipe, BUILTIN_SPV_ARGS(HDR_ENCODE_COMP_SPV), {S, I}, 48))
+            make_pipe(hdr.pipe, BUILTIN_SPV_ARGS(HDR_ENCODE_COMP_SPV), {S, I, S}, 48))
             hdr.failed = false;
         else
             logf("vk: HDR: the HDR pass could not be made: SDR");
@@ -1410,16 +1410,17 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     }
     const float x0 = source.x / (float)sw, y0 = source.y / (float)sh;
     const float x1 = (source.x + source.w) / (float)sw, y1 = (source.y + source.h) / (float)sh;
-    // (hdr_encode.comp's push constants: the crop, paper white, peak, knee, mode, contrast, exposure (1: none), colour vision mode, pad)
+    // (hdr_encode.comp's push constants: the crop, paper white, peak, knee, mode, contrast, exposure (1: none), colour vision mode,
+    // 0 no world in the picture, 1 scene is its world, 2 the menus not told apart)
     // (mode 2, Wonder HDR: knee = Highlight start, contrast = the highlights' gain (SW1 nvn_hdr.cpp kGainAt100 2 at 100%),
     // exposure = the SDR part's gamma (0: sRGB as it is); the scene's own grading is done in the tone mapper)
     const bool wonder = mode == 2;
     static const float kSdrGamma[3] = {0.0f, 2.2f, 2.4f};
-    const struct { float uv[4]; float white, peak, knee, mode, contrast, exposure, colour_vision, pad1; } pc{
+    const struct { float uv[4]; float white, peak, knee, mode, contrast, exposure, colour_vision, has_scene; } pc{
         {x0, y0, x1, y1}, (float)std::clamp(opts.hdr_white, 80, 500), (float)std::clamp(opts.hdr_peak, 400, 10000),
         wonder ? std::clamp(opts.hdr_highlight_start, 50, 150) / 100.0f : 0.6f, (float)mode,
         wonder ? 2.0f * std::clamp(opts.hdr_highlights, 0, 500) / 100.0f : 1.0f,
-        wonder ? kSdrGamma[std::clamp(opts.hdr_sdr_gamma, 0, 2)] : 1.0f, (float)colour_vision, 0.0f};
+        wonder ? kSdrGamma[std::clamp(opts.hdr_sdr_gamma, 0, 2)] : 1.0f, (float)colour_vision, !wonder || !world.limit ? 2.0f : world.view ? 1.0f : 0.0f};
     {   // (what the HDR pass is given, said when it changes: mode, paper white, peak, knee, contrast, exposure (Wonder: the SDR EOTF))
         static float said[6] = {-1, -1, -1, -1, -1, -1};
         const float now[6] = {pc.mode, pc.white, pc.peak, pc.knee, pc.contrast, pc.exposure};
@@ -1429,8 +1430,103 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                  now[3], now[4], now[5]);
         }
     }
-    pass(cmd, hdr.pipe, {{src, scale.linear}, {hdr.out.view, VK_NULL_HANDLE}}, dw, dh, &pc, sizeof pc);
+    pass(cmd, hdr.pipe, {{src, scale.linear}, {hdr.out.view, VK_NULL_HANDLE}, {wonder && world.view ? world.view : src, scale.linear}}, dw, dh,
+         &pc, sizeof pc);
     return hdr.out.image;
+}
+
+// (Wonder HDR) The game draws its menus and its HUD into the float picture its world is in already, after the tone mapper. The
+// 8-bit window HDR off has cuts what they add past white; the float one keeps it, and the HDR pass took it for highlights: the
+// pattern on a selected button shone at five times the paper white. So the picture is kept as the tone mapper left it, and the
+// pass takes only the world's own light above white. A menu with no world under it (the Main Menu) has no tone mapper: all SDR.
+namespace {
+struct HdrScenes {
+    std::mutex mu;   // (hdr_scene_copy is called from the replay's workers)
+    struct Scene {
+        VkImage picture = VK_NULL_HANDLE;   // (what the tone mapper drew into: told apart by it alone, never read through it)
+        Img copy;
+        uint32_t w = 0, h = 0;
+        uint64_t used = 0;   // (the frame it was copied in last)
+    };
+    std::vector<Scene> scenes;
+    struct Dead {
+        uint64_t frame, value;
+        Img img;
+    };
+    std::vector<Dead> dead;   // (freed once the GPU is past them)
+    bool failed = false;
+} hdr_scenes;
+
+void hdr_scene_retire(Img& i) {
+    if (i.image) hdr_scenes.dead.push_back({texture_frame_no(), vk_retirement_value(), i});
+    i = {};
+}
+} // namespace
+
+void hdr_scene_copy(VkCommandBuffer cmd, Texture* picture) {
+    if (!picture || !picture->image || picture->samples != VK_SAMPLE_COUNT_1_BIT || picture->type != VK_IMAGE_TYPE_2D) return;
+    std::lock_guard lk(hdr_scenes.mu);
+    if (hdr_scenes.failed) return;
+    auto it = std::find_if(hdr_scenes.scenes.begin(), hdr_scenes.scenes.end(),
+                           [&](const HdrScenes::Scene& s) { return s.picture == picture->image; });
+    if (it == hdr_scenes.scenes.end()) it = hdr_scenes.scenes.insert(it, HdrScenes::Scene{picture->image});
+    HdrScenes::Scene& s = *it;
+    if (s.w != picture->width || s.h != picture->height) hdr_scene_retire(s.copy);
+    if (!s.copy.image) {
+        // (the picture's format as the game has it: its image may be shared with, and made in, another of the same 32 bits)
+        if (!make_img(s.copy, picture->width, picture->height, VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+            drop_img(s.copy);
+            hdr_scenes.scenes.erase(it);
+            hdr_scenes.failed = true;
+            logf("vk: HDR: the world's copy (%ux%u) was not made: the menus are not kept at the paper white", picture->width,
+                 picture->height);
+            return;
+        }
+        s.w = picture->width, s.h = picture->height;
+        to_general(cmd, s.copy.image);
+        logf("vk: HDR: the menus kept at the paper white: a copy of the world's picture, %ux%u", s.w, s.h);
+    }
+    full_barrier(cmd);   // (the tone mapper's writes; and the last present's HDR pass, which read this copy)
+    const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                        {s.w, s.h, 1}};
+    vkCmdCopyImage(cmd, picture->image, VK_IMAGE_LAYOUT_GENERAL, s.copy.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    full_barrier(cmd);   // (before the game draws its menus into the picture)
+    s.used = texture_frame_no();
+}
+
+void hdr_scene_tick() {
+    std::lock_guard lk(hdr_scenes.mu);
+    const uint64_t now = texture_frame_no(), done = vk_timeline_completed();
+    for (size_t i = 0; i < hdr_scenes.scenes.size();) {
+        if (now > hdr_scenes.scenes[i].used + 600) {   // (HDR turned off, or the picture made again at another size)
+            hdr_scene_retire(hdr_scenes.scenes[i].copy);
+            hdr_scenes.scenes.erase(hdr_scenes.scenes.begin() + (ptrdiff_t)i);
+        } else {
+            i++;
+        }
+    }
+    for (size_t i = 0; i < hdr_scenes.dead.size();) {
+        HdrScenes::Dead& d = hdr_scenes.dead[i];
+        if (now - d.frame > 4 && d.value && done >= d.value) {
+            drop_img(d.img);
+            d = hdr_scenes.dead.back();
+            hdr_scenes.dead.pop_back();
+        } else {
+            i++;
+        }
+    }
+}
+
+HdrScene hdr_scene_now(uint32_t w) {
+    std::lock_guard lk(hdr_scenes.mu);
+    if (hdr_scenes.failed) return {VK_NULL_HANDLE, false};
+    const uint64_t now = texture_frame_no();
+    const HdrScenes::Scene* best = nullptr;
+    // (this frame's or the one before's: the replay's workers may count a frame ahead. Not a small picture the game tone maps too)
+    for (const HdrScenes::Scene& s : hdr_scenes.scenes)
+        if (s.used + 2 > now && s.w * 2 >= w && (!best || s.w > best->w)) best = &s;
+    return {best ? best->copy.view : VK_NULL_HANDLE, true};
 }
 
 VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index) {

@@ -76,6 +76,39 @@ def glsl_functions(text, names, consts):
     return out
 
 
+def check_wonder_menus():
+    """Wonder's menus and HUD are held to the picture's white, the game world's highlights are not (mode 2): the shader's own
+    limit, run in Python, and where the world's copy is taken and handed over"""
+    text = (SHADERS / "hdr_encode.comp").read_text(encoding="utf-8")
+    body = function(text, "vec3 wonder_menus_sdr(vec3 e, vec2 at) {")
+    for line in ("const vec3 world = pc.has_scene > 0.5 ? textureLod(scene, at, 0.0).rgb : vec3(0.0);",
+                 "return min(e, max(world, vec3(1.0)));"):
+        if line not in body:
+            sys.exit("FAIL: hdr_encode.comp's wonder_menus_sdr is not what this check runs: %s" % line)
+
+    def shown(e, world):   # (one channel; world None: no game world in the picture)
+        return min(e, max(world or 0.0, 1.0))
+    for e, world, want, what in (
+            (1.3, 0.2, 1.0, "a pattern added over a button shines past white"),
+            (1.3, None, 1.0, "a menu with no world behind it shines past white"),
+            (0.6, 0.2, 0.6, "a menu's plain colour changed"),
+            (1.8, 1.8, 1.8, "the world's highlight is cut"),
+            (0.9, 1.8, 0.9, "a see-through menu over a highlight changed"),
+            (2.1, 1.8, 1.8, "a glow over a highlight outshines it")):
+        if shown(e, world) != want:
+            sys.exit("FAIL: Wonder HDR: " + what)
+    draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
+    at = draw.find("struct SceneCopy {")
+    hook = draw[at:at + 900]
+    if at < 0 or "scene_copy{cmd, ps, tone && wonder_hdr_programs_on()" not in hook or not 0 < hook.find("end_pass(cmd);") < hook.find("hdr_scene_copy(cmd, picture);"):
+        sys.exit("FAIL: the world's picture is not copied after the tone mapper, outside its pass")
+    if not at < draw.find("StatsQuery stats_query(cmd, p, d);", at) < draw.find("OccGuard occ(cmd, d);", at):
+        sys.exit("FAIL: the copy would end the pass with the draw's queries still open in it")
+    replay = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
+    if "wonder_hdr ? hdr_scene_now(sw) : HdrScene{}" not in replay or "hdr_scene_tick();" not in replay:
+        sys.exit("FAIL: the HDR pass is not given the world's picture")
+
+
 def check_grading():
     # (the row: 50 to 200%, 100% (none) out of the box, kept in the options file as hdr_contrast, its name's key)
     menu = (VK / "menu" / "hdr.cpp").read_text(encoding="utf-8")   # (the HDR rows' module, #1633)
@@ -90,13 +123,13 @@ def check_grading():
     shader = [n.strip() for decl in block.split(";") if decl.strip() for n in decl.split(None, 1)[1].split(",")]
     hdr = function((VK / "vk_framegen.cpp").read_text(encoding="utf-8"), "VkImage framegen_hdr(")
     pushed = re.search(r"const struct \{ float uv\[4\]; float ([^;]*); \} pc", hdr)
-    if shader != ["uv", "white", "peak", "knee", "mode", "contrast", "exposure", "colour_vision", "pad1"] or not pushed or \
-            [n.strip() for n in pushed.group(1).split(",")] != shader[1:] or "{S, I}, 48)" not in hdr:
+    if shader != ["uv", "white", "peak", "knee", "mode", "contrast", "exposure", "colour_vision", "has_scene"] or not pushed or \
+            [n.strip() for n in pushed.group(1).split(",")] != shader[1:] or "{S, I, S}, 48)" not in hdr:
         sys.exit("FAIL: hdr_encode.comp's push constants %s are not the 48 bytes framegen_hdr pushes" % shader)
     main = text[text.index("void main()"):]
     # (Native at 100% contrast and exposure 1: the game's PQ codes written as they are, before any decode or encode)
     wonder = main.index("if (pc.mode >= 1.5)")
-    if "imageStore(dst, at, vec4(pq(wonder_nits(c)), 1.0));\n        return;" not in main[wonder:wonder + 200]:
+    if "imageStore(dst, at, vec4(pq(wonder_nits(wonder_menus_sdr(c, from))), 1.0));\n        return;" not in main[wonder:wonder + 240]:
         sys.exit("FAIL: Wonder's linear float picture does not get its own PQ conversion")
     through = main.index("if (pc.mode >= 0.5 && pc.mode < 1.5 && pc.contrast == 1.0 && pc.exposure == 1.0 && !cv_enabled(int(pc.colour_vision))) {")
     if "imageStore(dst, at, vec4(c, 1.0));\n        return;" not in main[through:through + 200] or \
@@ -244,6 +277,7 @@ def check_dlss():
 a = argparse.ArgumentParser()
 a.add_argument("--glslang")
 args = a.parse_args()
+check_wonder_menus()
 src = (SHADERS / "hdr_encode.comp").read_bytes()
 header = (SHADERS / "hdr_encode_comp_spv.h").read_text()
 first = header.splitlines()[0]

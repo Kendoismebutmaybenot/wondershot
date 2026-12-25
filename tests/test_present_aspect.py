@@ -91,8 +91,10 @@ void vkCmdClearColorImage(int, VkImage, int, const VkClearColorValue* color, int
 void image_barrier(int, VkImage, int, int) { ++barriers; }
 void full_barrier(int) { ++hdr_barriers; }
 VkImageView framegen_scaled_view() { return 117; }
-VkImage framegen_hdr(int, VkImageView view, uint32_t, uint32_t, const int* crop, uint32_t w, uint32_t h, int mode, int colour = 0) {
-    CHECK(colour == 0);
+struct HdrScene { VkImageView view = 0; bool limit = false; };
+HdrScene hdr_scene_now(uint32_t) { return {5, true}; }
+VkImage framegen_hdr(int, VkImageView view, uint32_t, uint32_t, const int* crop, uint32_t w, uint32_t h, int mode, int colour = 0, HdrScene world = {}) {
+    CHECK(colour == 0 && world.limit == present_wonder_hdr.load());   // (Wonder's picture alone has its menus held to white)
     CHECK(view == (filtered ? 117u : 7u) &&
           mode == (present_wonder_hdr.load() ? 2 : present_native_pq.load() ? 1 : menu_hdr_running() == 1 ? 0 : 3));
     if (filtered) CHECK(crop == nullptr);

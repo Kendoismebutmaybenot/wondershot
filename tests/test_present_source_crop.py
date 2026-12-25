@@ -39,6 +39,11 @@ def main():
         call = "framegen_hdr(nullptr, 1, sw, sh, crop, 1920, 1080, false)"
         assert call in template
         template = template.replace(call, call[:-1] + ", 0)")
+    if "HdrScene world" in hdr[:hdr.index("{")]:   # (Wonder's picture before its menus: the header's, none here)
+        header = (a.source / "gpu/vk/vk_framegen.h").read_text(encoding="utf-8")
+        structs = header[header.index("struct HdrScene {"):header.index("VkImage framegen_hdr(")] + structs
+        assert ", false, 0)" in template
+        template = template.replace(", false, 0)", ", false, 0, {})")
     fixture = template.replace("/* ACTUAL_STATE */", structs).replace("/* ACTUAL_FUNCTIONS */", functions)
     with tempfile.TemporaryDirectory(prefix="present-source-crop-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"

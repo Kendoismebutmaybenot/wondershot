@@ -5572,6 +5572,7 @@ void do_present(const nvn_tex* t, const int crop_in[4], uint64_t native_generati
         // even on the last handover frame after HDR was turned off; an SDR window on an HDR10 chain is plain SDR-in-HDR mode 3)
         present_wonder_hdr.store(tex && dev.hdr && shown_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32,
                                  std::memory_order_relaxed);
+        hdr_scene_tick();
         {   // (the presented picture's format, the game's and its image's, and the HDR path it takes, said when any of them
             // changes: what an HDR report needs)
             static int64_t said = -1;
@@ -6742,7 +6743,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     const bool correct_sdr = src && !dev.hdr && colour_vision::enabled(colour);
     const VkImage hdr_image = dev.hdr && src && view
         ? (scaled ? framegen_hdr(f.cmd, framegen_scaled_view(), rect.w, rect.h, nullptr, rect.w, rect.h, hdr_mode, colour)
-                  : framegen_hdr(f.cmd, view, sw, sh, crop, rect.w, rect.h, hdr_mode, colour))
+                  : framegen_hdr(f.cmd, view, sw, sh, crop, rect.w, rect.h, hdr_mode, colour,
+                                 wonder_hdr ? hdr_scene_now(sw) : HdrScene{}))
         : VK_NULL_HANDLE;
     const bool corrected = correct_sdr && index < dev.swap_views.size() && colour_vision_sdr(
         f.cmd, scaled ? framegen_scaled_view() : view, scaled ? rect.w : sw, scaled ? rect.h : sh,
