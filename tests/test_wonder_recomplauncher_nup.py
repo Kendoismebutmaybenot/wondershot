@@ -105,6 +105,10 @@ class ArchiveTests(LauncherFixture):
         heap.parent.mkdir(parents=True)
         heap.touch()
         self.prepare("v1", with_input=True)
+        work = self.data / "cache/build"
+        self.assertTrue(os.path.samefile(self.out / "romfs/base", work / "launcher-source/romfs/base"))
+        self.assertTrue(os.path.samefile(self.out / "dlc/addon", work / "launcher-source/dlc/romfs/addon"))
+        self.assertFalse(os.path.samefile(self.out / "romfs/base", self.game / "romfs/base"))
         self.play()
         self.game.rename(self.game.with_name("Removed"))
         self.prepare("v2")
@@ -117,6 +121,46 @@ class ArchiveTests(LauncherFixture):
         self.assertEqual((self.out / "romfs/base").read_text(), "romfs/base")
         self.assertEqual((self.out / "dlc/addon").read_text(), "dlc/romfs/addon")
         self.play()
+
+    def test_standalone_extracted_nup_copy_shares_private_cache(self):
+        import shutil
+        work = self.out / "build-workspace"
+        shutil.copytree(self.data / "cache/build/sa", work / "sa")
+        wonder.build(str(self.game), str(self.out), str(work), str(self.tools), 1, files="copy")
+        dump, = work.glob("dump-*")
+        self.assertTrue(os.path.samefile(self.out / "romfs" / fixture.HEAP, dump / "romfs" / fixture.HEAP))
+        # The original archive is unaffected and both paths remain readable.
+        self.assertTrue(self.game.is_file())
+        self.assertEqual((self.out / "romfs" / fixture.HEAP).read_bytes(),
+                         (dump / "romfs" / fixture.HEAP).read_bytes())
+
+    def test_standalone_shared_workspace_keeps_independent_copies(self):
+        work = self.data / "cache/build"
+        wonder.build(str(self.game), str(self.out), str(work), str(self.tools), 1, files="copy")
+        dump, = work.glob("dump-*")
+        self.assertFalse(os.path.samefile(self.out / "romfs" / fixture.HEAP, dump / "romfs" / fixture.HEAP))
+        self.assertEqual((self.out / "romfs" / fixture.HEAP).read_bytes(),
+                         (dump / "romfs" / fixture.HEAP).read_bytes())
+
+    def test_selected_extracted_source_junction_works_independently(self):
+        self.game = self.game.with_suffix("")
+        (self.game / "exefs/main").write_bytes(fixture.module())
+        heap = self.game / "romfs" / fixture.HEAP
+        heap.parent.mkdir(parents=True)
+        heap.touch()
+        selected = self.game.with_name("Selected Source")
+        self.assertTrue(wonder.junction(str(selected), str(self.game)))
+        wonder.build(str(selected), str(self.out), str(self.data / "cache/build"), str(self.tools), 1, files="copy")
+        self.assertFalse(os.path.samefile(self.out / "romfs/base", self.game / "romfs/base"))
+        self.assertEqual((self.out / "romfs/base").read_bytes(), (self.game / "romfs/base").read_bytes())
+
+    def test_redirected_external_workspace_falls_back_to_independent_copy(self):
+        actual = self.data / "cache/build"
+        selected = self.data / "redirected-work"
+        self.assertTrue(wonder.junction(str(selected), str(actual)))
+        wonder.build(str(self.game), str(self.out), str(selected), str(self.tools), 1, files="copy")
+        dump, = actual.glob("dump-*")
+        self.assertFalse(os.path.samefile(self.out / "romfs" / fixture.HEAP, dump / "romfs" / fixture.HEAP))
 
     def test_manifest_requires_original(self):
         self.assertFalse(self.manifest["prepare"]["keeps_copy"])

@@ -44,8 +44,9 @@ class LauncherFixture(unittest.TestCase):
         with patch("sys.argv", ["make_wonder.py", *args, "--tools", str(self.tools)]):
             return wonder.main()
 
-    def fake_build(self, game, out, work, tools, jobs, *, files, dlss, fsr4=False):
+    def fake_build(self, game, out, work, tools, jobs, *, files, dlss, fsr4=False, private_copy=False):
         self.assertEqual(files, "copy")
+        self.assertTrue(private_copy)
         self.assertEqual(Path(game, "exefs/main").read_text(), "exefs/main")
         self.assertEqual(Path(game, "dlc/romfs/addon").read_text(), "dlc/romfs/addon")
         self.assertFalse(self.marker.exists())

@@ -749,7 +749,7 @@ public partial class MainWindow : Window
                 "dump" => "Reading your game's files. They stay on your PC.",
                 "lift" => "Translating the game's code. This is the long part.",
                 "compile" => "Compiling it for your PC.",
-                "files" => "Copying your game's romfs and dlc into the folder. A few minutes, and several GB.",
+                "files" => "Placing your game's ROMFS and DLC into the folder, sharing private extracted data where possible.",
                 "layer" => "Your dump keeps the Switch 2 Edition's files in its add-on: they go over the romfs in the game folder. Your dump is not changed.",
                 "assemble" => "Putting the game folder together.",
                 "hdr" => "Preparing HDR overrides from your game.",

@@ -36,9 +36,11 @@ own line of stdout:
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1015,7 +1017,7 @@ def install_fsr4(runtime, out):
         fail("Could not install AMD FSR 4 beside the game executable: %s" % exc)
 
 
-def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False):
+def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, *, private_copy=False):
     t0 = time.time()
     GAME_PATH[0] = game
     stage("tools", "Getting the build tools")
@@ -1029,15 +1031,28 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False):
         direct = DirectSource(game, out)
         exefs, romfs, dlc = direct.exefs(work), os.path.join(out, "romfs"), None
     elif os.path.isdir(game):
-        exefs, romfs, dlc = dump_folders(game)
+        if not private_copy and (within(game, out) or within(out, game)):
+            fail("Keep the original extracted game folder and installation in separate folders.")
+        # The player may explicitly select an ordinary source-folder
+        # symlink/junction. Resolve that selected root for read-only access,
+        # but never follow redirection inside its asset tree.
+        exefs, romfs, dlc = dump_folders(game if private_copy else os.path.realpath(game))
         if not exefs or not romfs:
             fail("The folder %s has no exefs and romfs folders." % game)
         stage("dump", "Reading your game's files")
     else:
         dump = nup_dump(game, work)
-        exefs, romfs, dlc = dump_folders(dump)
+        private_copy = within(work, out) and unredirected(work) and within(dump, work) and unredirected(dump)
+        exefs, romfs, dlc = dump_folders(dump if private_copy else os.path.realpath(dump))
         if not exefs or not romfs:
             fail("The .nup held no exefs and romfs: is it the game's base package?")
+    # A private backing is managed, not a second writable copy. Validate it
+    # before using game code or linking any files, including later updates
+    # for which Easy Setup no longer has the selected original folder.
+    source_hashes = private_asset_hashes(exefs, romfs, dlc) if private_copy and files == "copy" else {}
+    if source_hashes:
+        validate_private_assets(game if os.path.isdir(game) else dump, source_hashes,
+                                archive=None if os.path.isdir(game) else game)
     check_modules(exefs)
     bid = module_id(os.path.join(exefs, "main")) or ""
     if not bid.startswith(SUPPORTED_BUILD):
@@ -1051,9 +1066,23 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False):
     progress("dump", 1.0)
     pairs = [(src, os.path.join(out, name)) for name, src in (("romfs", romfs), ("dlc", dlc))
              if src and not direct and not (layered and name == "romfs")]
-    if files == "copy" or layered:
-        check_space(out, pairs if files == "copy" else [],
-                    layer_space(os.path.join(out, "romfs"), romfs, dlc, files) if layered else 0)
+    # Only Builder-owned extractions/private Easy Setup sources may share disk blocks.
+    # A user's external extracted folder must still get a genuinely independent copy.
+    share_private = (files == "copy" and private_copy and not direct
+                     and all(within(src, work) and unredirected(src)
+                             and hard_links_available(out, src) for src in (romfs, dlc) if src))
+    if files == "copy":
+        assets = {}
+        for src, dst in pairs:
+            assets.update(copy_sources(src, dst))
+        if layered:
+            assets.update({os.path.join(lp(os.path.join(out, "romfs")), rel): src
+                           for rel, src in layer_plan(romfs, dlc).items()})
+        copy_assets = plan_assets(out, assets, [os.path.join(out, n) for n in ("romfs", "dlc")],
+                                  share_private, source_hashes)
+        check_asset_space(out, copy_assets)
+    elif layered:
+        check_space(out, [], layer_space(os.path.join(out, "romfs"), romfs, dlc, files))
 
     env = tool_env(tools, work, exefs, romfs)
     # Ignore ambient developer flags. The optional provider is selected by the user.
@@ -1082,11 +1111,11 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False):
     # the folder
     stage("assemble", "Putting your game folder together")
     if files == "copy":
-        stage("files", "Copying your game's files into the folder")
-        copy_game_files(out, pairs)
-    if layered:
+        stage("files", "Placing your game's files into the folder")
+        apply_assets(copy_assets)
+    if layered and files != "copy":
         stage("layer", "Putting the Switch 2 Edition's files over your romfs")
-        layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy")
+        layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy", share_private=share_private)
     assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk)
     if direct:
         direct.nup.f.close()  # The remaining steps open the finished indexes themselves.
@@ -1135,7 +1164,7 @@ def is_link(path):
     return os.path.islink(path) or os.path.isjunction(path)
 
 
-def copy_plan(src, dst):
+def copy_plan(src, dst, include_current=False):
     """[(source file, its copy, size)] still to copy from src into dst: a file there of the same size and not older is kept, so
     a build again copies what changed (and a stopped copy goes on where it was)"""
     todo = []
@@ -1147,7 +1176,7 @@ def copy_plan(src, dst):
             t = os.path.join(lp(dst), n if rel == "." else os.path.join(rel, n))
             try:
                 st = os.stat(f)
-                if not linked and os.path.isfile(t) and os.stat(t).st_size == st.st_size and os.stat(t).st_mtime >= st.st_mtime - 2:
+                if not include_current and not linked and os.path.isfile(t) and os.stat(t).st_size == st.st_size and os.stat(t).st_mtime >= st.st_mtime - 2:
                     continue
                 todo.append((f, t, st.st_size))
             except OSError:
@@ -1176,10 +1205,8 @@ def layer_plan(base, addon):
     plan = {}
     for root in (base, addon):
         top = lp(root)
-        for folder, _, names in os.walk(top):
-            rel = os.path.relpath(folder, top)
-            for n in names:
-                plan[n if rel == "." else os.path.join(rel, n)] = os.path.join(folder, n)
+        for path in files_under(top):
+            plan[os.path.relpath(path, top)] = path
     return plan
 
 
@@ -1189,6 +1216,342 @@ def can_hard_link(dst, *sources):
         return all(os.stat(src).st_dev == dev for src in sources)
     except OSError:
         return False
+
+
+def unredirected(path):
+    """Refuse sharing through a symlink/junction, including one in a parent directory."""
+    def normalized(p):
+        p = os.path.normcase(os.path.abspath(p))
+        return p.removeprefix("\\\\?\\") if not LINUX else p
+    return normalized(path) == normalized(os.path.realpath(path)) and not is_link(path)
+
+
+def hard_links_available(out, source):
+    """Probe only disposable files, never a real game asset or its attributes."""
+    if not can_hard_link(out, source) or not unredirected(source) or not unredirected(existing_parent(out)):
+        return False
+    try:
+        with tempfile.TemporaryDirectory(prefix="wondershot-link-", dir=lp(source)) as src, \
+                tempfile.TemporaryDirectory(prefix="wondershot-link-", dir=lp(existing_parent(out))) as dst:
+            probe = os.path.join(src, "probe")
+            with open(probe, "wb") as f:
+                f.write(b"link")
+            os.link(probe, os.path.join(dst, "probe"))
+        return True
+    except OSError:
+        return False
+
+
+ASSET_MANIFEST = ".wondershot-assets-v1.json"
+SOURCE_MANIFEST = ".wondershot-source-v1.json"
+
+
+def guard_path(path, *, directory=False):
+    """Reject redirection, including every parent and Windows reparse points."""
+    p = lp(path)
+    if not unredirected(p):
+        fail("A game asset path is redirected: %s. Move the link/junction out of the game folder and retry." % p)
+    if os.path.lexists(p):
+        info = os.lstat(p)
+        flags = getattr(info, "st_file_attributes", 0)
+        if (flags & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+                or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))):
+            fail("Unexpected game asset path: %s. Move it out of the game folder and retry." % p)
+
+
+def digest_file(path):
+    guard_path(path)
+    hasher = hashlib.sha256()
+    with open(lp(path), "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
+def files_under(root):
+    """Enumerate files without ever walking any symlink or junction."""
+    guard_path(root, directory=True)
+    for folder, dirs, names in os.walk(lp(root)):
+        for name in dirs:
+            guard_path(os.path.join(folder, name), directory=True)
+        for name in names:
+            path = os.path.join(folder, name)
+            guard_path(path)
+            yield path
+
+
+def asset_key(path):
+    return os.path.normcase(lp(path).removeprefix("\\\\?\\"))
+
+
+def asset_rel(path, root):
+    return os.path.relpath(asset_key(path), asset_key(root)).replace(os.sep, "/")
+
+
+def copy_sources(src, dst):
+    return {os.path.join(lp(dst), os.path.relpath(f, lp(src))): f for f in files_under(src)}
+
+
+def private_asset_hashes(exefs, romfs, dlc):
+    return {asset_key(f): digest_file(f) for root in (exefs, romfs, dlc) if root for f in files_under(root)}
+
+
+def read_asset_manifest(path):
+    if not os.path.lexists(lp(path)):
+        return None
+    guard_path(path)
+    try:
+        with open(lp(path), encoding="utf-8") as f:
+            value = json.load(f)
+        if not isinstance(value, dict):
+            raise ValueError("expected an object")
+        return value
+    except (OSError, ValueError) as exc:
+        fail("Could not verify managed game assets (%s): %s. Keep the existing files and select a clean build folder." %
+             (path, exc))
+
+
+def write_asset_manifest(path, value):
+    guard_path(path)
+    os.makedirs(os.path.dirname(lp(path)), exist_ok=True)
+    fd, pending = tempfile.mkstemp(prefix=".wondershot-assets-", suffix=".tmp", dir=os.path.dirname(lp(path)))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(value, f, sort_keys=True, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(pending, lp(path))
+    finally:
+        if os.path.lexists(pending):
+            os.unlink(pending)
+
+
+def verify_nup_assets(archive, root, digests):
+    """Certify a legacy extraction against the original, without a second extraction."""
+    n = nup_tools()
+    package = n.Nup(archive)
+    try:
+        title, addon = n.wonder_titles(package)
+        descriptions = {id(rec): detail[0] for rec, detail in zip(package.files, package.file_details)}
+        expected = {}
+        # Executables may have been unpacked from ZBIC by nup.py; their
+        # bytes need not match the raw archive, and are never hard-linked.
+        for selected, part, folder in ((title, "romfs", "romfs"), (addon, "romfs", "dlc/romfs")):
+            if not selected:
+                continue
+            for rel, rec in package.walk(selected[part]):
+                h = descriptions[id(rec)]
+                if h == bytes(32):
+                    sink = n.VerifySink()
+                    package.copy_to(rec, sink, rel)
+                    h = sink.hash.digest()
+                expected[asset_rel(os.path.join(root, folder, rel), root)] = h.hex()
+        if expected != {k: v for k, v in digests.items() if not k.startswith("exefs/")}:
+            fail("The cached extraction no longer matches your .nup. Use Read from the .nup or choose a new "
+                 "build workspace to extract it again. Existing files were left untouched.")
+    finally:
+        package.f.close()
+
+
+def validate_private_assets(root, hashes, *, archive=None):
+    current = {asset_rel(k, root): v for k, v in hashes.items()}
+    manifest = os.path.join(root, SOURCE_MANIFEST)
+    previous = read_asset_manifest(manifest)
+    # The first migration from an unverified NUP dump has a trusted original
+    # available. Certify its actual bytes before making the first hard link.
+    if archive:
+        verify_nup_assets(archive, root, current)
+    if previous is not None and previous != current:
+        fail("The managed game assets in %s have changed. Select your original game folder in Easy Setup, "
+             "use Read from the .nup, or choose a fresh build workspace. Your existing files were preserved." % root)
+    if previous != current:
+        write_asset_manifest(manifest, current)
+
+
+def atomic_hardlink(src, dst, staging=None):
+    """Publish a link atomically, never write through any existing hard link."""
+    fd, pending = tempfile.mkstemp(prefix=".wondershot-link-", suffix=".part", dir=staging or os.path.dirname(dst))
+    os.close(fd)
+    try:
+        os.unlink(pending)
+        os.link(src, pending)
+        os.replace(pending, dst)
+        return True
+    except OSError:
+        return False
+    finally:
+        if os.path.lexists(pending):
+            os.unlink(pending)
+
+
+def copy_conflict(path):
+    fail("Game asset differs from the selected game and the last verified copy: %s. It was preserved. "
+         "Move the modified asset to a backup or choose a new install folder, then retry. Use the mod manager "
+         "for modified assets." % path)
+
+
+def asset_signature(path):
+    try:
+        info = os.stat(path)
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    except FileNotFoundError:
+        return None
+
+
+def plan_assets(out, assets, roots, share_private=False, source_hashes=None):
+    """Plan all changes before touching anything. Never guess equality from timestamps."""
+    guard_path(out, directory=True)
+    manifest_path = os.path.join(out, ASSET_MANIFEST)
+    old = read_asset_manifest(manifest_path) or {}
+    prior = old.get("current", {})
+    pending = old.get("pending", {})
+    if not isinstance(prior, dict) or not isinstance(pending, dict):
+        fail("Invalid managed game asset manifest. Choose a clean build folder.")
+    prior = dict(prior)
+    roots = [lp(r) for r in roots]
+    root_keys = [asset_rel(r, out) for r in roots]
+    def managed(k):
+        return any(k == r or k.startswith(r + "/") for r in root_keys)
+    wanted = {k: v for k, v in prior.items() if not managed(k)}
+    jobs, remove, detach = [], [], []
+    supplied = dict(source_hashes or {})
+    known = set()
+    signatures = {}
+    # An earlier explicit Link build can have a root junction. Replace the
+    # directory link itself only; do not follow it or its children.
+    for root in roots:
+        if os.path.lexists(root) and is_link(root):
+            guard_path(os.path.dirname(root), directory=True)
+            detach.append(root)
+        else:
+            guard_path(root, directory=True)
+    for dst, src in assets.items():
+        dst, src = lp(dst), lp(src)
+        k = asset_rel(dst, out)
+        if not managed(k) or k in known:
+            fail("Conflicting game asset paths: %s" % dst)
+        known.add(k)
+        st = os.stat(src)
+        signatures[src] = asset_signature(src)
+        h = supplied.get(asset_key(src))
+        if h is None:
+            h = supplied[asset_key(src)] = digest_file(src)
+        wanted[k] = h
+        if share_private and not LINUX and getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+            # The read-only attribute is shared by every NTFS hard link;
+            # failed replacement cleanup must never clear it on the source.
+            share = False
+        else:
+            share = share_private
+        linked = False
+        if not any(asset_key(dst).startswith(asset_key(root) + os.sep) for root in detach):
+            guard_path(dst)
+            signatures[dst] = asset_signature(dst)
+            if os.path.exists(dst):
+                ts = os.stat(dst)
+                same = os.path.samestat(st, ts)
+                existing = h if same else digest_file(dst)
+                if existing != h and existing not in (prior.get(k), pending.get(k)):
+                    copy_conflict(dst)
+                # Journal the actual verified generation currently present,
+                # including a previously interrupted pending generation.
+                prior[k] = existing
+                linked = same and share
+                if linked or (existing == h and not share and ts.st_nlink == 1):
+                    continue
+        jobs.append((src, dst, st.st_size, h, share))
+    for root in roots:
+        if root in detach:
+            continue
+        for dst in files_under(root):
+            k = asset_rel(dst, out)
+            if k in known:
+                continue
+            # Only remove verified assets left by a previous generation.
+            # Do not delete arbitrarily named .part files, user mods, or
+            # unknown legacy files from an existing real folder.
+            existing = digest_file(dst)
+            signatures[dst] = asset_signature(dst)
+            if existing not in (prior.get(k), pending.get(k)):
+                copy_conflict(dst)
+            prior[k] = existing
+            remove.append(dst)
+    return dict(out=out, path=manifest_path, prior=prior, wanted=wanted, jobs=jobs, remove=remove,
+                detach=detach, signatures=signatures)
+
+
+def check_asset_space(out, plan):
+    # A successful link writes no file contents; an individual copy fallback
+    # checks space immediately before creating the temporary replacement.
+    size = sum(n for _, _, n, _, link in plan["jobs"] if not link)
+    if size:
+        free = free_bytes(out)
+        if size + (1 << 30) > free:
+            fail("Copying your game's files into %s needs about %.1f GB, and %.1f GB are free on that drive. "
+                 "Choose a folder on a drive with room, or keep the files where they are." % (out, size / 1e9, free / 1e9))
+    say("copying the game's files will take about %.1f GB" % (size / 1e9))
+
+
+def apply_assets(plan, phase="files"):
+    """Publish planned assets atomically per file and journal interrupted generations."""
+    path = plan["path"]
+    for file, signature in plan["signatures"].items():
+        guard_path(file)
+        if asset_signature(file) != signature:
+            fail("Game asset changed while building: %s. Retry after closing the game or any editing tools." % file)
+    # Staging is outside ROMFS and DLC, so process termination cannot leave
+    # an unknown file inside either managed asset tree. Names are unique;
+    # only files from the staging area are considered for cleanup.
+    staging = os.path.join(lp(plan["out"]), ".wondershot-asset-staging")
+    guard_path(staging, directory=True)
+    os.makedirs(staging, exist_ok=True)
+    for name in os.listdir(staging):
+        if re.fullmatch(r"\.wondershot-(?:link|copy)-[a-z0-9_]+\.part", name):
+            leftover = os.path.join(staging, name)
+            guard_path(leftover)
+            os.unlink(leftover)
+    write_asset_manifest(path, {"current": plan["prior"], "pending": plan["wanted"]})
+    for root in plan["detach"]:
+        (os.unlink if LINUX or os.path.islink(root) else os.rmdir)(root)
+    total = sum(n for _, _, n, _, _ in plan["jobs"]) or 1
+    done = last = linked = 0
+    for src, dst, size, expected, share in plan["jobs"]:
+        guard_path(src)
+        guard_path(dst)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        # A normal build or update does not write through an installed hard
+        # link. The fallback creates a uniquely named file and replaces it.
+        if share and atomic_hardlink(src, dst, staging):
+            linked += 1
+        else:
+            if free_bytes(dst) < size + (1 << 30):
+                fail("Not enough free space to copy a game file when hard links are unavailable.")
+            fd, pending = tempfile.mkstemp(prefix=".wondershot-copy-", suffix=".part", dir=staging)
+            os.close(fd)
+            try:
+                shutil.copyfile(src, pending)
+                if digest_file(pending) != expected:
+                    fail("Game source changed during the copy: %s. Retry the build." % src)
+                os.replace(pending, dst)
+                try:
+                    shutil.copystat(src, dst)
+                except OSError:
+                    pass
+            finally:
+                if os.path.lexists(pending):
+                    os.unlink(pending)
+        done += size
+        if done - last >= (64 << 20) or done == total:
+            last = done
+            progress(phase, done / total)
+    for dst in plan["remove"]:
+        guard_path(dst)
+        os.unlink(dst)
+    write_asset_manifest(path, {"current": plan["wanted"]})
+    if not os.listdir(staging):
+        os.rmdir(staging)
+    say("game files: %d shared with the private dump (no extra disk allocation)" % linked)
+    progress(phase, 1.0)
 
 
 def layer_space(dst, base, addon, files):
@@ -1204,11 +1567,18 @@ def layer_space(dst, base, addon, files):
     return total
 
 
-def layer_romfs(dst, base, addon, link=True):
+def layer_romfs(dst, base, addon, link=True, share_private=False):
     """The game folder's romfs as a real folder: base (the Switch 1 game's romfs) with the add-on's files over it, as a .nup's
     romfs is. link: each file a hard link to the dump's own (no space, read in place), copied when it cannot be (another drive);
     otherwise copied. A file already there and the same is kept, so a build again only does what changed; files an earlier
     build left that are no longer in it go. Nothing of the dump is written: a link is only removed, never written through."""
+    if not link or share_private:
+        out = os.path.dirname(dst)
+        assets = {os.path.join(lp(dst), rel): src for rel, src in layer_plan(base, addon).items()}
+        planned = plan_assets(out, assets, [dst], share_private)
+        check_asset_space(out, planned)
+        apply_assets(planned, "layer")
+        return
     if os.path.lexists(dst) and is_link(dst):
         (os.unlink if LINUX else os.rmdir)(dst)
     plan = layer_plan(base, addon)
@@ -1229,13 +1599,13 @@ def layer_romfs(dst, base, addon, link=True):
             ts = os.stat(t)
         except OSError:
             ts = None
-        if ts is None or not (os.path.samestat(st, ts) or (ts.st_size == st.st_size and ts.st_mtime >= st.st_mtime - 2)):
+        current = ts is not None and (os.path.samestat(st, ts) or
+                                      (ts.st_size == st.st_size and ts.st_mtime >= st.st_mtime - 2))
+        if not current:
             os.makedirs(os.path.dirname(t), exist_ok=True)
             if ts is not None:
                 os.remove(t)
             try:
-                if not link:
-                    raise OSError("copy mode")
                 os.link(src, t)
                 linked += 1
             except OSError:
@@ -1265,34 +1635,14 @@ def check_space(out, pairs, extra=0):
     say("copying the game's files will take about %.1f GB" % (need / 1e9))
 
 
-def copy_game_files(out, pairs, phase="files"):
-    """romfs and dlc as real folders in the game folder (a junction of an earlier build goes first: only the link, never what
-    it points at), copied from where the dump is. Big files go through a .part file, so a stop leaves none half made"""
+def copy_game_files(out, pairs, phase="files", share_private=False):
+    """Keep independent copies (or consolidate verified Builder-owned assets)."""
+    assets = {}
     for src, dst in pairs:
-        if os.path.lexists(dst) and is_link(dst):
-            (os.unlink if LINUX else os.rmdir)(dst)
-        os.makedirs(lp(dst), exist_ok=True)
-        for base, _, names in os.walk(lp(dst)):   # (a copy stopped before: its half-made files go)
-            for n in names:
-                if n.endswith(".part"):
-                    os.remove(os.path.join(base, n))
-    plan = [(pair, item) for pair in pairs for item in copy_plan(*pair)]
-    total = sum(item[2] for _, item in plan) or 1
-    done, last = 0, 0
-    for _, (f, t, size) in plan:
-        os.makedirs(os.path.dirname(t), exist_ok=True)
-        shutil.copyfile(f, t + ".part")
-        os.replace(t + ".part", t)
-        try:
-            shutil.copystat(f, t)
-        except OSError:
-            pass
-        done += size
-        if done - last >= (64 << 20) or done == total:
-            last = done
-            progress(phase, done / total)
-            say("copied %.1f of %.1f GB" % (done / 1e9, total / 1e9))
-    progress("files", 1.0)
+        assets.update(copy_sources(src, dst))
+    plan = plan_assets(out, assets, [dst for _, dst in pairs], share_private)
+    check_asset_space(out, plan)
+    apply_assets(plan, phase)
 
 
 def junction(link, target):
@@ -1854,11 +2204,16 @@ def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False):
     """Rebuild from the indexed archive, or the private copy of a folder or legacy dump."""
     from pathlib import Path
 
+    dedicated = unredirected(work) and (within(work, out) or
+                (os.path.basename(out) == "Wondershot" and
+                 asset_key(work) == asset_key(os.path.join(os.path.dirname(out), "cache", "build"))))
+    work = os.path.realpath(work)
     marker = Path(out, "launcher-build-complete")
     source_file = Path(work, "launcher-dump.txt")
     version = installed_version(tools)
     old = read_version(source_file)
-    saved = Path(work, old) if re.fullmatch(r"(?:dump-[0-9a-f]{24}|dump|launcher-source)", old) else None
+    saved = Path(work, old) if re.fullmatch(r"(?:dump-[0-9a-f]{24}|dump|launcher-source(?:-[0-9a-f]{16})?)", old) else None
+    previous_source = saved
     if game:
         game = os.path.abspath(game)
         src = os.path.normcase(os.path.realpath(game))
@@ -1884,21 +2239,43 @@ def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False):
     files = "copy"
     if game:
         if os.path.isdir(game):
-            exefs, romfs, dlc = dump_folders(game)
+            exefs, romfs, dlc = dump_folders(os.path.realpath(game))
             if not exefs or not romfs:
                 fail("Choose the folder containing exefs and romfs.")
-            saved = Path(work, "launcher-source")
-            # A selected folder can replace the earlier dump. Clear the private cache first so
-            # files absent from the replacement (including DLC) can't affect the new build.
-            if saved.exists():
-                if old == saved.name:
-                    source_file.unlink(missing_ok=True)
-                shutil.rmtree(lp(saved))
+            # Reuse an unchanged private folder when the launcher supplies
+            # the original again. A replacement is staged independently so
+            # cancellation never destroys the previous source generation.
+            os.makedirs(work, exist_ok=True)
             paths = ((exefs, "exefs"), (romfs, "romfs"), (dlc, "dlc/romfs"))
-            pairs = [(p, str(saved / name)) for p, name in paths if p]
-            stage("keep", "Keeping a local copy for future updates")
-            check_space(saved, pairs)
-            copy_game_files(saved, pairs, phase="keep")
+            reuse = False
+            if previous_source and previous_source.is_dir() and unredirected(previous_source):
+                original = {name + "/" + asset_rel(f, src): digest_file(f)
+                            for src, name in paths if src for f in files_under(src)}
+                prior_hashes = private_asset_hashes(*dump_folders(str(previous_source)))
+                orig = {asset_rel(k, previous_source): v for k, v in prior_hashes.items()}
+                reuse = original == orig
+                if reuse:
+                    saved = previous_source
+                    source_provenance = read_asset_manifest(saved / SOURCE_MANIFEST)
+                    # A changed source may legitimately match the original
+                    # supplied now: start a new generation, don't bless it in place.
+                    reuse = source_provenance is None or source_provenance == orig
+            if not reuse:
+                saved = Path(work, "launcher-source")
+                if saved.exists():
+                    saved = Path(work, "launcher-source-" + os.urandom(8).hex())
+                stage("keep", "Keeping a local copy for future updates")
+                with tempfile.TemporaryDirectory(prefix="launcher-source-", dir=work) as temporary:
+                    candidate = Path(temporary, "source")
+                    pairs = [(p, str(candidate / name)) for p, name in paths if p]
+                    copy_game_files(candidate, pairs, phase="keep")
+                    ex, ro, dl = dump_folders(str(candidate))
+                    hashes = private_asset_hashes(ex, ro, dl)
+                    validate_private_assets(str(candidate), hashes)
+                    os.rename(candidate, saved)
+                pending_source = source_file.with_suffix(".part")
+                pending_source.write_text(saved.name + "\n", encoding="utf-8")
+                pending_source.replace(source_file)
         else:
             if not os.path.isfile(game):
                 fail("Choose the original .nup in Easy Setup.")
@@ -1906,11 +2283,40 @@ def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False):
             saved = Path(game)
     elif saved is None or not saved.is_dir():
         fail("The cached game files are missing. Pick your original dump again.")
-    build(str(saved), out, work, tools, jobs, files=files, dlss=dlss, fsr4=fsr4)
+    build(str(saved), out, work, tools, jobs, files=files, dlss=dlss, fsr4=fsr4,
+          private_copy=files == "copy" and within(saved, work) and unredirected(saved)
+          and dedicated)
     for path, value in ((source_file, "direct" if files == "direct" else saved.name), (marker, version)):
         pending = path.with_suffix(".part")
         pending.write_text(value + "\n", encoding="utf-8")
         pending.replace(path)
+    if dedicated and files == "copy":
+        # Superseded generations may also remain from a cancelled compile.
+        # Only remove completed Builder-created Easy Setup sources in this
+        # dedicated workspace after the new build/selection has succeeded.
+        # Unknown legacy sources or incomplete extraction folders are left
+        # alone; never delete the player's selected original folder.
+        for prior in Path(work).iterdir():
+            if (prior == saved or not re.fullmatch(r"launcher-source(?:-[0-9a-f]{16})?", prior.name)
+                    or not prior.is_dir() or not unredirected(prior) or not within(prior, work)
+                    or not (prior / SOURCE_MANIFEST).is_file()):
+                continue
+            try:
+                # Do not traverse any redirected descendant of a source.
+                # The source manifest proves only Builder-owned managed files.
+                hashed = private_asset_hashes(*dump_folders(str(prior)))
+                expected = read_asset_manifest(prior / SOURCE_MANIFEST)
+                if expected != {asset_rel(k, prior): v for k, v in hashed.items()}:
+                    say("Keeping modified superseded private source: %s" % prior)
+                    continue
+                # A verified generation can contain extra Builder bookkeeping,
+                # but no unexpected root-level data.
+                if set(os.listdir(prior)) - {"romfs", "dlc", "exefs", SOURCE_MANIFEST, ASSET_MANIFEST}:
+                    say("Keeping superseded private source with unexpected files: %s" % prior)
+                    continue
+                shutil.rmtree(lp(prior))
+            except (OSError, SystemExit) as exc:
+                say("Could not remove superseded private source: %s (%s)" % (prior, exc))
     stage("finish", "All set")
 
 

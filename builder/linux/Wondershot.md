@@ -27,7 +27,7 @@ If FUSE is unavailable, use `--appimage-extract-and-run` to start the desktop in
 
 - Use a directory containing exefs and romfs in place of the .nup if already extracted. Add `--check` to validate the input without compiling.
 - The default output is `~/Games/Wondershot`. To choose another empty folder, use the same `--out "/path/to/folder"` for building and playing. Keep it separate from the dump and any Windows installation.
-- The first compile can take a long time. Try `--jobs 1` on low-memory PCs. Keep the dump and build-workspace in place because the default build links to game data. Use `--game-files copy` for independent copies, or `--game-files direct` to unpack nothing (below).
+- The first compile can take a long time. Try `--jobs 1` on low-memory PCs. Keep the dump and build-workspace in place because the default build links to game data. Use `--game-files copy` for files independent of your original dump, or `--game-files direct` to unpack nothing (below). On hard-link-capable filesystems, copy mode shares storage between a dedicated per-install build workspace and installed ROMFS/DLC on the same volume; existing identical copies are consolidated on the next rebuild. Deleting the private extraction does not remove the installed assets, but keep it for updates. The Builder verifies managed assets and refuses unexpected modifications rather than overwriting them. Do not edit extracted base assets in place; use the mod manager. External extracted folders, shared workspaces, other filesystems or drives use ordinary copies.
 - Saves live in the game's user directory. Back them up before testing. Keep the build, logs, game files and saves private.
 
 ## Upscaling

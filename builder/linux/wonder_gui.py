@@ -410,13 +410,13 @@ class Builder(QWidget):
         choices = group(game, True, gap=8)
         self.modes = QButtonGroup(self)
         for i, (title, subtitle) in enumerate([("Link to your files", "Keep the dump in place."),
-                                                ("Copy the files", "Several GB more."),
+                                                ("Copy the files", "Keep files in the install."),
                                                 ("Read from the .nup", "Nothing unpacked.")]):
             card = button(choices, "", lambda i=i: self.pick(i))
             card.setCheckable(True)
             card.setAccessibleName(title)
             card.setToolTip(("The game folder reads your dump through a link. Keep the dump in place.",
-                             "romfs and dlc are copied into the game folder, which then stands on its own.", "")[i])
+                             "ROMFS and DLC stay in the install. Builder-owned extractions share storage when supported; external folders are copied independently.", "")[i])
             card.setFixedHeight(56)
             card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             content = box(card, margin=(10, 5, 8, 5), gap=0)
