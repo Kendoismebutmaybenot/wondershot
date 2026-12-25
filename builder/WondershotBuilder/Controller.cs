@@ -58,7 +58,9 @@ sealed class Controller : IDisposable
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int id);
 
     const uint GameController = 0x2000;
-    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    // Above rendering: the focus ring redraws every frame, and at the default Background priority the pad was read so
+    // rarely on a busy page that a tapped button went unnoticed.
+    readonly DispatcherTimer timer = new(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(16) };
     readonly Dictionary<int, (IntPtr Handle, PadRepeat Gate)> pads = new();
     readonly Action<PadKey> dispatch;
     readonly TextBlock prompts;
@@ -318,6 +320,17 @@ public partial class MainWindow
             Keyboard.Focus(pageEntry);
             return;
         }
+        var target = PadTarget(root, targets, index, key);
+        // The Mods page has text to read between and below its controls: Up and Down scroll to it first.
+        if (root == this && view == "mods" && key is PadKey.Up or PadKey.Down && focus != null &&
+            ModsView.ScrollPast(focus, target, key == PadKey.Down)) return;
+        if (target != null) Keyboard.Focus(target);
+    }
+
+    IInputElement? PadTarget(Window root, List<(IInputElement Element, Rect At)> targets, int index, PadKey key)
+    {
+        var focus = targets[index].Element;
+        var mods = root == this && view == "mods";
         var at = targets[index].At;
         var others = targets.Where(t => t.Element != focus).ToList();
         bool vertical = key is PadKey.Up or PadKey.Down;
@@ -334,7 +347,7 @@ public partial class MainWindow
         if (!vertical)
         {
             // Left and Right stay in their row. A control alone on its line may step to one nearly level with it.
-            bool alone = others.All(t => Across(t.At) > 0);
+            bool alone = !mods && others.All(t => Across(t.At) > 0);
             ahead = ahead.Where(t => Across(t.At) <= (alone ? 120 : 0)).ToList();
         }
         else if (ahead.Count == 0 && others.Count != 0)
@@ -342,10 +355,16 @@ public partial class MainWindow
             // Up and Down wrap to the far end of the page.
             var end = key == PadKey.Down ? others.MinBy(t => t.At.Top).At : others.MaxBy(t => t.At.Bottom).At;
             ahead = others.Where(t => Gap(end.Top, end.Bottom, t.At.Top, t.At.Bottom) == 0).ToList();
-            Keyboard.Focus(ahead.OrderBy(t => Across(t.At)).ThenBy(t => Centres(t.At)).First().Element);
-            return;
+            return ahead.OrderBy(t => Across(t.At)).ThenBy(t => Centres(t.At)).First().Element;
         }
-        if (ahead.Count == 0) return;
+        if (ahead.Count == 0) return null;
+        if (vertical && mods)
+        {
+            // The Mods page is rows, not columns: the next row, and in it the control under this one.
+            var first = ahead.MinBy(t => Along(t.At)).At;
+            return ahead.Where(t => Gap(first.Top, first.Bottom, t.At.Top, t.At.Bottom) == 0)
+                .OrderBy(t => Across(t.At)).ThenBy(t => Math.Abs(t.At.Left - at.Left)).First().Element;
+        }
         if (vertical)
         {
             var mine = Column(root, targets[index].Element, at);
@@ -356,17 +375,15 @@ public partial class MainWindow
             }).ToList();
             if (column.Count != 0)
             {
-                Keyboard.Focus(column.OrderBy(t => Along(t.At)).ThenBy(t => Centres(t.At)).First().Element);
-                return;
+                return column.OrderBy(t => Along(t.At)).ThenBy(t => Centres(t.At)).First().Element;
             }
             // the top of a column: Up is Back, not the next column over
             if (key == PadKey.Up && ahead.Any(t => t.Element == HomeButton))
             {
-                Keyboard.Focus(HomeButton);
-                return;
+                return HomeButton;
             }
         }
-        Keyboard.Focus(ahead.OrderBy(t => Along(t.At) + 2 * Across(t.At)).ThenBy(t => Centres(t.At)).First().Element);
+        return ahead.OrderBy(t => Along(t.At) + 2 * Across(t.At)).ThenBy(t => Centres(t.At)).First().Element;
     }
 
     void Navigate(PadKey key)
@@ -447,6 +464,8 @@ public partial class MainWindow
         }
         if (key == PadKey.Confirm)
         {
+            // never press a button that has been scrolled out of sight: show it first
+            if (active == this && view == "mods" && focus != null && ModsView.Reveal(focus)) return;
             if (focus is ComboBox combo) combo.IsDropDownOpen = true;
             else if (focus is Hyperlink link) link.DoClick();
             else if (focus is ButtonBase { IsEnabled: true, IsVisible: true } button && Window.GetWindow(button) == active)

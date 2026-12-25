@@ -189,6 +189,12 @@ public partial class MainWindow
             await Focused("card:2");
             await Press(PadKey.Left);
             await Focused("card:1");
+            // Up goes to the row right above, never past the chips to the search box
+            await Reach("card:3");
+            await Press(PadKey.Up);
+            await Focused("mature");
+            await Press(PadKey.Down, PadKey.Down);
+            Expect(FocusName().StartsWith("card:"), "back into the grid");
             log.Add("grid rows and columns");
 
             // text by controller
@@ -230,6 +236,12 @@ public partial class MainWindow
             await Task.Delay(900);
             await Shot("mod");
             await Reach("picture:0");
+            await Press(PadKey.Up);
+            await Focused("install");
+            await Press(PadKey.Up);
+            await Focused("tab:find");
+            await Press(PadKey.Down, PadKey.Down);
+            await Focused("picture:0");
             InDialog<PictureViewer>(async viewer =>
             {
                 await Task.Delay(500);
@@ -319,6 +331,19 @@ public partial class MainWindow
             await Focused("tolist");
             await Task.Delay(600);
             await Shot("details");
+            // text below the last button: Down scrolls through it, Up comes back to the heading
+            var pages = Descendants<ScrollViewer>(ModsView).First(v => v.Name == "Scroller");
+            Height = 480;
+            await Task.Delay(400);
+            await Press(PadKey.Down);
+            await Task.Delay(100);
+            Expect(pages.ScrollableHeight > 0 && pages.VerticalOffset > 0, "Down scrolls the report");
+            for (var i = 0; i < 12 && pages.VerticalOffset < pages.ScrollableHeight - .5; i++) await Press(PadKey.Down);
+            Expect(pages.VerticalOffset >= pages.ScrollableHeight - .5, "the whole report can be reached");
+            for (var i = 0; i < 12 && pages.VerticalOffset > .5; i++) await Press(PadKey.Up);
+            Expect(pages.VerticalOffset <= .5, "Up returns to the top");
+            Height = 900;
+            await Task.Delay(400);
             await Press(PadKey.Back);
             await Focused("details:local/Night Sky");
             await Reach("remove:local/Night Sky");

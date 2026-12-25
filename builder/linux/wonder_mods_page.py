@@ -7,14 +7,15 @@ import os
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import (QEvent, QObject, QProcess, QRunnable, QSize, Qt, QThreadPool,
+from PySide6.QtCore import (QEvent, QObject, QPoint, QProcess, QRunnable, QSize, Qt, QThreadPool,
                             QTimer, QUrl, Signal)
 from PySide6.QtGui import QDesktopServices, QImage, QImageReader, QPixmap
-from PySide6.QtWidgets import (QFileDialog, QGridLayout, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QLineEdit,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                                QSizePolicy, QWidget)
 
 from wonder_gui import box, button, group, label
+from wonder_home import Cues
 from wonder_pad import Picker
 
 
@@ -70,6 +71,7 @@ class ModsPage(QWidget):
         self.local = False
         self.revealed = set()
         self.restore = None
+        self.held = None   # (the button that asked for the page being loaded: it keeps the focus)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.NoFrame)
@@ -174,6 +176,9 @@ class ModsPage(QWidget):
             self.tab_hint.setText("L1 / R1" if self.owner.pads.playstation else "LB / RB")
 
     def finish(self, focus):
+        if self.held:
+            focus = next((w for w in self.content.findChildren(QPushButton)
+                          if w.property("padKey") == self.held and w.isEnabled()), focus)
         self.body.addStretch()
         self.scroll.setWidget(self.content)
         self.content.show()
@@ -192,7 +197,11 @@ class ModsPage(QWidget):
             self.owner.pads.move(self.owner, widget, "up" if event.key() == Qt.Key_Up else "down")
             return True
         if event.type() == QEvent.FocusIn and self.content.isAncestorOf(widget):
-            self.scroll.ensureWidgetVisible(widget, 10, 20)
+            # (by d-pad or keyboard, anything on the first screenful brings the page's heading back with it)
+            if Cues.on and widget.mapTo(self.content, QPoint(0, widget.height())).y() <= self.scroll.viewport().height():
+                self.scroll.verticalScrollBar().setValue(0)
+            else:
+                self.scroll.ensureWidgetVisible(widget, 10, 20)
         return False
 
     def back(self):
@@ -274,6 +283,8 @@ class ModsPage(QWidget):
         if self.owner.busy or self.running() or not self.owner.has_install():
             self.open()
             return
+        focused = QApplication.focusWidget()
+        self.held = focused and focused.property("padKey") or self.held
         self.begin(back, tabs=back is None)
         self.can_drop = False
         self.retry = partial(self.request, args, callback, back)
@@ -286,7 +297,13 @@ class ModsPage(QWidget):
         self.finish(button(self.body, "Cancel", self.return_to))
         self.launch(args, callback)
 
+    @staticmethod
+    def keyed(item, key):
+        item.setProperty("padKey", key)
+        return item
+
     def failure(self, text):
+        self.held = None
         self.begin(self.return_to, tabs=self.return_to == self.owner.show_home)
         label(self.body, "Couldn’t finish", "title")
         label(self.body, text, "soft", True)
@@ -366,7 +383,7 @@ class ModsPage(QWidget):
         row = group(self.body, True, gap=6)
         label(row, "Sort by", "dim")
         for key in ("downloads", "new", "updated", "likes"):
-            item = button(row, key.title(), partial(self.filter, "sort", key))
+            item = self.keyed(button(row, key.title(), partial(self.filter, "sort", key)), "sort:" + key)
             item.setCheckable(True)
             item.setChecked(self.sort == key)
         row.addStretch()
@@ -377,6 +394,7 @@ class ModsPage(QWidget):
         for i in range(start, min(len(categories), start + 3)):
             cat = categories[i]
             chip = button(row, cat["name"].replace("&", "&&"), partial(self.filter, "category", cat["id"]))
+            self.keyed(chip, f"category:{cat['id']}")
             chip.setCheckable(True)
             chip.setChecked(i == current)
             chip.setToolTip("<qt>" + escape(cat["name"]) + "</qt>")
@@ -384,13 +402,15 @@ class ModsPage(QWidget):
         if len(categories) > 3:
             def more():
                 self.chip_start = start + 3 if start + 3 < len(categories) else 0
+                self.held = "categories"
                 self.results(event)
-            button(row, "More categories", more)
+            self.keyed(button(row, "More categories", more), "categories")
         row = group(self.body, True)
         label(row, f"{event['total']:,} mods   ·   Page {event['page']} of {max(1, event['pages'])}", "soft")
         row.addStretch()
-        button(row, "Previous", partial(self.filter, "page", self.page - 1)).setEnabled(self.page > 1)
-        button(row, "Next", partial(self.filter, "page", self.page + 1)).setEnabled(self.page < event["pages"])
+        self.keyed(button(row, "Previous", partial(self.filter, "page", self.page - 1)), "previous").setEnabled(self.page > 1)
+        self.keyed(button(row, "Next", partial(self.filter, "page", self.page + 1)), "next").setEnabled(
+            self.page < event["pages"])
         if not event["mods"]:
             label(self.body, "No mods found. Try another search or category.", "step")
         self.grid = grid = QGridLayout()
@@ -418,6 +438,7 @@ class ModsPage(QWidget):
                       "badge" if badge else "dim")
         self.reflow()
         self.finish(focus)
+        self.held = None
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -591,7 +612,7 @@ class ModsPage(QWidget):
         row = group(self.body, True, gap=6)
         focus = button(row, "Import archive", partial(self.choose, False, self.import_path))
         button(row, "Import folder", partial(self.choose, True, self.import_path))
-        button(row, "Check for updates", partial(self.request, ["updates"], self.library, self.refresh))
+        self.keyed(button(row, "Check for updates", partial(self.request, ["updates"], self.library, self.refresh)), "updates")
         label(self.body, "Drop a ZIP, RAR, 7z or folder here. The last enabled mod wins a shared file.", "dim", True)
         mods = sorted(event["mods"], key=lambda m: m["order"])
         by_id = {m["id"]: m for m in mods}
@@ -603,7 +624,9 @@ class ModsPage(QWidget):
             other = by_id[next(key for key in conflict["mods"] if key != winner["id"])]
             label(panel, f"{winner['name']} wins over {other['name']} · {conflict['files']} shared files", "step", True)
             label(panel, "\n".join(conflict["examples"]), "dim", True)
-            button(panel, "Let the other mod win", partial(self.change, other, "prefer", "--over", winner["id"]))
+            self.keyed(button(panel, "Let the other mod win",
+                              partial(self.change, other, "prefer", "--over", winner["id"])),
+                       f"prefer:{'|'.join(sorted(map(str, conflict['mods'])))}")
         for i, mod in enumerate(mods):
             panel = group(self.body, margin=12, panel=True)
             row = group(panel, True)
@@ -613,6 +636,7 @@ class ModsPage(QWidget):
                 button(row, "Update", partial(self.update_mod, mod), "primary")
             toggle = button(row, "Enabled" if mod["enabled"] else "Disabled",
                             partial(self.change, mod, "disable" if mod["enabled"] else "enable"))
+            self.keyed(toggle, f"toggle:{mod['id']}")
             toggle.setCheckable(True)
             toggle.setChecked(mod["enabled"])
             toggle.setEnabled(mod["status"] != "failed")
@@ -622,10 +646,13 @@ class ModsPage(QWidget):
             details = button(row, "Details", partial(self.report, mod))
             if self.restore == mod["id"]:
                 focus = details
-            button(row, "Move up", partial(self.change, mod, "move", "--to", i - 1)).setEnabled(i > 0)
-            button(row, "Move down", partial(self.change, mod, "move", "--to", i + 1)).setEnabled(i + 1 < len(mods))
+            self.keyed(button(row, "Move up", partial(self.change, mod, "move", "--to", i - 1)),
+                       f"up:{mod['id']}").setEnabled(i > 0)
+            self.keyed(button(row, "Move down", partial(self.change, mod, "move", "--to", i + 1)),
+                       f"down:{mod['id']}").setEnabled(i + 1 < len(mods))
             button(row, "Remove", partial(self.confirm_remove, mod))
         self.finish(focus)
+        self.held = None
 
     def update_mod(self, mod):
         args = ["install", "--id", mod["gb_id"], "--replace", mod["id"]]

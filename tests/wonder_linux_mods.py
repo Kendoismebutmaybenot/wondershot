@@ -40,7 +40,9 @@ def run(root):
         assert app.focusWidget() is not None
 
     def click(name):
-        next(b for b in page.content.findChildren(gui.QPushButton) if b.text() == name and b.isEnabled()).click()
+        item = next(b for b in page.content.findChildren(gui.QPushButton) if b.text() == name and b.isEnabled())
+        item.setFocus()   # (a real click or a controller's A has it focused)
+        item.click()
         settle()
 
     def send(key):
@@ -99,6 +101,7 @@ def run(root):
     assert page.category == 1
     click("Likes")
     assert page.sort == "likes"
+    assert app.focusWidget().text() == "Likes"   # the button that asked for the new list keeps the focus
     page.search.setText("empty")
     click("Search")
     assert not page.cards
@@ -133,6 +136,8 @@ def run(root):
     assert "--variant Blue,Green" in (root / "commands").read_text()
     shot("partial")
     click("Installed mods")
+    click("Check for updates")
+    assert app.focusWidget().text() == "Check for updates"
     for name in ("Move down", "Enabled", "Let the other mod win", "Check for updates", "Remove", "Remove"):
         click(name)
     for status, message in (("ready", "Installed and ready"), ("needs_build", "Rebuild needed for code patches")):

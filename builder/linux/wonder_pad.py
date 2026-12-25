@@ -276,8 +276,7 @@ class Pads:
                    if w.isVisible() and w.isEnabled() and w.focusPolicy() != Qt.NoFocus and
                    (isinstance(w, (QAbstractButton, QComboBox, QLineEdit, QPlainTextEdit)) or
                     isinstance(w, QLabel) and w.property("padLink"))]
-        if root is self.owner and self.owner.mods.isVisible():
-            targets = [w for w in targets if w is not self.owner.home_button]
+        mods = root is self.owner and self.owner.mods.isVisible()
         if not targets:
             return
 
@@ -341,7 +340,7 @@ class Pads:
         ahead = [w for w in others if is_ahead(w)]
         if not vertical:
             # Left and Right stay in their row. A control alone on its line may step to one nearly level with it.
-            reach = 120 if all(across(w) > 0 for w in others) else 0
+            reach = 120 if not mods and all(across(w) > 0 for w in others) else 0
             ahead = [w for w in ahead if across(w) <= reach]
             if ahead:
                 go(nearest(ahead))
@@ -354,6 +353,11 @@ class Pads:
                    else max(others, key=lambda w: rect(w).top() + rect(w).height()))
             row = [w for w in others if gap(*spans(rect(end), False), *spans(rect(w), False)) == 0]
             return go(min(row, key=lambda w: (across(w), centres(w))))
+        if mods:
+            # The Mods page is rows, not columns: the next row, and in it the control under this one.
+            first = rect(min(ahead, key=along))
+            row = [w for w in ahead if gap(*spans(first, False), *spans(rect(w), False)) == 0]
+            return go(min(row, key=lambda w: (across(w), abs(rect(w).left() - at.left()))))
         mine = column(focus)
         same = [w for w in ahead if gap(*mine, *column(w)) == 0]
         if same:

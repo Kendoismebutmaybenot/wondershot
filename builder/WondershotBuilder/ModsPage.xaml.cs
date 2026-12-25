@@ -93,7 +93,14 @@ public partial class ModsPage : UserControl
         GotKeyboardFocus += (_, e) =>
         {
             if (e.NewFocus == FindTab || e.NewFocus == InstalledTab) Scroller.ScrollToTop();
-            else if (e.NewFocus is FrameworkElement element && element != this) element.BringIntoView();
+            else if (e.NewFocus is FrameworkElement element && element != this)
+            {
+                // (by d-pad or keyboard, anything on the first screenful brings the page's heading back with it)
+                if (Motion.GetCues(this) && Inside(element) &&
+                    element.TransformToAncestor(Host).TransformBounds(new Rect(element.RenderSize)).Bottom <= Scroller.ViewportHeight)
+                    Scroller.ScrollToTop();
+                else element.BringIntoView();
+            }
         };
         IsVisibleChanged += (_, _) =>
         {
@@ -213,6 +220,33 @@ public partial class ModsPage : UserControl
     {
         if (focus != search) return false;
         if (PadKeyboard.Ask(window, "Search mods", search.Text) is { } typed) Search(typed);
+        return true;
+    }
+
+    bool Inside(IInputElement element) => element is Visual visual && Host.IsAncestorOf(visual);
+
+    Rect Seen(FrameworkElement element) => element.TransformToAncestor(Scroller).TransformBounds(new Rect(element.RenderSize));
+
+    /// Up or Down with the next control far off: scroll towards it instead, so what lies between can be read
+    internal bool ScrollPast(IInputElement focus, IInputElement? target, bool down)
+    {
+        var offset = Scroller.VerticalOffset;
+        if (!Inside(focus) || (down ? offset >= Scroller.ScrollableHeight - .5 : offset <= .5)) return false;
+        var step = Scroller.ViewportHeight * .4;
+        if (target is FrameworkElement next && Inside(next) &&
+            (down ? Seen(next).Top - Scroller.ViewportHeight : -Seen(next).Bottom) <= step) return false;
+        Scroller.ScrollToVerticalOffset(offset + (down ? step : -step));
+        Scroller.UpdateLayout();
+        return true;
+    }
+
+    /// A on a control that is scrolled out of sight only brings it back
+    internal bool Reveal(IInputElement focus)
+    {
+        if (focus is not FrameworkElement element || !Inside(focus)) return false;
+        var at = Seen(element);
+        if (at.Bottom > 0 && at.Top < Scroller.ViewportHeight) return false;
+        element.BringIntoView();
         return true;
     }
 
@@ -1138,7 +1172,7 @@ public partial class ModsPage : UserControl
         var toggle = new CheckBox
         {
             Tag = "toggle:" + mod.Id, IsChecked = mod.Enabled, Content = Words(mod.Enabled ? "On" : "Off", 13),
-            Foreground = Brush("#F6F8FB"), VerticalAlignment = VerticalAlignment.Center, Width = 58,
+            Foreground = Brush("#F6F8FB"), VerticalAlignment = VerticalAlignment.Center, Width = 58, Margin = new Thickness(0, 0, 10, 0),
         };
         System.Windows.Automation.AutomationProperties.SetName(toggle, "Use " + Named(mod.Name));
         toggle.Click += (_, _) =>
