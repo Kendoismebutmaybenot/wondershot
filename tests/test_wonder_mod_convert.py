@@ -6,6 +6,7 @@ import copy
 import json
 from pathlib import Path
 import random
+import shutil
 import struct
 import sys
 import tempfile
@@ -17,15 +18,17 @@ import zlib
 import zstandard
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
+sys.path[:0] = [str(ROOT / "nx2"), str(ROOT / "tests")]
 import mod_convert as convert  # noqa: E402
 import mod_formats as formats  # noqa: E402
 from mod_formats import FormatError, Hashed, U32  # noqa: E402
 import mod_merge as merge  # noqa: E402
 import mod_models as models  # noqa: E402
 import mod_textures as tex  # noqa: E402
+from test_wonder_game_names import numbered  # noqa: E402
 
 TABLE = "System/Resource/ResourceSizeTable.Product.110.Nin_Ounce_NVN2.rsizetable.zs"
+OLDER, NEWER = "Mals/USen.Product.110.sarc.zs", "Mals/USen.Product.121.sarc.zs"
 
 
 def three_way(old, mod, new):
@@ -374,6 +377,65 @@ class Whole(unittest.TestCase):
         self.assertEqual((report["status"], out[name]), ("partial", texts))   # (files for both: only the ones that say so)
         report, out, _ = self.run_mod({name: b"SARC damaged"})
         self.assertEqual((report["status"], out), ("failed", {}))
+
+    def newer(self):
+        """The small game with a newer add-on over it: its texts and size table have another number, the older ones are still there"""
+        texts = formats.sarc_write({"Msg/A.msbt": msbt({"One": "one!", "Two": "two", "New": "new", "Park": "park"})})
+        self.write(self.root / "game/romfs", {NEWER: texts, TABLE.replace("110", "121"): self.new[TABLE]} |
+                   numbered("121", {"Mals/USen.Product.sarc": "121"}))
+
+    @staticmethod
+    def texts_in(data):
+        _, _, labels, texts = formats.msbt_read(formats.sarc_read(data)["Msg/A.msbt"])
+        return {n: texts[i].decode("utf-16-le").strip("\0") for n, i in labels.items()}
+
+    def test_newer_game(self):
+        """The files are made under the names the player's copy opens, out of those: a Switch 1 mod's, and a Switch 2 one's of before"""
+        self.newer()
+        whole = {"One": "one!", "Two": "zwei", "New": "new", "Park": "park"}
+        for name, texts in (("Mals/USen.Product.101.sarc.zs", {"One": "one", "Two": "zwei"}),
+                            (OLDER, {"One": "one!", "Two": "zwei", "New": "new"})):
+            report, out, _ = self.run_mod({name: formats.sarc_write({"Msg/A.msbt": msbt(texts)})})
+            self.assertEqual((report["status"], set(out)), ("ready", {NEWER}), report)
+            self.assertEqual(self.texts_in(out[NEWER]), whole)
+        # one for this version, with one for the version before in the same mod: that one, as it is
+        mine = formats.sarc_write({"Msg/A.msbt": msbt({"One": "1"})})
+        _, out, _ = self.run_mod({NEWER: mine, OLDER: b"SARC other"})
+        self.assertEqual((out[NEWER], OLDER in out), (mine, False))
+
+    def test_older_game(self):
+        """A mod made for the newer add-on, on a copy without it"""
+        self.write(self.root / "game/romfs", numbered("110", {"Mals/USen.Product.sarc": "110"}))
+        report, out, _ = self.run_mod({NEWER: formats.sarc_write({"Msg/A.msbt": msbt({"One": "one!", "Two": "zwei", "New": "new"})})})
+        self.assertEqual((report["status"], self.texts_in(out[OLDER])), ("ready", {"One": "one!", "Two": "zwei", "New": "new"}))
+
+    def test_renumber(self):
+        """An installed mod after the game folder was built with a newer add-on, and back"""
+        mod, game = self.root / "mod", self.root / "game"
+        hero = formats.sarc_write({"P.bgyml": b"x" * 9000})
+        self.write(mod / "romfs", {OLDER: formats.sarc_write({"Msg/A.msbt": msbt({"One": "one!", "Two": "zwei" * 400, "New": "new"})}),
+                                   "Pack/Actor/Hero.pack.zs": hero, TABLE: convert.Sizes.table({zlib.crc32(b"P.bgyml"): 9500})})
+        (mod / convert.LOOKS_LIST).write_text(OLDER + "\n")
+        self.write(game / "romfs", numbered("110", {"Mals/USen.Product.sarc": "110"}))
+
+        def there():
+            return {p.relative_to(mod / "romfs").as_posix() for p in (mod / "romfs").rglob("*") if p.is_file()}
+        with patch.object(convert, "load_reference", lambda: self.ref):
+            self.assertFalse(convert.renumber(mod, game))
+            self.newer()
+            self.assertTrue(convert.renumber(mod, game))
+            newest = TABLE.replace("110", "121")
+            self.assertEqual(there(), {NEWER, newest, "Pack/Actor/Hero.pack.zs"})
+            self.assertEqual(self.texts_in(formats.unpack((mod / "romfs" / NEWER).read_bytes())),
+                             {"One": "one!", "Two": "zwei" * 400, "New": "new", "Park": "park"})
+            rows = convert.Sizes.rows_of(formats.unpack((mod / "romfs" / newest).read_bytes()))
+            self.assertEqual(rows[zlib.crc32(b"P.bgyml")], 9500)   # (what the mod said of a file inside a pack)
+            self.assertEqual((mod / convert.LOOKS_LIST).read_text(), NEWER + "\n")
+            self.assertFalse(convert.renumber(mod, game))
+            shutil.rmtree(game)
+            self.write(game / "romfs", self.new | numbered("110", {"Mals/USen.Product.sarc": "110"}))
+            self.assertTrue(convert.renumber(mod, game))
+            self.assertEqual(there(), {OLDER, TABLE, "Pack/Actor/Hero.pack.zs"})
 
     def test_reports(self):
         """Damaged content is said of its file and does not stop the others, and what was left out is not "nothing changed" """

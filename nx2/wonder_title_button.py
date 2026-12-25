@@ -14,6 +14,8 @@ The Switch 2 Edition's title screen has a button that launches the Nintendo Swit
 They are written to <game folder>/title_ui: Pack/, RSDB/ and UI/, the same for every shape, and <shape>/ (16x9 and wonder_wide_ui.py's).
 host/wonder_title_button.c serves them, and tells the Options screen to open on PC Settings. Every name, hash and size is
 checked first; on anything else (another version of the game) the button stays the game's. Nothing here holds game data.
+The two tables' names have a number, another one with a newer add-on: they are made under the names this copy opens
+(nx2/game_names.py), which files.txt tells the host.
 
     python nx2/wonder_title_button.py --game <game folder>     (after wonder_wide_ui.py: its layouts are the base)
 """
@@ -26,15 +28,18 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import game_names  # noqa: E402
 from wonder_wide_ui import SUFFIX, VARIANTS, compress, decompress, pane_name, sarc_nodes, sections  # noqa: E402
 
 FOLDER = "title_ui"
 STAMP = "version.txt"
-VERSION = "2"
+VERSION = "3"
+NAMES = "files.txt"   # (the tables, by the names the game opens: host/wonder_title_button.c)
 PACK = "Pack/PostResident.pack.zs"
 LAYOUT = "Layout/LSwitchBtn" + SUFFIX
-SCREENS = "RSDB/UIScreen.Product.110.rstbl.byml.zs"
-CATEGORIES = "UI/LayoutArchiveCategory.Product.110.byml.zs"
+# (without their number)
+SCREENS = "RSDB/UIScreen.Product.rstbl.byml.zs"
+CATEGORIES = "UI/LayoutArchiveCategory.Product.byml.zs"
 FILES = (PACK, LAYOUT, SCREENS, CATEGORIES)
 SCREEN, SCREEN_CATEGORIES = "Option", ("CourseMap", "WorldMap")
 # (a list the table already has, on another screen: the Options screen's entry is pointed at it)
@@ -425,9 +430,11 @@ def same(readers, what):
     return found[0]
 
 
-def generate(readers, wide, out, say=print):
-    """title_ui/ at out: readers is {each of FILES: [reader of each copy the game has]}"""
+def generate(readers, wide, out, opens, say=print):
+    """title_ui/ at out: readers is {each of FILES: [reader of each copy the game has]}, opens the names it opens the tables by"""
     shutil.rmtree(out, ignore_errors=True)
+    if not all(rel in opens for rel in (SCREENS, CATEGORIES)):
+        raise ValueError("this copy does not say which tables it opens")
     pack = patch_pack(decompress(same(readers[PACK], PACK)))
     screens = patch_screens(decompress(same(readers[SCREENS], SCREENS)))
     categories = patch_categories(decompress(same(readers[CATEGORIES], CATEGORIES)))
@@ -442,18 +449,21 @@ def generate(readers, wide, out, say=print):
                     made[shape] = patch_layout(decompress(f.read()), cog)
             else:
                 made[shape] = made["16x9"]
-    for rel, data in ((PACK, pack), (SCREENS, screens), (CATEGORIES, categories)):
+    for rel, data in ((PACK, pack), (opens[SCREENS], screens), (opens[CATEGORIES], categories)):
         write(os.path.join(out, rel), compress(data))
     for shape, data in made.items():
         write(os.path.join(out, shape, LAYOUT), compress(data))
+    write(os.path.join(out, NAMES), "".join(opens[rel] + "\n" for rel in (SCREENS, CATEGORIES)).encode())
     # (last: the host takes the folder only with it, so a run that stopped half way is not read)
     write(os.path.join(out, STAMP), (VERSION + "\n").encode())
     say("the title screen's PC settings button: made")
 
 
 def game_files(game):
-    """({rel: [reader of each copy]}, closer) of a game folder: romfs and dlc, or the .nup's through its indexes"""
+    """({rel: [reader of each copy]}, opens for generate(), closer) of a game folder: romfs and dlc, or the .nup's through its
+    indexes"""
     import nup
+    opens = game_names.of(game).opens
     readers, opened = {rel: [] for rel in FILES}, []
     for folder, index in (("romfs", nup.ROMFS_INDEX), ("dlc", nup.DLC_INDEX)):
         path = os.path.join(game, index)
@@ -461,27 +471,27 @@ def game_files(game):
             ix = nup.IndexedRomfs(path)
             opened.append(ix)
             for rel in readers:
-                folder_name, name = rel.split("/")
-                if any(n == name and not is_dir for n, is_dir in ix.listdir(folder_name)):
-                    readers[rel].append(lambda ix=ix, rel=rel: ix.read(rel))
+                name = opens.get(rel, rel)
+                if name in ix.entries:
+                    readers[rel].append(lambda ix=ix, name=name: ix.read(name))
         else:
             for rel in readers:
-                p = os.path.join(game, folder, *rel.split("/"))
+                p = os.path.join(game, folder, *opens.get(rel, rel).split("/"))
                 if os.path.isfile(p):
                     def read(p=p):
                         with open(p, "rb") as f:
                             return f.read()
                     readers[rel].append(read)
-    return readers, lambda: [ix.close() for ix in opened]
+    return readers, opens, lambda: [ix.close() for ix in opened]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--game", required=True, help="the game folder (it holds romfs or wondershot_romfs.idx)")
     args = parser.parse_args(argv)
-    readers, close = game_files(args.game)
+    readers, opens, close = game_files(args.game)
     try:
-        generate(readers, os.path.join(args.game, "wide_ui"), os.path.join(args.game, FOLDER))
+        generate(readers, os.path.join(args.game, "wide_ui"), os.path.join(args.game, FOLDER), opens)
     finally:
         close()
     return 0

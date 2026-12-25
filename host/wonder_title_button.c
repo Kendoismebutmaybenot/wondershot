@@ -20,9 +20,8 @@ static char title_ui_dir[1024], title_ui_shape[8];   /* ("" : the game's own but
 void hos_title_ui_init(const char *image_path, const char *shape) {
     /* These are one thing: with a mod's file for any, none is served (a press must not be told to the Options screen while
        the title still asks to launch the Switch edition, or where the title has no Options screen to open) */
-    static const char *const files[] = {"Layout/LSwitchBtn.Nin_Ounce_NVN2.blarc.zs", "Pack/PostResident.pack.zs",
-                                        "RSDB/UIScreen.Product.110.rstbl.byml.zs",
-                                        "UI/LayoutArchiveCategory.Product.110.byml.zs"};
+    static char tables[2][128];   /* (the two tables, by the names this copy of the game opens: files.txt) */
+    static const char *const files[] = {"Layout/LSwitchBtn.Nin_Ounce_NVN2.blarc.zs", "Pack/PostResident.pack.zs", tables[0], tables[1]};
     title_ui_dir[0] = 0;
     const char *slash = strrchr(image_path, '/'), *back = strrchr(image_path, '\\');
     if (back > slash) slash = back;
@@ -33,8 +32,16 @@ void hos_title_ui_init(const char *image_path, const char *shape) {
     FILE *f = fopen(path, "rb");
     int version = 0;
     if (f) version = fgetc(f), fclose(f);
-    if (version != '2') {
+    if (version != '3') {
         hos_log("boot: no PC settings button on the title screen (%s)", version ? "another version's files" : "no files");
+        return;
+    }
+    snprintf(path, sizeof path, "%s/files.txt", dir);
+    f = fopen(path, "rb");
+    const int listed = f ? fscanf(f, "%127s %127s", tables[0], tables[1]) : 0;
+    if (f) fclose(f);
+    if (listed != 2) {
+        hos_log("boot: no PC settings button on the title screen: no list of its files");
         return;
     }
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {

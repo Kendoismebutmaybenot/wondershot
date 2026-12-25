@@ -207,6 +207,8 @@ static uint64_t text_box;
 static char text[512];
 int hos_mods_file(const char *rel, char *out, size_t cap) { (void)out, (void)cap; return mod_file && strstr(rel, mod_file); }
 int hos_mods_quit_sized(void) { return sized; }
+static const char *table = "System/Resource/ResourceSizeTable.Product.121.Nin_Ounce_NVN2.rsizetable.zs";
+const char *hos_mods_sizes_rel(void) { return table; }
 const char *rx_quit_text(int which) { return which == MKWVK_QUIT_LABEL ? "Quit" : which == MKWVK_QUIT_ASK ? "Sure?" : "Unsaved"; }
 void rx_quit_game(void) { quits++; }
 void hos_title_ui_name(Ctx *c, uint64_t screen, uint64_t buf) { (void)c, (void)screen, (void)buf; }
@@ -281,7 +283,10 @@ int main(int argc, char **argv) {
     }
     mod_file = 0, sized = 0, hos_quit_ui_init(image, 0);
     CHECK(!hos_quit_ui_romfs("Pack/Bootup.Nin_Ounce_NVN2.pack.zs", path, sizeof path));
-    sized = 1, hos_quit_ui_init(image, "32x9");   /* (a shape with no files) */
+    const char *const its_table = table;
+    sized = 1, table = "", hos_quit_ui_init(image, 0);   /* (a game with no size table) */
+    CHECK(!hos_quit_ui_romfs("Pack/Bootup.Nin_Ounce_NVN2.pack.zs", path, sizeof path));
+    table = its_table, hos_quit_ui_init(image, "32x9");   /* (a shape with no files) */
     CHECK(!hos_quit_ui_romfs("Pack/Bootup.Nin_Ounce_NVN2.pack.zs", path, sizeof path));
 
     for (int wide = 0; wide < 2; wide++) {
@@ -376,7 +381,8 @@ class Host(unittest.TestCase):
     def test_a_press_asks_and_only_its_ok_quits(self):
         source = (ROOT / "host/wonder_quit_button.c").read_text(encoding="utf-8")
         files = re.findall(r'"((?:Pack|Layout|System)/[^"]+\.zs)"', source)
-        self.assertEqual(len(files), 4)
+        self.assertEqual(len(files), 3)
+        files.append("System/Resource/ResourceSizeTable.Product.121.Nin_Ounce_NVN2.rsizetable.zs")
         with tempfile.TemporaryDirectory(prefix="quit-host-") as tmp:
             tmp = Path(tmp)
             (tmp / "host").mkdir()

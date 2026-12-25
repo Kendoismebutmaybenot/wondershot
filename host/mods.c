@@ -865,11 +865,12 @@ static void take_sizes(const char *name) {
     lower_slash(sizes_key);
 }
 
-/* Wonder has two: the Switch 2 Edition reads ...Product.110.Nin_Ounce_NVN2, never ...Product.120. Else the first by name */
+/* Wonder has several: the Switch 2 Edition reads its own (...Nin_Ounce_NVN2), never the Switch 1's ...Product.120, and with a newer
+   add-on over the game's files the add-on's: Product.121, not the 110 that is still there. Else the first by name */
 static void better_sizes(const char *name) {
     const char *now = sizes_rel[0] ? last_sep(sizes_rel) + 1 : NULL;
     const int mine = strstr(name, ".Nin_Ounce_NVN2.") != NULL, had = now && strstr(now, ".Nin_Ounce_NVN2.") != NULL;
-    if (!now || mine > had || (mine == had && strcmp(name, now) < 0)) take_sizes(name);
+    if (!now || mine > had || (mine == had && (mine ? strcmp(name, now) > 0 : strcmp(name, now) < 0))) take_sizes(name);
 }
 static void indexed_sizes(void *arg, const char *name, int is_dir, uint64_t size) {
     (void)arg, (void)size;
@@ -893,6 +894,12 @@ static void find_sizes(void) {
         if (ends_ci(fd.cFileName, ".rsizetable.zs")) better_sizes(fd.cFileName);
     } while (FindNextFileA(f, &fd));
     FindClose(f);
+}
+
+/* The game's size table by its RomFS path, "" without one (hos_main.c, wonder_quit_button.c: also with no mods folder) */
+const char *hos_mods_sizes_rel(void) {
+    if (!sizes_rel[0]) find_sizes();
+    return sizes_rel;
 }
 
 static void mod_text(Mod *m);

@@ -338,24 +338,27 @@ class Store:
 
     def combine(self):
         """Put together the files several mods change, in mods/.combined, for host/mods.c take_combined"""
+        import game_names
         import mod_convert
         import mod_formats as formats
 
-        owners = self.owners()
+        owners, version = self.owners(), game_names.of(self.install).sizes   # (another version of the game: another name)
 
         def signature(own):
             return [[mid, p.stat().st_size, p.stat().st_mtime_ns] for mid, p in own]
         have = self.combined()
-        if (owners or not self.both.exists()) and have.keys() == owners.keys() and all(have[n]["from"] == signature(own) for n, own in owners.items()):
+        try:
+            info = json.loads((self.both / "info.json").read_bytes())
+            before = info["files"] if info["game"] == version else None
+        except (OSError, ValueError, KeyError, TypeError):
+            before = None
+        if (before is not None or not owners) and (owners or not self.both.exists()) and have.keys() == owners.keys() and all(have[n]["from"] == signature(own) for n, own in owners.items()):
             return
         try:
             idle(self.install)
         except ModError:
             return   # (the game runs: at the next look)
-        try:
-            before = json.loads((self.both / "info.json").read_bytes())["files"]
-        except (OSError, ValueError, KeyError):
-            before = {}
+        before = before or {}
         (self.both / "key.txt").unlink(missing_ok=True)
         if not owners:
             shutil.rmtree(self.both, ignore_errors=True)
@@ -389,12 +392,30 @@ class Store:
                 p.unlink()
         self.both.mkdir(exist_ok=True)
         if rows:
-            table = self.both / "romfs" / mod_convert.SIZES
+            table = self.both / "romfs" / version
             table.parent.mkdir(parents=True, exist_ok=True)
             atomic(table, formats.pack(mod_convert.Sizes.table(rows)))
         atomic(self.both / mod_convert.LOOKS_LIST, "".join(n + "\n" for n in looks).encode())
-        atomic(self.both / "info.json", json.dumps(dict(key=self.key(), files=files)).encode())
+        atomic(self.both / "info.json", json.dumps(dict(key=self.key(), game=version, files=files)).encode())
         atomic(self.both / "key.txt", self.key().encode())
+
+    def renumber(self):
+        """Make the installed mods' files for the version of the game there is now: a newer add-on opens some by other names"""
+        import game_names
+        import mod_convert
+        names = game_names.of(self.install)
+        for mid in self.order:
+            path = self.paths[mid]
+            if not (path / META).is_file():   # (not one the Builder installed)
+                continue
+            there = {p.relative_to(path / "romfs").as_posix() for p in (path / "romfs").rglob("*") if p.is_file()}
+            if all(names.opens.get(game_names.plain(n), names.sizes if SIZE_TABLE.search(n) else n) == n for n in there):
+                continue
+            try:
+                idle(self.install)
+                mod_convert.renumber(path, self.install)
+            except (OSError, ValueError, ModError, mod_convert.Unsupported):
+                continue   # (the game runs, or cannot be read: at the next look)
 
     def relabel(self):
         """Look again at the mods installed when more of a model counted as gameplay"""

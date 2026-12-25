@@ -86,6 +86,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     const char *table = "System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs";
+    CHECK(!strcmp(hos_mods_sizes_rel(), table));   /* (with and without mods; the older one is there too) */
     if (!strcmp(mode, "none")) {
         CHECK(!hos_mods_romfs(table, out, sizeof out) && !hos_mods_romfs("Model/A.bfres.zs", out, sizeof out));
         char cache[1100];
@@ -224,6 +225,8 @@ int hos_title_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (voi
 
         game = tmp / "game"
         romfs = game / "romfs"
+        for older in ("110.Nin_Ounce_NVN2", "120.Nin_NX_NVN"):   # (the game before its add-on, and the Switch 1's: not opened)
+            put(romfs / TABLE.replace("111.Nin_Ounce_NVN2", older), raw_frame(restbl({"Model/A.bfres": 1})))
         put(romfs / TABLE, raw_frame(restbl({"Model/A.bfres": 1300, "Tex/B.bntx": 600, "Other/C.byml": 500, "Keep/E.bntx": 777, "Layout/P.blarc": 900})))
         put(game / "quit_ui/sizes.txt", b"250 Layout/P.blarc\n")   # (nx2/wonder_quit_button.py's: what its files need more)
         put(romfs / "Model/A.bfres.zs", raw_frame(bytes(1000)))

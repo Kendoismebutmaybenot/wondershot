@@ -82,6 +82,7 @@ def run(a):
     if cmd in ("browse", "info", "updates", "list"):
         with store.session():
             if cmd == "list":
+                store.renumber()
                 store.relabel()
                 store.combine()
             result = store.listing()

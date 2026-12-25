@@ -15,9 +15,10 @@ import time
 import unittest
 from unittest.mock import patch
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "nx2"))
+sys.path[:0] = [str(ROOT / "nx2"), str(ROOT / "tests")]
 import mod_archive as archive  # noqa: E402
 import mod_gamebanana as gb  # noqa: E402
 import mod_store as store  # noqa: E402
@@ -267,6 +268,47 @@ class StoreTests(Temp):
                 self.assertEqual(db.listing()["conflicts"][0]["files"], 1)
         self.cli("disable", "--mod", "local/Hand")
         self.assertTrue((self.root/"outside.zs").is_file())
+
+    def test_newer_game(self):
+        """The game folder built again with a newer add-on: the installed mods' files, and those of several mods together, by its names"""
+        import mod_convert
+        import mod_formats as formats
+        import mod_merge
+        from test_wonder_game_names import numbered, write
+        old, new = "RSDB/A.Product.110.byml.zs", "RSDB/A.Product.121.byml.zs"
+        table = "System/Resource/ResourceSizeTable.Product.%s.Nin_Ounce_NVN2.rsizetable.zs"
+
+        sizes = mod_convert.Sizes.table({zlib.crc32(b"RSDB/A.Product.%d.byml" % n): 300 for n in (110, 121)})
+
+        def data(**values):
+            return formats.byml_write(7, dict(One=1, Two=2) | values)
+        write(self.game/"romfs", {old: data(), table % "110": sizes} | numbered("110", {"RSDB/A.Product.byml": "110"}))
+        for name, values in (("a", dict(One="x" * 3000)), ("b", dict(Two=9))):
+            shutil.rmtree(self.src)
+            write(self.src, {old: data(**values)})
+            self.install(name)
+        (self.game/"mods/Hand/romfs/RSDB").mkdir(parents=True)
+        (self.game/"mods/Hand/romfs"/old).write_bytes(b"the player's own")
+        self.cli("disable", "--mod", "local/Hand")
+
+        def files(folder):
+            return {p.relative_to(folder/"romfs").as_posix() for p in (folder/"romfs").rglob("*") if p.is_file()}
+        both = self.game/"mods/.combined"
+        self.cli("list")
+        self.assertEqual(files(both), {old, table % "110"})
+        write(self.game/"romfs", {new: data(Three=3), table % "121": sizes} | numbered("121", {"RSDB/A.Product.byml": "121"}))
+        ref = mod_merge.Reference()   # (what the one in the repository has of two versions: scripts/wonder_mod_reference.py --add)
+        mod_convert.compare(ref, data(), data(Three=3), "RSDB/A.Product.byml")
+        with patch.object(mod_convert, "load_reference", lambda: ref), store.Store(self.game).session() as db:
+            db.renumber()
+            db.combine()
+            self.assertEqual([m["status"] for m in db.listing()["mods"]][:2], ["ready", "ready"])
+        for mod in ("a", "b"):
+            self.assertIn(new, files(self.game/"mods"/("Mod " + mod)))
+            self.assertNotIn(old, files(self.game/"mods"/("Mod " + mod)))
+        self.assertEqual(files(both), {new, table % "121"})
+        self.assertEqual(formats.byml_read(formats.unpack((both/"romfs"/new).read_bytes()))[1], dict(One="x" * 3000, Two=9, Three=3))
+        self.assertEqual((self.game/"mods/Hand/romfs"/old).read_bytes(), b"the player's own")
 
     def test_cache(self):
         old, new = self.cache/"tmpold", self.cache/"tmpnew"

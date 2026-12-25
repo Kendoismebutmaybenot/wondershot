@@ -520,6 +520,22 @@ def main():
             assert got_pane[:2] == (0.0, 0.0) and abs(got_pane[2] - 1920.0 * factor) < 1e-3 \
                 and abs(got_pane[3] - 1080.0 * factor) < 1e-3, layout_name
 
+        # Add-on 1.2.1 calls the title's right half by other names: it is treated the same.
+        def halves(group, art, pattern):
+            return bytes(layout([pane(b"pan1", "RootPane", width=1920.0), start, pane(b"pan1", group), start,
+                                 pane(b"pic1", pattern, x=960.0, width=770.0, height=1080.0),
+                                 pane(b"pic1", art, x=960.0, width=1138.0, height=1620.0, origin=2), end, end]))
+        for shape in (aspect, 21.0 / 9.0):
+            made = []
+            for names in (("N_Spred", "P_SpredBG", "P_SpredPtn"), ("N_UpdateBG", "P_UpdateBG", "P_UpdateBGPtn")):
+                was = halves(*names)
+                now = bytes(only_layout(ui.patch_archive("Title", sarc("blyt/Title.bflyt", was), shape, shape, []), "blyt/Title.bflyt"))
+                assert now != was
+                for new, old in ui.RENAMED.items():
+                    now = now.replace(new.encode().ljust(16, b"\0"), old.encode().ljust(16, b"\0"))
+                made.append(now)
+            assert made[0] == made[1], "the title of add-on 1.2.1 at %s" % shape
+
         # The title's two key-art halves share the pan-and-scan offset that keeps the right-hand art in view,
         # while its decorative tiling patterns still stretch.
         title = layout([pane(b"pan1", "RootPane", width=1920.0), start,

@@ -24,6 +24,7 @@ import shutil
 import struct
 import zlib
 
+import game_names
 import mod_formats as formats
 from mod_formats import FormatError, Hashed, U32
 import mod_merge
@@ -33,6 +34,7 @@ import mod_textures
 REFERENCE = Path(__file__).resolve().parent.parent/"assets"/"wonder_mods"/"switch1_reference.wmref"
 SWITCH2_BUILD = "ec47e6f8"
 VERSION, PLATFORM = re.compile(r"\.Product\.1[012]\d(?=\.)"), re.compile(r"\.Nin_(NX_NVN|Ounce_NVN2)(?=\.)")
+NUMBERED = re.compile(r"\.Product\.\d{3}(?=\.)")
 SIZE_TABLE = re.compile(r"(^|/)System/Resource/ResourceSizeTable\.", re.I)
 # Graphs and banks whose format changed between the consoles: the new game's own stay unless the mod changed them
 PROGRAMS = {".ainb": "AI", ".asb": "animation graph", ".baev": "animation events", ".belnk": "effect links", ".bslnk": "sound links"}
@@ -40,7 +42,8 @@ PROGRAMS = {".ainb": "AI", ".asb": "animation graph", ".baev": "animation events
 LOOKS = ("UI/", "Mals/", "Voice/", "Font/")
 # ... and those that do when nothing but textures, materials and effects changed: named in this file of the converted mod
 MAYBE_LOOKS, LOOKS_LIST = ("Layout/", "Model/", "Effect/", "Env/"), "wondershot_cosmetic.txt"
-SIZES = "System/Resource/ResourceSizeTable.Product.110.Nin_Ounce_NVN2.rsizetable.zs"
+# The numbers the Switch 2 Edition's own files have (110, and 121 with add-on 1.2.1). The Switch 1 game's: 100, 101 and 120
+SWITCH2_NUMBER = re.compile(r"\.Product\.(11\d|121)(?=\.)")
 # What the game's size table gives a file over its own size, at most (measured over the whole table), for files it does not list
 OVERHEAD = {"pack": 344, "byml": 264, "bwav": 264, "bars": 642, "bntx": 8272, "genvb": 8280, "bfevfl": 288, "bphsh": 368, "baev": 288,
             "ainb": 489, "blarc": 20860, "sarc": 4184, "bphsc": 4736, "bgyml": 69600}
@@ -89,6 +92,9 @@ class Game:
         for n in names:
             self.lower[n.lower()] = n
             self.places.setdefault(place(n).lower(), []).append(n)
+        opens = game_names.Names(self.read)
+        self.sizes = opens.sizes
+        self.opens = {place(n).lower(): n for n in opens.opens.values() if n.lower() in self.lower}
 
     def __enter__(self):
         return self
@@ -99,7 +105,9 @@ class Game:
 
     def target(self, path):
         """The file the Switch 2 Edition opens in this one's place, or None"""
-        names = self.places.get(place(path).lower(), ())
+        names, opened = self.places.get(place(path).lower(), ()), self.opens.get(place(path).lower())
+        if opened:   # (the game's own word for it: several numbers can be there)
+            return self.lower[opened.lower()]
 
         def order(n):
             return ".Nin_NX_NVN." in n, ".Product.110." not in n and ".Product." in n, n
@@ -148,7 +156,7 @@ def console(name, data):
         found = {console(n, d) for n, d in formats.sarc_read(data).items()}
         if found - {None}:
             return "s1" if "s1" in found else "s2"
-    return "s1" if ".Nin_NX_NVN." in name or ".Product.10" in name else "s2" if ".Nin_Ounce_NVN2." in name or ".Product.11" in name else None
+    return "s1" if ".Nin_NX_NVN." in name or ".Product.10" in name else "s2" if ".Nin_Ounce_NVN2." in name or SWITCH2_NUMBER.search(name) else None
 
 
 class Sizes:
@@ -157,12 +165,17 @@ class Sizes:
     def __init__(self, game):
         self.rows, self.out = {}, {}
         try:
-            data = formats.unpack(game.read(SIZES))
+            data = formats.unpack(game.read(game.sizes))
         except (OSError, KeyError, FormatError):
             return
-        if data[:6] == b"RESTBL":
-            n, = struct.unpack_from("<I", data, 14)
-            self.rows = dict(struct.iter_unpack("<II", data[22:22 + 8 * n]))
+        self.rows = self.rows_of(data)
+
+    @staticmethod
+    def rows_of(data):
+        if data[:6] != b"RESTBL":
+            return {}
+        n, = struct.unpack_from("<I", data, 14)
+        return dict(struct.iter_unpack("<II", data[22:22 + 8 * n]))
 
     def note(self, name, body, old):
         """A file the mod changes or adds (old None), by the name the table has it under"""
@@ -756,6 +769,53 @@ def patch_builds(folder):
     return out
 
 
+def other_number(rel, target):
+    """Whether a mod's file is a Switch 2 one of another version of the game than the player's"""
+    return bool(target and SWITCH2_NUMBER.search(rel)) and NUMBERED.search(rel)[0] != NUMBERED.search(target)[0]
+
+
+def renumber(path, install):
+    """Make an installed mod's files for the version of the game that the install is now. Whether anything was changed"""
+    romfs, moved = path/"romfs", {}
+    with Game(install) as game:
+        found = []
+        for p in sorted(p for p in romfs.rglob("*") if p.is_file() and VERSION.search(p.name)):
+            rel = p.relative_to(romfs).as_posix()
+            if not SIZE_TABLE.search(rel) and other_number(rel, target := game.target(rel)):
+                found.append((p, rel, target))
+        c = Converter(game, load_reference()) if found else None
+        for p, rel, target in found:
+            try:
+                have = formats.unpack(game.read(target))
+                body, how = c.file(formats.unpack(p.read_bytes()), have, place(target))
+            except DAMAGED:
+                continue   # (left as it is: the game does not open it)
+            if how != "same":
+                (romfs/target).write_bytes(formats.pack(body) if target.endswith(".zs") else body)
+                c.sizes.note(target.removesuffix(".zs"), body, have)
+            moved[p] = rel, target
+        rows, tables = dict(c.sizes.out) if c else {}, []
+        for p in (romfs/"System"/"Resource").glob("ResourceSizeTable.*.Nin_Ounce_NVN2.rsizetable.zs"):
+            if p.name.lower() != game.sizes.rpartition("/")[2].lower():
+                tables.append(p)
+        if not moved and not tables:
+            return False
+        for p in (*tables, romfs/game.sizes):
+            if p.is_file():
+                for key, size in Sizes.rows_of(formats.unpack(p.read_bytes())).items():
+                    rows[key] = max(size, rows.get(key, 0))
+        if rows:
+            (romfs/game.sizes).parent.mkdir(parents=True, exist_ok=True)
+            (romfs/game.sizes).write_bytes(formats.pack(Sizes.table(rows)))
+    for p in (*moved, *tables):   # (last: stopped half way, it is done again from the files as they were)
+        p.unlink()
+    names = {rel: target for rel, target in moved.values()}
+    if (path/LOOKS_LIST).is_file():
+        looks = (path/LOOKS_LIST).read_text("utf-8").splitlines()
+        (path/LOOKS_LIST).write_text("".join(names.get(n, n) + "\n" for n in looks), "utf-8", newline="\n")
+    return True
+
+
 def load_reference():
     return Reference.load(formats.unpack(REFERENCE.read_bytes()))
 
@@ -818,7 +878,8 @@ def convert(src, dst, install, progress=lambda *a: None, reference=None):
             rel = p.relative_to(romfs).as_posix()
             at = place(rel).lower()
             version = VERSION.search(rel)
-            rank = (".Nin_Ounce_NVN2." in rel, version[0] if version else "", rel.endswith(".zs"))
+            rank = (".Nin_Ounce_NVN2." in rel, version is not None and (game.target(rel) or "").lower() == rel.lower(),
+                    bool(SWITCH2_NUMBER.search(rel)), version[0] if version else "", rel.endswith(".zs"))
             if at not in best or rank > best[at][0]:
                 best[at] = rank, rel
         chosen = {rel for _, rel in best.values()}
@@ -841,13 +902,14 @@ def convert(src, dst, install, progress=lambda *a: None, reference=None):
                 counts["skipped"] += 1
                 continue
             c.notes, c.failed, c.looks, c.gone = [], [], True, 0
-            c.old = ".Product.11" not in rel and ".Nin_Ounce_NVN2." not in rel
+            c.old = not SWITCH2_NUMBER.search(rel) and ".Nin_Ounce_NVN2." not in rel
             c.s2 += made[rel] == "s2"
             c.s1 += made[rel] == "s1"
             try:
                 raw = p.read_bytes()
                 have = formats.unpack(game.read(target)) if target else None
-                body, how = (c.native if for2 or made[rel] == "s2" else c.file)(formats.unpack(raw), have, place(target or rel))
+                right = (for2 or made[rel] == "s2") and not other_number(rel, target)
+                body, how = (c.native if right else c.file)(formats.unpack(raw), have, place(target or rel))
             except DAMAGED as e:
                 say(rel, "unsupported", sentence(reason(e)))
                 bad += 1
@@ -885,7 +947,7 @@ def convert(src, dst, install, progress=lambda *a: None, reference=None):
                 say(rel, how, note)
                 counts["copied" if how == "copied" else "converted"] += 1
         if c.sizes.out:
-            out = dst/"romfs"/SIZES
+            out = dst/"romfs"/game.sizes
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(formats.pack(Sizes.table(c.sizes.out)))
         if looks:

@@ -14,6 +14,7 @@
 
 int hos_mods_file(const char *rel, char *out, size_t cap);   /* mods.c */
 int hos_mods_quit_sized(void);
+const char *hos_mods_sizes_rel(void);
 
 static char quit_ui_dir[1024], quit_ui_shape[8];   /* ("" : no button, the menus are the game's) */
 
@@ -21,9 +22,8 @@ static char quit_ui_dir[1024], quit_ui_shape[8];   /* ("" : no button, the menus
 void hos_quit_ui_init(const char *image_path, const char *shape) {
     /* The button is one thing in these: with a mod's file for any of them the others would name a pane or a button that is
        not there, so none is served */
-    static const char *const files[] = {"Pack/Bootup.Nin_Ounce_NVN2.pack.zs", "Layout/Pause.Nin_Ounce_NVN2.blarc.zs",
-                                        "Layout/MainMenu.Nin_Ounce_NVN2.blarc.zs",
-                                        "System/Resource/ResourceSizeTable.Product.110.Nin_Ounce_NVN2.rsizetable.zs"};
+    const char *const files[] = {"Pack/Bootup.Nin_Ounce_NVN2.pack.zs", "Layout/Pause.Nin_Ounce_NVN2.blarc.zs",
+                                 "Layout/MainMenu.Nin_Ounce_NVN2.blarc.zs", hos_mods_sizes_rel()};
     quit_ui_dir[0] = 0;
     const char *slash = strrchr(image_path, '/'), *back = strrchr(image_path, '\\');
     if (back > slash) slash = back;
@@ -49,7 +49,7 @@ void hos_quit_ui_init(const char *image_path, const char *shape) {
             return;
         }
     }
-    if (!hos_mods_quit_sized()) {
+    if (!files[3][0] || !hos_mods_quit_sized()) {
         hos_log("boot: no Quit Game button in the pause menus: the mods' size table has no room for it");
         return;
     }

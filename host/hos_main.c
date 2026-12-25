@@ -2071,6 +2071,7 @@ static void wonder_wide_ui_init(const char *image_path) {
     if (back > slash) slash = back;
     extern char hos_wonder_wide_ui_dir[1024];   /* mods.c */
     int hos_mods_romfs(const char *rel, char *out, size_t cap);
+    const char *hos_mods_sizes_rel(void);
     char dir[1024], stamp[sizeof dir + 32], table[1024];
     snprintf(dir, sizeof dir, "%.*swide_ui", slash ? (int)(slash - image_path + 1) : 0, image_path);
     snprintf(stamp, sizeof stamp, "%s/version.txt", dir);
@@ -2081,7 +2082,7 @@ static void wonder_wide_ui_init(const char *image_path) {
     }
     fclose(f);
     /* The grown layouts need the wide UI's size table: not when a mod's own is served in the game's place. */
-    if (hos_mods_romfs("System/Resource/ResourceSizeTable.Product.110.Nin_Ounce_NVN2.rsizetable.zs", table, sizeof table)) {
+    if (hos_mods_romfs(hos_mods_sizes_rel(), table, sizeof table)) {
         hos_log("boot: a mod changes the game's size table: the 16:9 UI is fitted to the middle");
         return;
     }

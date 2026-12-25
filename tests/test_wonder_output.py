@@ -68,6 +68,7 @@ void hos_monitor_prepare(void) {}
 int hos_monitor_screen_size(int *w, int *h) { *w = sw; *h = sh; return sw && sh; }
 int GetSystemMetrics(int which) { return which ? sh : sw; }
 int hos_mods_romfs(const char *rel, char *out, size_t cap) { (void)rel; (void)out; (void)cap; return 0; }
+const char *hos_mods_sizes_rel(void) { return ""; }
 #define hos_log(...) ((void)0)
 ''' + state + setup + r'''
 static void set_arena_hooks(int present) {

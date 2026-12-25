@@ -373,8 +373,13 @@ def sections(d):
         at += size
 
 
+# Panes that the add-on 1.2.1's files have under other names: the tables here use the older ones
+RENAMED = {"N_UpdateBG": "N_Spred", "P_UpdateBG": "P_SpredBG", "P_UpdateBGPtn": "P_SpredPtn"}
+
+
 def pane_name(d, at):
-    return bytes(d[at + 0xC:at + 0x24]).split(b"\0")[0].decode("latin1")
+    name = bytes(d[at + 0xC:at + 0x24]).split(b"\0")[0].decode("latin1")
+    return RENAMED.get(name, name)
 
 
 def widen_canvas(layout, canvas):

@@ -1152,6 +1152,7 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, *,
     if LINUX and runtime:
         install_fsr4(runtime, out)
     make_wide_ui(out)
+    fit_mods(out, work)
     make_hdr(out, tools)
     make_shaders(out)
     if not LINUX and runtime:
@@ -1978,6 +1979,18 @@ def make_wide_ui(out):
         if r.returncode != 0:
             shutil.rmtree(os.path.join(out, folder), ignore_errors=True)
             say("%s was not made: %s" % (what, ((r.stderr or r.stdout).strip().splitlines() or ["?"])[-1]))
+
+
+def fit_mods(out, work):
+    """The mods the Builder installed, made for the version of the game the folder has now (nx2/mod_store.py renumber): a newer
+    add-on opens some files by other names. A failure is told and tried again when the Mods page is opened"""
+    if not os.path.isdir(os.path.join(out, "mods")):
+        return
+    r = subprocess.run(PY + [os.path.join(HERE, "wonder_mods.py"), "--install", out, "--cache", os.path.join(work, "mods"), "list"],
+                       cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0:
+        say("mods: not looked at: %s" % ((r.stdout or r.stderr).strip().splitlines() or ["?"])[-1][:300])
 
 
 def make_hdr(out, tools):

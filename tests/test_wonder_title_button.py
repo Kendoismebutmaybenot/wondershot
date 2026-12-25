@@ -195,14 +195,19 @@ class Picture(unittest.TestCase):
             (root / "wide_ui" / "21x9").mkdir(parents=True)
             table, lists = B.compress(screens()), B.compress(categories())
             out = root / "title_ui"
+            opens = {B.SCREENS: "RSDB/UIScreen.Product.121.rstbl.byml.zs", B.CATEGORIES: "UI/LayoutArchiveCategory.Product.120.byml.zs"}
             readers = {B.PACK: [lambda: pack, lambda: pack], B.LAYOUT: [lambda: layout],
                        B.SCREENS: [lambda: table, lambda: table], B.CATEGORIES: [lambda: lists]}
-            B.generate(readers, str(root / "wide_ui"), str(out), say=lambda _: None)
-            for name in ("version.txt", B.PACK, B.SCREENS, B.CATEGORIES, "16x9/" + B.LAYOUT, "21x9/" + B.LAYOUT):
+            B.generate(readers, str(root / "wide_ui"), str(out), opens, say=lambda _: None)
+            self.assertEqual((out / B.NAMES).read_text().split(), list(opens.values()))   # (the names the game opens)
+            for name in ("version.txt", B.PACK, *opens.values(), "16x9/" + B.LAYOUT, "21x9/" + B.LAYOUT):
                 self.assertTrue((out / name).is_file(), name)
             self.assertFalse((out / "32x9").exists())
             with self.assertRaisesRegex(ValueError, "differs"):
-                B.generate({**readers, B.PACK: [lambda: pack, lambda: b"other"]}, str(root / "wide_ui"), str(out))
+                B.generate({**readers, B.PACK: [lambda: pack, lambda: b"other"]}, str(root / "wide_ui"), str(out), opens)
+            self.assertFalse(out.exists())
+            with self.assertRaises(ValueError):   # (a copy that does not say which it opens: no button, not one that opens nothing)
+                B.generate(readers, str(root / "wide_ui"), str(out), {}, say=lambda _: None)
             self.assertFalse(out.exists())
 
 
@@ -354,9 +359,15 @@ static const char *press(uint64_t screen, const char *result) {
 int main(int argc, char **argv) {
     char image[600], path[1024];
     const uint64_t title = TITLE_VTABLE;
+    const char *const screens = argv[2], *const lists = argv[3];
     memcpy(mem + SCREEN, &title, 8);
     snprintf(image, sizeof image, "%s/image.bin", argv[1]);
-    (void)argc;
+    if (argc == 2) {   /* (files that do not say which tables they are for) */
+        hos_title_ui_init(image, 0);
+        CHECK(!hos_title_ui_romfs("Pack/PostResident.pack.zs", path, sizeof path));
+        CHECK(!strcmp(press(SCREEN, "Switch"), "Switch") && !asked);
+        return 0;
+    }
     hos_title_ui_init("nowhere/image.bin", 0);
     CHECK(!hos_title_ui_romfs("Pack/PostResident.pack.zs", path, sizeof path));
     CHECK(!strcmp(press(SCREEN, "Switch"), "Switch") && !asked);   /* (no files: the game's button) */
@@ -371,11 +382,12 @@ int main(int argc, char **argv) {
     for (int wide = 0; wide < 2; wide++) {
         hos_title_ui_init(image, wide ? "21x9" : 0);
         CHECK(hos_title_ui_romfs("Pack/PostResident.pack.zs", path, sizeof path) && strstr(path, "title_ui/Pack/PostResident"));
-        CHECK(hos_title_ui_romfs("RSDB/UIScreen.Product.110.rstbl.byml.zs", path, sizeof path) && strstr(path, "title_ui/RSDB/"));
-        CHECK(hos_title_ui_romfs("UI/LayoutArchiveCategory.Product.110.byml.zs", path, sizeof path) && strstr(path, "title_ui/UI/"));
+        CHECK(hos_title_ui_romfs(screens, path, sizeof path) && strstr(path, "title_ui/RSDB/"));
+        CHECK(hos_title_ui_romfs(lists, path, sizeof path) && strstr(path, "title_ui/UI/"));
         CHECK(hos_title_ui_romfs("Layout/LSwitchBtn.Nin_Ounce_NVN2.blarc.zs", path, sizeof path) &&
               strstr(path, wide ? "title_ui/21x9/Layout/" : "title_ui/16x9/Layout/"));
         CHECK(!hos_title_ui_romfs("Layout/Title.Nin_Ounce_NVN2.blarc.zs", path, sizeof path));
+        CHECK(!hos_title_ui_romfs("RSDB/UIScreen.Product.100.rstbl.byml.zs", path, sizeof path));
     }
     CHECK(!strcmp(press(SCREEN, "Upgrade"), "Upgrade") && !strcmp(press(SCREEN, "SwitchX"), "SwitchX") && !asked);
     CHECK(!strcmp(press(OTHER, "Switch"), "Switch") && !asked);   /* (another screen's) */
@@ -465,12 +477,19 @@ class Host(unittest.TestCase):
     def test_files_served_and_a_press_told(self):
         with tempfile.TemporaryDirectory(prefix="title-host-") as tmp:
             tmp = Path(tmp)
-            game = tmp / "game"
-            for name in (B.PACK, B.SCREENS, B.CATEGORIES, "16x9/" + B.LAYOUT, "21x9/" + B.LAYOUT):
-                B.write(str(game / B.FOLDER / name), b"x")
-            B.write(str(game / B.FOLDER / B.STAMP), (B.VERSION + "\n").encode())
             source = (ROOT / "host/wonder_title_button.c").read_text(encoding="utf-8")
-            self.build(tmp, {"hos.h": HOS, "windows.h": WINDOWS, "wonder_title_button.c": source}, MAIN, str(game))
+            files = {"hos.h": HOS, "windows.h": WINDOWS, "wonder_title_button.c": source}
+            # The Switch 2 Edition's own files, and those of its add-on 1.2.1: other numbers, and not the same for both tables
+            for screens, lists in (("110", "110"), ("121", "120")):
+                game = tmp / screens
+                tables = "RSDB/UIScreen.Product.%s.rstbl.byml.zs" % screens, "UI/LayoutArchiveCategory.Product.%s.byml.zs" % lists
+                for name in (B.PACK, *tables, "16x9/" + B.LAYOUT, "21x9/" + B.LAYOUT):
+                    B.write(str(game / B.FOLDER / name), b"x")
+                B.write(str(game / B.FOLDER / B.STAMP), (B.VERSION + "\n").encode())
+                B.write(str(game / B.FOLDER / B.NAMES), "".join(n + "\n" for n in tables).encode())
+                self.build(tmp, files, MAIN, str(game), *tables)
+            (game / B.FOLDER / B.NAMES).unlink()
+            self.build(tmp, files, MAIN, str(game))
 
     @unittest.skipUnless(CC, "no C compiler")
     def test_the_options_open_on_pc_settings(self):

@@ -40,6 +40,7 @@ static int hidden = -1, on, asked, opened, taps;
 int64_t hos_now_ns(void) { return now; }
 int hos_mods_file(const char *rel, char *out, size_t cap) { (void)rel, (void)out, (void)cap; return 0; }
 int hos_mods_quit_sized(void) { return 0; }
+const char *hos_mods_sizes_rel(void) { return ""; }
 const char *rx_quit_text(int which) { (void)which; return "text"; }
 void rx_quit_game(void) {}
 int hos_wonder_coop_pressed(int button) { (void)button; return 1; }
