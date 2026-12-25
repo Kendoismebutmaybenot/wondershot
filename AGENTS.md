@@ -77,7 +77,11 @@ releases (not `/releases/latest`, which hides pre-releases) and orders `alpha < 
    the bundled tools hold harmless `.spv` samples and tools.lock's prebuilt `a64emit.dll`), every source
    file in `tools/` outside the bundled tools (`python llvm-mingw cpm shader-tools online-tools scripts/7zip`, prebuilt `third_party`) is in `git ls-files` (but `tools/third_party/renhdrum/renhdrum.dll`, the one built file), `tools/version.txt`
    is the tag.
-4. Name the asset `WondershotBuilder-<tag>.zip` so the Builder app can find it. Use
+4. Keep the Windows offline ZIP named `WondershotBuilder-<tag>.zip` for existing standalone updaters.
+   Also publish a byte-identical alias, `WondershotBuilder-Windows-x64-<tag>.zip`, so RecompLauncher can select Windows x64.
+   List both names with the same SHA-256 in `SHA256SUMS.txt`. Keep the Linux AppImage and Linux x86_64 ZIP names unchanged.
+   Verify both Windows names select the correct package, the old Builder updater still finds its exact filename,
+   and the Linux download remains available. Publish only once all checks on the exact release commit have passed. Use
    `gh release create <tag> <zip> --target <full commit sha> --prerelease --title "Wondershot <tag>" --notes-file <notes>`.
 5. Check `python -I nx2/make_wonder.py --check-update --tools <a folder whose version.txt is the previous tag>` offers it.
 

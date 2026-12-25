@@ -31,7 +31,7 @@ def _client_library():
         paths.append(str(path))
     sys.path[:0] = paths
     import httpcore
-    import h2.connection  # Check that HTTP/2 was actually packaged.
+    import h2.connection  # noqa: F401 - check that HTTP/2 was actually packaged.
     return httpcore
 
 
