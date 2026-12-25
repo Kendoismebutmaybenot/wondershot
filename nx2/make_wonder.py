@@ -607,7 +607,7 @@ def apply_update(tools, tag, url):
     for f in UPDATE_FILES:
         if os.path.isfile(os.path.join(new, f)):
             shutil.copyfile(os.path.join(new, f), os.path.join(tools, f))
-    with open(os.path.join(tools, "version.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(tools, "version.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write(tag + "\n")
     shutil.rmtree(tmp, ignore_errors=True)
     progress("update", 1.0)

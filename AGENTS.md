@@ -89,7 +89,8 @@ releases (not `/releases/latest`, which hides pre-releases) and orders `alpha < 
      that exact name and accepts the old name for older releases. Verify the Linux download separately.
    - Old Builders search only the 30 most recent releases and only recognize the legacy filename. While v0.5.3
      is listed, they can install it first and then check again. If it is no longer listed, update the game sources
-     first (this refreshes the Python updater) and check again, or manually install the current Windows Builder.
+     first (this refreshes the Python updater) and check again. Without a configured game, manually install the
+     current Windows Builder instead.
    - Publish only after all checks on the exact release commit pass. Use
      `gh release create <tag> <assets...> --target <full commit sha> --title "Wondershot <tag>" --notes-file <notes>`;
      add `--prerelease` **only** for a prerelease tag.

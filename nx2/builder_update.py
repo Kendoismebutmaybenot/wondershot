@@ -105,7 +105,14 @@ def _plan(source, target, tag, old, progress):
                     if actual == after[name]:
                         continue
                     if before and actual != before.get(name):
-                        raise ValueError('Keeping a modified or unowned file: ' + name)
+                        # Old Windows game-source updates wrote the target version using
+                        # CRLF before the app update arrived. Only this package-owned
+                        # stamp may be canonicalized, and only for this exact version.
+                        stamp = tag.encode('ascii')
+                        if not (name == 'tools/version.txt' and name in before and not delta
+                                and actual[0] == len(stamp) + 2 and dest.read_bytes() == stamp + b'\r\n'
+                                and (source / name).read_bytes() == stamp + b'\n'):
+                            raise ValueError('Keeping a modified or unowned file: ' + name)
                 elif filecmp.cmp(source / name, dest, shallow=False):
                     continue
         changes.append((name, exists, name in removes))

@@ -52,6 +52,36 @@ class BuilderReplaceTests(unittest.TestCase):
                 self.assertEqual((self.target / name).read_bytes(), data)
         self.assertEqual(list(self.target.glob('.builder-update-*')), [])
 
+    def manifests(self):
+        (self.source / 'tools/version.txt').write_bytes((NEW + '\n').encode('ascii'))
+        updater.manifest.generate(self.source, NEW)
+        # Generate ownership only from the original package, not the test user's data.
+        for name in ('logs/build.log', 'tools/llvm-mingw/cache', 'build-workspace/dump/keep', 'settings.json'):
+            (self.target / name).unlink()
+        updater.manifest.generate(self.target, OLD)
+        (self.target / 'settings.json').write_bytes(b'keep me')
+
+    def test_normalize_exact_legacy_game_update_stamp_to_manifest_bytes(self):
+        self.manifests()
+        (self.target / 'tools/version.txt').write_bytes((NEW + '\r\n').encode('ascii'))
+        updater.replace_files(self.source, self.target)
+        self.assertEqual((self.target / 'tools/version.txt').read_bytes(), (NEW + '\n').encode('ascii'))
+        self.assertEqual((self.target / 'settings.json').read_bytes(), b'keep me')
+
+    def test_modified_version_or_other_file_still_aborts_without_side_effects(self):
+        self.manifests()
+        for path, value in [('tools/version.txt', OLD + '\r\n'), ('tools/version.txt', NEW + '\r\nextra'),
+                            ('tools/nx2/make_wonder.py', NEW + '\r\n')]:
+            with self.subTest(path=path, value=value):
+                f = self.target / path
+                original = f.read_bytes()
+                f.write_bytes(value.encode('ascii'))
+                before = self.contents()
+                with self.assertRaisesRegex(ValueError, 'modified or unowned'):
+                    updater.replace_files(self.source, self.target)
+                self.assertEqual(before, self.contents())
+                f.write_bytes(original)
+
     def test_mid_update_failure_restores_original_files_and_version(self):
         before = self.contents()
         replace = os.replace
