@@ -12,7 +12,10 @@ static WonderTime now = {.ticks = 1, .ratio = 1.0f};
 
 /* s0: the step the game goes by, in 60 Hz frames. Without the host's frame time (Per frame at a cap of 60) the game keeps its own
    count of updates, as on the console. HOS_WONDER_TIME=0: everywhere, for comparisons. */
+void hos_wonder_scene_begin(void);   /* (wonder_scene.c) */
+
 void hos_wonder_time_begin(Ctx *c) {
+    hos_wonder_scene_begin();
     static int on = -1;
     if (on < 0) on = env_on_or("HOS_WONDER_TIME", 1);
     float step = 1.0f;

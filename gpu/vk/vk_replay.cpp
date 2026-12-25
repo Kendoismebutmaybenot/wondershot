@@ -8646,6 +8646,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_WONDER_MOON_JUMP) return opts.wonder_moon_jump;
         if (id == HOS_OPT_WONDER_DOUBLE_SPEED) return opts.wonder_double_speed;
         if (id == HOS_OPT_WONDER_SPEED_FACTOR) return opts.wonder_speed_factor;
+        if (id == HOS_OPT_WONDER_FOG) return opts.wonder_fog;
         if (id == HOS_OPT_WONDER_DUPLICATE_CHARACTERS) return opts.wonder_duplicate_characters;
         if (id >= HOS_OPT_WONDER_LOOK_COLOUR && id < HOS_OPT_WONDER_LOOK_COLOUR_END) {
             const int who = id - HOS_OPT_WONDER_LOOK_COLOUR;

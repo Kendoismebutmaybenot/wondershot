@@ -6,9 +6,11 @@ over is said, and the mod is then "partial" (installed switched off), or "failed
 
     romfs/<file>                 what is done
     textures (.bntx)             the same texels in the Switch 2's byte order (mod_textures.py)
-    models (.bfres)              their textures, and models as nx2/mod_models.py can
+    models (.bfres)              their textures, and models as nx2/mod_models.py can; a new one is made out of a model of the game's
     data (.byml, .bgyml), texts  the mod's changes merged into the new file (mod_merge.py)
-    sound banks (.bars)          the sounds the mod changed, put into the new bank
+    sound banks (.bars)          the sounds the mod changed, put into the new bank; single sounds (.bwav) are the same in both games
+    AI, events (.ainb, .bfevfl)  the new version of the format (mod_graphs.py, mod_events.py), unless they need a step that is gone
+    terrain (.bphsc)             another physics format: an empty one, and the game builds the ground out of the course
     archives (.sarc, .pack, .blarc) every file in them on its own
     *.Nin_NX_NVN.*, Product.1xx  under the name the Switch 2 Edition opens
     size tables                  made anew with what the converted files need (Sizes); host/mods.c merges those of all mods
@@ -119,14 +121,18 @@ class Game:
             return self.index.read(name)
         return (self.folder/name).read_bytes()
 
+    def unpacked(self, name):
+        return formats.unpack(self.read(name))
+
 
 def kind(data):
     head = bytes(data[:8])
     for magic, name in ((b"SARC", "sarc"), (b"YB", "byml"), (b"BY", "byml-be"), (b"MsgStdBn", "msbt"), (b"BNTX", "bntx"), (b"FRES", "bfres"),
-                        (b"BARS", "bars"), (b"Phive\0", "phive"), (b"FLYT", "layout"), (b"FLAN", "layout"), (b"AIB ", "graph"), (b"ASB ", "graph")):
+                        (b"BARS", "bars"), (b"BWAV", "sound"), (b"Phive\0", "phive"), (b"FLYT", "layout"), (b"FLAN", "layout"),
+                        (b"AIB ", "graph"), (b"ASB ", "graph")):
         if head.startswith(magic):
             return name
-    return "bfres" if bytes(data[4:15]) == b"    \0\0\x0a\0\xff\xfe\x0c" else None   # (the game does not mind the first bytes: some mods lack them)
+    return "bfres" if bytes(data[4:14]) == b"    \0\0\x0a\0\xff\xfe" else None   # (the game does not mind the first bytes: some mods lack them)
 
 
 def console(name, data):
@@ -211,6 +217,20 @@ class Converter:
             return self.model(mod, new, where)
         ext = os.path.splitext(where)[1]
         self.looks &= where.startswith(("Effect/", "Env/"))
+        if what == "sound":
+            return mod, "copied"   # (one format in both games)
+        if ext in PROGRAMS or what in ("graph", "phive"):
+            twin = self.twin(mod, where)
+            if twin is not None:
+                self.s1 += 1
+                return (new, "same") if twin == new else (twin, "converted")
+        if mod[:4] == b"AIB " and (new is None or new[:4] == mod[:4]):
+            return self.graph(mod, new, where)
+        if ext == ".bphsc" and mod[6:8] == b"\2\0":   # (the ground, baked for the Switch 1: the game makes it out of the course too)
+            self.notes.append(f"{where}: the ground is built from the course")
+            return self.no_terrain(where), "converted"
+        if mod[:6] == b"BFEVFL":
+            return self.events(mod, new, where)
         if new is None:
             if ext in PROGRAMS or what in ("graph", "phive"):
                 raise Unsupported(f"{'physics' if what == 'phive' else PROGRAMS.get(ext, 'AI')} made for the Switch 1 game")
@@ -220,11 +240,59 @@ class Converter:
         if what == "layout" and mod[8:12] == new[8:12]:
             self.notes.append(f"{where}: the mod's version replaces the Switch 2 Edition's")
             return mod, "copied"
+        if what == "byml-be" and where.startswith("Bake/"):
+            self.notes.append(f"{where}: the baked light stays the Switch 2 Edition's")
+            return new, "same"
         if what == "byml-be":
             raise Unsupported(SAVES)
-        if what == "phive":
-            raise Unsupported("changed terrain collision: the Switch 2 Edition uses another physics format")
         raise Unsupported(f"changed {PROGRAMS.get(ext, ext.lstrip('.') or 'file')} in the Switch 1 format")
+
+    def twin(self, data, where):
+        """The Switch 2 Edition's version of a file that is the Switch 1 game's own from another place, as mods that make a new object
+        out of one of the game's have it. None when the mod changed it"""
+        archive, inside, name = where.rpartition("//")
+        ends, key = (os.path.splitext(archive)[1] if inside else os.path.splitext(name)[1]) + ".", digest(data)
+        for low, names in self.game.places.items():
+            if not (low + ".").endswith(ends):
+                continue
+            at = place(names[0])
+            if key not in (self.ref.at(f"{at}//{name}" if inside else at) or ()):
+                continue
+            found = self.game.unpacked(self.game.target(at))
+            if inside:
+                found = next((d for n, d in formats.sarc_read(found).items() if place(n) == name), None)
+            if found is not None:
+                return found
+        return None
+
+    def events(self, mod, new, where):
+        import mod_events
+        out = mod_events.to_switch2(mod)
+        if out == mod:
+            return mod, "copied"
+        self.s1 += 1
+        action = mod_events.strange(self.ref, mod)
+        if action:
+            if new is None:
+                raise Unsupported(f"an event with {action}, which the Switch 2 Edition does not have")
+            self.notes.append(f"{where}: the Switch 2 Edition's own event stays, as it no longer has {action}")
+            return new, "same"
+        if new is not None:
+            self.notes.append(f"{where}: the mod's version replaces the Switch 2 Edition's")
+        return out, "converted"
+
+    def graph(self, mod, new, where):
+        import mod_graphs
+        out = mod_graphs.to_switch2(mod)
+        if out == mod:
+            return mod, "copied"
+        self.s1 += 1
+        step = mod_graphs.strange(self.ref, mod)
+        if step:
+            raise Unsupported(f"changed AI with the step {step}, which the Switch 2 Edition no longer has like this")
+        if new is not None:
+            self.notes.append(f"{where}: the mod's version replaces the Switch 2 Edition's")
+        return out, "converted"
 
     def native(self, mod, new, where):
         """file() for a mod made for the Switch 2 Edition: it is right as it is, once it is known to be whole"""
@@ -269,6 +337,19 @@ class Converter:
 
     def model(self, mod, new, where):
         import mod_models
+        if new is None:   # (a new object: made out of one of the game's, which has the materials for this console)
+            for name in mod_models.origins(mod):
+                source = self.game.target(f"Model/{name}.bfres")
+                if source:
+                    try:
+                        out, notes, _ = mod_models.convert(mod, self.game.unpacked(source), place(source), self.ref)
+                    except FormatError:
+                        if name == mod_models.STAND_INS[-1]:
+                            raise
+                        continue
+                    self.looks, self.s1 = False, self.s1 + 1
+                    self.notes += [f"{where}: {n}" for n in notes]
+                    return out, "converted"
         out, notes, looks = mod_models.convert(mod, new, where, self.ref)
         self.looks &= looks
         self.notes += [f"{where}: {n}" for n in notes]
@@ -334,7 +415,10 @@ class Converter:
     def sounds(self, mod, new, where):
         """A sound bank: both games have the same format, and the Switch 2 Edition's banks hold some sounds more"""
         self.looks = False
-        mine, out = formats.bars_read(mod), formats.bars_read(new)
+        broken = []
+        mine, out = formats.bars_read(mod, broken), formats.bars_read(new)
+        if broken:
+            self.notes.append(f"{where}: {len(broken)} sound{'s' if len(broken) != 1 else ''} broken in the mod left as the game's")
         lost = changed = 0
         for name, sound in mine.items():
             key, old = sound_key(sound), self.ref.at(f"{where}%s/{name:08x}")
@@ -366,7 +450,11 @@ class Converter:
             target = names.get(place(name).lower())
             old = self.ref.at(inner)
             if target is None and old is not None:
-                if digest(data) not in old:
+                if digest(data) in old or kind(data) == "byml" and content(data) in old:
+                    continue
+                if name.endswith(".msbt"):
+                    self.notes.append(f"{inner}: the Switch 2 Edition no longer has these texts")
+                else:
                     failed.append(f"{name}: the Switch 2 Edition no longer has this file")
                 continue
             try:
@@ -524,6 +612,11 @@ def sound_key(sound):
     return digest(about + wave.rstrip(b"\0") + bytes([listed]))   # (tools pad the end of a sound in other ways)
 
 
+def content(data):
+    """A document by what is in it: mod tools write the same one in other bytes"""
+    return digest(formats.byml_write(7, formats.byml_read(data)[1]))
+
+
 def compare(ref, old, new, where, added=False):
     """Add where two unpacked files of the same place differ; old or new may be None. added: also the texts and textures only new has"""
     if old == new:
@@ -533,6 +626,8 @@ def compare(ref, old, new, where, added=False):
         return
     ref.add(where, mod_merge.digest(old))
     what = kind(old)
+    if new is None and what == "byml":
+        ref.add(where, content(old))
     if new is None or kind(new) != what:
         return
     if what == "sarc":

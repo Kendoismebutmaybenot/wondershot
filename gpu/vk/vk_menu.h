@@ -57,6 +57,8 @@ struct Options {
                               // (vk_temporal.cpp pre_bloom_wanted; DLAA only). Saved as dlss_pre_bloom; RX_VK_DLSS_PRE_BLOOM over it
     int sharpness = 0;    // 0 to 100
     int anti_aliasing = 0;   // Wonder scene anti-aliasing: 0 Off, 1 SMAA 1x
+    int wonder_fog = 1;   // (Wonder, host/wonder_scene.c) 0 off, 1 the game's
+    int wonder_bloom = 1;   // (Wonder, vk_draw.cpp kWonderTone) 0 off, 1 the game's
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
     int shadow_res = 0;   // (longshot) Shadow resolution, the sun's cascades: 0 Auto (the size for the card's memory,

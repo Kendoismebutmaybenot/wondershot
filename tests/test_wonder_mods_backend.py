@@ -163,6 +163,20 @@ class StoreTests(Temp):
         self.assertEqual(self.cli("list")["mods"][0]["name"], "a")
         self.assertEqual(self.cli("unknown", status=1)["code"], "usage")
 
+    def test_loose_files(self):
+        """A download with the bare files: their endings say where they belong. Only without any folder of the game's"""
+        root = self.root/"loose"
+        for name in ("Red/PlayerA.bfres.zs", "Red/notes.txt", "Blue/PlayerA.bfres.zs", "Blue/A_Course.bcett.byml.zs",
+                     "Blue/Menu.Nin_NX_NVN.blarc.zs", "New.pack.zs", "__MACOSX/PlayerB.bfres.zs", "save.sav"):
+            (root/name).parent.mkdir(parents=True, exist_ok=True)
+            (root/name).write_bytes(b"x")
+        self.assertEqual([(n, [t for _, t in f]) for n, f in store.variants(root)], [
+            ("Blue", ["romfs/BancMapUnit/A_Course.bcett.byml.zs", "romfs/Layout/Menu.Nin_NX_NVN.blarc.zs", "romfs/Model/PlayerA.bfres.zs"]),
+            ("Red", ["romfs/Model/PlayerA.bfres.zs"])])
+        (root/"romfs/Model").mkdir(parents=True)
+        (root/"romfs/Model/PlayerC.bfres.zs").write_bytes(b"x")
+        self.assertEqual([[t for _, t in f] for _, f in store.variants(root)], [["romfs/Model/PlayerC.bfres.zs"]])
+
     def test_partial(self):
         (self.src/"bad.exe").write_bytes(b"ignore")
         self.assertEqual(self.install("a")["mod"]["status"], "ready")

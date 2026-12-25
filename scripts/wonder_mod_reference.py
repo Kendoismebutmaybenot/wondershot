@@ -1,9 +1,10 @@
 """Makes assets/wonder_mods/switch1_reference.wmref, which nx2/mod_convert.py tells a Switch 1 mod's changes by.
 
-    python -I scripts/wonder_mod_reference.py <Switch 2 romfs> <Switch 1 romfs> [<another version's romfs> ...] [--out <file>]
+    python -I scripts/wonder_mod_reference.py <Switch 2 install> <Switch 1 romfs> [<another version's romfs> ...] [--out <file>]
 
-For a maintainer with their own extracted copies. The file holds only short hashes: of the place in the game's files where the two
-games differ, and of what the Switch 1 game has there. Nothing of the game can be made out of it.
+For a maintainer with their own copies (the install: Wondershot's folder, or one with the extracted romfs in it). The file holds only
+short hashes: of the place in the game's files where the two games differ, and of what the Switch 1 game has there; and the names of
+the AI steps and event actions that the Switch 2 Edition no longer has. Nothing of the game can be made out of it.
 """
 
 import argparse
@@ -15,18 +16,47 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT/"nx2"))
 import mod_convert  # noqa: E402
+import mod_events  # noqa: E402
 import mod_formats as formats  # noqa: E402
+import mod_graphs  # noqa: E402
 import mod_merge  # noqa: E402
 
 SKIP = ("Movie/", "System/Resource/ResourceSizeTable", "System/AddressTable")
 
 
+game = None
+
+
+def start(install):
+    global game
+    game = mod_convert.Game(install)
+
+
+def asks(data):
+    """What the AI graphs and event files in a file ask of the program: ({(step, shape)}, {action})"""
+    steps, actions = set(), set()
+    if data[:4] == b"SARC":
+        for part in formats.sarc_read(data).values():
+            more = asks(part)
+            steps |= more[0]
+            actions |= more[1]
+    elif data[:4] == b"AIB ":
+        steps, actions = set(mod_graphs.steps(data)), mod_events.actions(data)
+    elif data[:6] == b"BFEVFL":
+        actions = mod_events.actions(data)
+    return steps, actions
+
+
 def job(task):
-    old, new, rel, name = task
-    ref = mod_merge.Reference()
-    read = [formats.unpack(Path(p).read_bytes()) if p else None for p in (old, new)]
-    mod_convert.compare(ref, *read, mod_convert.place(name or rel))
-    return ref.values, ref.lists
+    old, name = task
+    ref, target = mod_merge.Reference(), game.target(name)
+    data = formats.unpack(Path(old).read_bytes())
+    mod_convert.compare(ref, data, game.unpacked(target) if target else None, mod_convert.place(target or name))
+    return ref.values, ref.lists, asks(data)
+
+
+def job_new(name):
+    return asks(game.unpacked(name))
 
 
 def main():
@@ -36,23 +66,28 @@ def main():
     ap.add_argument("--out", default=str(mod_convert.REFERENCE))
     ap.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 1))
     a = ap.parse_args()
-    game = mod_convert.Game(Path(a.new).parent)
     tasks = []
     for folder in map(Path, a.old):
         for top, _, files in os.walk(folder):
             for f in files:
-                p = Path(top, f)
-                rel = p.relative_to(folder).as_posix()
+                rel = Path(top, f).relative_to(folder).as_posix()
                 if not rel.startswith(SKIP):
-                    target = game.target(rel)
-                    tasks.append((str(p), str(Path(a.new, target)) if target else None, rel, target))
-    ref = mod_merge.Reference()
-    with ProcessPoolExecutor(a.jobs) as pool:
-        for values, lists in pool.map(job, tasks, chunksize=16):
-            for k, vs in values.items():
-                ref.values[k] = tuple(dict.fromkeys((*ref.values.get(k, ()), *vs)))
-            for k, vs in lists.items():
-                ref.lists[k] = tuple(dict.fromkeys((*ref.lists.get(k, ()), *vs)))
+                    tasks.append((str(Path(top, f)), rel))
+    start(a.new)
+    news = [n for n in game.lower.values() if n.endswith((".pack.zs", ".ainb", ".bfevfl", ".ainb.zs", ".bfevfl.zs"))]
+    ref, old, new = mod_merge.Reference(), (set(), set()), (set(), set())
+    with ProcessPoolExecutor(a.jobs, initializer=start, initargs=(a.new,)) as pool:
+        for values, lists, more in pool.map(job, tasks, chunksize=16):
+            for mine, theirs in ((ref.values, values), (ref.lists, lists)):
+                for k, vs in theirs.items():
+                    mine[k] = tuple(dict.fromkeys((*mine.get(k, ()), *vs)))
+            for mine, theirs in zip(old, more, strict=True):
+                mine |= theirs
+        for more in pool.map(job_new, news, chunksize=16):
+            for mine, theirs in zip(new, more, strict=True):
+                mine |= theirs
+    mod_graphs.reference(ref, old[0], new[0])
+    mod_events.reference(ref, old[1], new[1])
     data = ref.save()
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)

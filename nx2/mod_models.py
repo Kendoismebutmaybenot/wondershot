@@ -308,6 +308,19 @@ def changed(ref, where, mine, theirs):
     return mine != theirs and mine not in (ref.at(where) or ())
 
 
+# Of all the game's models, the one whose materials are most like those of the objects mods add
+STAND_INS = ("ObjectBlockTsuruSea",)
+
+
+def origins(mod):
+    """The names a new Switch 1 model may have had in the game: its file's own, then its models'. Then what serves for any"""
+    m = Bfres(mod)
+    if m.version != SWITCH1 or not m.models():
+        return []
+    names = m.text(u64(m.d, 0x20)), *m.models(), *("Object" + n for n in m.models()), *STAND_INS
+    return list(dict.fromkeys(n for n in names if n and "/" not in n))
+
+
 @checked
 def convert(mod, new, where, ref):
     """(the file for the Switch 2 Edition, notes for the player, whether only its look changed). mod itself when it already is one, new
@@ -462,14 +475,15 @@ def with_model(m, n, bntx, materials, animations, where, notes):
 
 
 def closest(mine, n, materials):
-    """The Switch 2 material whose shader options are most like those of a material it does not have"""
+    """The Switch 2 material whose shader options are most like those of a material it does not have. One that needs more textures
+    than the mod's has (it then keeps its own for them) only where there is no other"""
     options, best = mine.options(), None
     for _, _, at in materials:
         o = Material(n, at)
-        if o.shader != mine.shader or not set(mine.samplers) >= set(o.samplers):
+        if o.shader != mine.shader:
             continue
-        theirs = o.options()
-        score = sum(options.get(k) == v for k, v in theirs.items()) + 8 * len(o.samplers)
+        theirs, more = o.options(), len(set(o.samplers) - set(mine.samplers))
+        score = -more, sum(options.get(k) == v for k, v in theirs.items()) + 8 * len(o.samplers)
         if best is None or score > best[0]:
             best = score, at
     if best is None:

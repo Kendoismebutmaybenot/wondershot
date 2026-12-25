@@ -395,9 +395,38 @@ class Whole(unittest.TestCase):
         actors = formats.byml_read(out["BancMapUnit/C.bcett.byml.zs"])[1]["Actors"]
         self.assertEqual(actors, [{"Hash": 1, "Gyaml": "Kuribo", "MuuntKind": 2},
                                   {"Hash": 2, "Gyaml": "Nokonoko", "MuuntKind": 2, "InLinks": {"Create": 1}}])
-        self.assertEqual(out[path.replace("Nin_NX_NVN", "Nin_Ounce_NVN2") + ".zs"], self.collision(b"\2\2", "Course001_Main", 0))
-        report, _, _ = self.run_mod({"BancMapUnit/C.bcett.byml.zs": course, path + ".zs": self.collision(b"\2\0", "Course001_Main", 1) + b"new"})
-        self.assertEqual(report["status"], "partial")
+        empty = self.collision(b"\2\2", "Course001_Main", 0)
+        self.assertEqual(out[path.replace("Nin_NX_NVN", "Nin_Ounce_NVN2") + ".zs"], empty)
+        # (a ground baked for the Switch 1 cannot be read: the empty one makes the game build it out of the course)
+        report, out, _ = self.run_mod({"BancMapUnit/C.bcett.byml.zs": course, path + ".zs": self.collision(b"\2\0", "Course001_Main", 1) + b"new"})
+        self.assertEqual((report["status"], out[path.replace("Nin_NX_NVN", "Nin_Ounce_NVN2") + ".zs"]), ("ready", empty), report)
+
+    def test_single_sounds(self):
+        """One format in both games: a changed one and a new one are taken as they are"""
+        folder = "Voice/Resource/USen/Voice/"
+        self.write(self.root / "game/romfs", {folder + "Hello.bwav": b"BWAV" + noise(4, 60)})
+        mine = {folder + n + ".bwav": b"BWAV" + noise(5, 60) for n in ("Hello", "New")}
+        report, out, _ = self.run_mod(mine)
+        self.assertEqual((report["status"], out), ("ready", out | mine), report)
+
+    def test_broken_sound(self):
+        """A bank with one sound that is not where the bank says: the others are the mod's, that one the game's"""
+        name = "Sound/Resource/Hero.bars.zs"
+        mod = bytearray(bars({1: (noise(9, 200), True), 2: (noise(8, 90), False)}))
+        at = mod.index(b"BWAV" + noise(8, 90)[:8])
+        mod[at:at + 4] = b"\0\0\0\0"
+        report, out, _ = self.run_mod({name: bytes(mod)})
+        got = formats.bars_read(out[name])
+        self.assertEqual(report["status"], "ready", report)
+        self.assertIn("1 sound broken in the mod", report["items"][0]["note"])
+        self.assertEqual([got[n][1].rstrip(b"\0") for n in (1, 2)], [b"BWAV" + noise(9, 200), b"BWAV" + noise(2, 90)])
+
+    def test_twin(self):
+        """A new object made out of one of the game's: what it has unchanged from there is that object's Switch 2 version"""
+        self.ref.add("Pack/Actor/Hero.pack//G.ainb", merge.digest(b"AIB old"))
+        mod = formats.sarc_write({"P.bgyml": formats.byml_write(7, {"Speed": 9.0}), "G.ainb": b"AIB old"})
+        report, out, _ = self.run_mod({"Pack/Actor/Rival.pack.zs": mod})
+        self.assertEqual((report["status"], formats.sarc_read(out["Pack/Actor/Rival.pack.zs"])["G.ainb"]), ("ready", b"AIB new"), report)
 
     def test_combine(self):
         def pack(**values):

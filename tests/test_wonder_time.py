@@ -72,7 +72,7 @@ class WonderTime(unittest.TestCase):
         """Every handler a site calls is declared with its arguments, and is defined in host/"""
         sys.path.insert(0, str(ROOT / "nx2"))
         import wonder_time
-        host = "\n" + "".join(p.read_text(encoding="utf-8") for p in (ROOT / "host").glob("wonder_time*.c"))
+        host = "\n" + "".join(p.read_text(encoding="utf-8") for p in (*(ROOT / "host").glob("wonder_time*.c"), ROOT / "host/wonder_scene.c"))
         rows = wonder_time.sites()
         self.assertEqual(len(rows), len({pc for pc, _, _ in rows}))
         for pc, word, code in rows:

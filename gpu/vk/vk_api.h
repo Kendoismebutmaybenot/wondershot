@@ -77,6 +77,8 @@ enum { HOS_OPT_WONDER_PLAYER_DAMAGE = 902, HOS_OPT_WONDER_ONLINE, HOS_OPT_WONDER
        HOS_OPT_WONDER_LOOK_COLOUR = 909, HOS_OPT_WONDER_LOOK_COLOUR_END = 925,
        /* + 16 * (0, 1, 2) + a colour as above: the second, third and fourth player's of that character */
        HOS_OPT_WONDER_DUPLICATE_COLOUR = 926, HOS_OPT_WONDER_DUPLICATE_COLOUR_END = 974 };
+/* (Wonder build) The Graphics tab's Fog: 0 off, 1 the game's (host/wonder_scene.c) */
+enum { HOS_OPT_WONDER_FOG = 1000 };
 enum { HOS_OPT_WONDER_SPEED_FACTOR = 975 };   /* (Super Speed: 2 to 10 times the normal speed) */
 /* The skins and colours while playing online (host/wonder_looks.h WonderLook's order: five skins, their Custom colours, the Toads'
    spots, the Yoshis' bodies). Read: what this PC's player chose. Set: what is shown, once LOOKS_SHARED is set to 1

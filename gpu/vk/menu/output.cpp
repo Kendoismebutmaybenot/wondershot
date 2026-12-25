@@ -485,6 +485,20 @@ MENU_MODULE(output) {
               .locked = wonder_aa_owner,
               .text = [](int v) { return std::string(!wonder_aa_owner() && v ? "SMAA" : "Off"); },
               .on_change = MENU_HOOK(menu_smaa_changed)}, menu::after("handheld_profile"))
+        .row({.key = "wonder_fog",
+              .label = "Fog",
+              .help = "The haze over the background. Changes apply immediately.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.wonder_fog,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true}, menu::after("anti_aliasing"))
+        .row({.key = "wonder_bloom",
+              .label = "Bloom",
+              .help = "The glow around bright things. Changes apply immediately.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.wonder_bloom,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true}, menu::after("wonder_fog"))
         .row({.key = "wonder_renderer", .label = "Upscaling",
               .value = &opts.wonder_renderer, .hi = wonder_menu::fsr4, .preset_exempt = true,
               .shown = MENU_HOOK([] { return opts.wonder_renderer != wonder_menu::off ||

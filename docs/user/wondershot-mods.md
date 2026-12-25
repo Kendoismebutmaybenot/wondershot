@@ -8,7 +8,8 @@ RecompLauncher made, whether the game is read from a `.nup` or from an extracted
 - **From GameBanana:** open **Find on GameBanana**, choose a mod and then **Install**. The file comes from GameBanana
   itself. The mod's page shows its author, credits and licence, and **Open on GameBanana** opens the original page.
 - **From your PC:** open **Installed mods** and choose **Import file** (ZIP, RAR or 7z) or **Import folder**. You can also
-  drop either on the window. Layouts made for Atmosphère and emulators are recognised.
+  drop either on the window. Layouts made for Atmosphère and emulators are recognised, and so are loose model, level and layout
+  files without their folders.
 
 When a download holds several versions of a mod, the Builder asks which ones you want. Close the game before you install,
 change or remove mods. Changes apply the next time you start it.
@@ -25,11 +26,12 @@ handled like a Switch 1 mod.
 |---|---|
 | Textures, icons, layouts | Yes. A picture the Switch 2 Edition has redrawn keeps the new one |
 | Texts | Yes. Texts the Switch 2 Edition no longer has are left out |
-| Character and object models, their animations and materials | Yes. Power-ups that are new in the Switch 2 Edition keep the game's own look |
-| Levels, their objects and terrain | Yes, unless the mod has collision shapes of its own |
+| Character and object models, their animations and materials | Yes. New objects get the closest materials the Switch 2 Edition has. Power-ups that are new in the Switch 2 Edition keep the game's own look |
+| Levels, their objects and terrain | Yes. The game builds the ground from the level itself, since the Switch 1's collision files do not fit |
 | Settings of characters, enemies, badges and items | Yes |
 | Voices, sounds and music | Yes. In a sound bank only the sounds the mod changed are replaced |
-| AI, events and animation logic | No |
+| AI and events | Yes, unless they need something the Switch 2 Edition no longer has |
+| Animation logic, effect links and sound links | No |
 | Program code (`exefs`: `.ips`, `.pchtxt`, `subsdk`) | No. Its author has to make it again for the Switch 2 Edition |
 
 **Details** shows the result for each file:
@@ -38,7 +40,7 @@ handled like a Switch 1 mod.
 - **Parts missing:** some files could not be converted. The mod is installed switched off. You can turn it on to try it.
 - **Needs a rebuild:** the mod has code patches made for the Switch 2 Edition. Build the game again to use them.
 
-If nothing in a mod can be converted, it is not installed and the Builder says why.
+If nothing in a mod can be converted, it is not installed and the Builder says why. Save files are not mods and are not installed.
 
 ## Several mods at once
 

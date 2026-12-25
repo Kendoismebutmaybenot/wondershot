@@ -134,8 +134,9 @@ NO_SOUND = 0xFFFFFFFF
 
 
 @checked
-def bars_read(data):
-    """{hash of a sound's name: (its description, its sound with the padding behind it, whether it is in the bank's list)}"""
+def bars_read(data, broken=None):
+    """{hash of a sound's name: (its description, its sound with the padding behind it, whether it is in the bank's list)}. Given a
+    list for them, sounds whose data is not where the bank says (some mod tools write such) go there instead of being an error"""
     if data[:4] != b"BARS" or data[8:12] != b"\xff\xfe\2\1":
         raise FormatError("not a sound bank of the game")
     count, = struct.unpack_from("<I", data, 12)
@@ -147,6 +148,9 @@ def bars_read(data):
     ends, out, total = dict(zip(starts, [*starts[1:], len(data)], strict=True)), {}, 0
     for name, (about, sound) in zip(names, places, strict=True):
         size, = struct.unpack_from("<I", data, about + 8)
+        if broken is not None and sound != NO_SOUND and sound + 4 <= len(data) and data[sound:sound + 4] != b"BWAV":
+            broken.append(name)
+            continue
         if data[about:about + 4] != b"AMTA" or about + size > len(data) or (sound != NO_SOUND and data[sound:sound + 4] != b"BWAV"):
             raise FormatError("damaged sound bank")
         wave = b"" if sound == NO_SOUND else data[sound:ends[sound]]
@@ -533,6 +537,7 @@ def msbt_tag_list(text):
     return [(group, kind) for _, group, kind in msbt_spots(text)]
 
 
+@checked
 def msbt_tags(text, number):
     """A text with its control codes' kinds as number(group, kind) says"""
     out = bytearray(text)

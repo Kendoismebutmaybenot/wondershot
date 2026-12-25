@@ -4569,6 +4569,9 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
     }
 }
 
+/// Wonder's tone mapper: the scene (fragment cbuf 2, offset 0x20) times its strength, plus the bloom (offset 0x28)
+constexpr uint64_t kWonderTone = 0x9c39b1dd1e1bad88ULL;
+
 struct SmaaSource {
     const Texture* texture = nullptr;
     VkDescriptorImageInfo* descriptor = nullptr;
@@ -4981,6 +4984,11 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                     out.sampled_gpu[out.imgs.size()] = tex->gpu;
                 }
                 if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
+                // (Wonder) Bloom off: no light in it. The game has a tone mapper without bloom of its own, which the upscalers,
+                // SMAA and HDR do not know.
+                if (!opts.wonder_bloom && d.cbuf_index == 2 && d.cbuf_offset == 0x28 && d.count == 1 &&
+                    vt == VK_IMAGE_VIEW_TYPE_2D && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && code_key(p) == kWonderTone)
+                    view = dummies.view[(int)vt];   // (null with nullDescriptor: it reads as black)
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1), view,
                                     VK_IMAGE_LAYOUT_GENERAL});
@@ -10053,7 +10061,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool temporal = tone && (wonder_size || wonder_wait);
     const bool want_smaa = tone && !wonder_size && menu_smaa_enabled();
     SmaaSource smaa;
-    const bool same_desc = !temporal && !want_smaa && !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p &&
+    const bool same_desc = !temporal && !want_smaa && code_key(p) != kWonderTone && !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p &&
                            cb.desc.bind == s.bind_gen &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&

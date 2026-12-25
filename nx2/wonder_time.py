@@ -2,10 +2,12 @@
 
 Each group's SITES are (address, the instruction's word, the C to run after it). The C calls handlers of host/wonder_time_*.c:
 `void name(Ctx *)` or `void name(Ctx *, int)`. A word that differs stops the build: half of a correction is worse than none.
+The Graphics tab's Fog (wonder_scene) comes in the same way.
 """
 
 import re
 
+import wonder_scene
 import wonder_time_actors
 import wonder_time_camera
 import wonder_time_graph
@@ -16,7 +18,7 @@ from wonder_wide import BUILD_ID
 
 # (imported by name: the lift's key covers the modules it imports, nx2/make_game.py lift_sources)
 GROUPS = (wonder_time_graph, wonder_time_camera, wonder_time_actors, wonder_time_player,
-          wonder_time_input, wonder_time_wide)
+          wonder_time_input, wonder_time_wide, wonder_scene)
 # str s0, [x8, #0x460]: the step of the frame function f_801db9b0, before anything of the frame runs
 CLOCK = ((0x801DB9F0, 0xBD000100, "hos_wonder_time_begin(c);"),)
 CALL = re.compile(r"\b(hos_w\w+)\(c(, )?")

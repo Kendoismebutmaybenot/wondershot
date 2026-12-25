@@ -51,6 +51,8 @@ Main settings are listed in menu order, followed by selected Debug, Cheats and C
 |  | Custom output size | A size of your own, typed as `<width>x<height>` (most changes apply after a restart) | None |
 |  | Profile | Docked or Handheld (after a restart) | Docked |
 |  | Anti-aliasing | Off or SMAA | Off |
+|  | Fog | On, Off | On |
+|  | Bloom | On, Off | On |
 |  | Upscaling | Off, NVIDIA DLSS, AMD FSR 3.1 or AMD FSR 4; available choices depend on the GPU, driver and installed runtime | Off |
 |  | Upscaling quality | Quality, Balanced, Performance or Ultra Performance. Native AA for AMD FSR; Ultra Quality and DLAA for NVIDIA DLSS when supported | Quality |
 |  | DLSS Model | Preset M, K, L or J; when the NVIDIA driver forces another, that preset is shown with your choice beside it (with DLSS on) | Preset M |
@@ -158,6 +160,8 @@ helper asks you to.
   On Windows, if the game stays SDR, the HDR row's help says why ([HDR stays SDR](common-issues.md#windows-hdr-is-on-but-the-game-stays-sdr)).
 - **CRT filter** adds scanlines and a phosphor mask to the finished SDR picture, HUD included; **CRT lines** is its
   virtual line count. Native HDR leaves it out.
+- **Fog** is the haze over the background, and **Bloom** the glow around bright things. Both change at once, also during a level,
+  and only for you when you play online.
 - **Anisotropic filtering** keeps the ground sharp at a slant; 16x costs little on most cards, and Game's is the
   console's own. **Shadow resolution** sets the sun's shadow maps: Auto picks by the card's memory (the game's 1600 up
   to 6 GB, High at 8 GB, Highest from 12 GB). On Highest the nearest shadows shimmer less while the camera turns or

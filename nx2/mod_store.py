@@ -18,6 +18,16 @@ LOOSE = {n.lower(): n for n in """
 AI AIGameCommon Bake BancMapUnit CameraAnimation Component Effect ELink2 Env Event Font GameData Gyml
 Layer Layout Lib Mals Model NetSequence Pack Phive RSDB Scene Sequence Shader SLink2 Sound Stage System UI Voice
 """.split()}
+# Where a file belongs that a download holds without its folder: the endings the game keeps in one place. (Not .pack: a new
+# object also needs its rows in the game's lists.)
+PLACES = (
+    (re.compile(r"\.camera\.bfres(\.zs)?$", re.I), "CameraAnimation"),
+    (re.compile(r"\.bfres(\.zs)?$", re.I), "Model"),
+    (re.compile(r"\.bcett\.byml(\.zs)?$", re.I), "BancMapUnit"),
+    (re.compile(r"\.blarc(\.zs)?$", re.I), "Layout"),
+    (re.compile(r"\.esetb\.byml(\.zs)?$", re.I), "Effect"),
+    (re.compile(r"\.Product\.\d+\.sarc(\.zs)?$", re.I), "Mals"),
+)
 SIZE_TABLE = re.compile(r"system/resource/resourcesizetable\.[^/]*\.rsizetable\.zs$", re.I)
 META = "wondershot_mod.json"
 BUSY = "The game or another mod manager is busy. Close it and try again."
@@ -173,6 +183,17 @@ def variants(root):
             if d not in mapping and d.name != "__MACOSX":
                 walk(d)
     walk(root)
+    return found or loose(root)
+
+
+def loose(root):
+    """A download with the bare files in it: each folder that holds some is a variant"""
+    found = []
+    for d in sorted((root, *(p for p in root.rglob("*") if p.is_dir() and "__MACOSX" not in p.parts))):
+        files = [(p, f"romfs/{place}/{p.name}") for p in sorted(d.iterdir()) if p.is_file() and not p.name.startswith(".")
+                 for place in [next((to for ending, to in PLACES if ending.search(p.name)), None)] if place]
+        if files:
+            found.append((d.relative_to(root).as_posix(), files))
     return found
 
 
