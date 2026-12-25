@@ -11,7 +11,7 @@ using System.Windows.Threading;
 
 namespace WondershotBuilder;
 
-enum PadKey { None, Confirm, Back, Select, Menu, Up, Down, Left, Right }
+enum PadKey { None, Confirm, Back, Select, Menu, Up, Down, Left, Right, PrevTab, NextTab }
 
 sealed class PadRepeat
 {
@@ -24,7 +24,7 @@ sealed class PadRepeat
     {
         if (key == PadKey.None) { previous = key; blocked = false; return false; }
         if (blocked) return false;
-        if (key is PadKey.Confirm or PadKey.Back or PadKey.Select or PadKey.Menu) blocked = true;
+        if (key is PadKey.Confirm or PadKey.Back or PadKey.Select or PadKey.Menu or PadKey.PrevTab or PadKey.NextTab) blocked = true;
         if (key == previous && now < next) return false;
         next = now + (key == previous ? 95 : 350);
         previous = key;
@@ -64,8 +64,9 @@ sealed class Controller : IDisposable
     readonly TextBlock prompts;
     long scan;
     bool running;
-    (bool PS, bool Build, bool Motion)? lastPrompt;
+    (bool PS, bool Build, bool Motion, bool Tabs)? lastPrompt;
     internal bool Building { get; set; }
+    internal Func<bool>? Tabs { get; set; }   // (the page shown has tabs: LB and RB switch them)
     bool playStation;
 
     internal Controller(string? tools, TextBlock prompts, Action<PadKey> dispatch)
@@ -95,7 +96,7 @@ sealed class Controller : IDisposable
         bool Down(int index) => SDL_GameControllerGetButton(pad, index) != 0;
         return Down(1) ? PadKey.Back : Down(0) ? PadKey.Confirm : Down(2) ? PadKey.Select :
             Down(6) ? PadKey.Menu : Down(11) ? PadKey.Up : Down(12) ? PadKey.Down :
-            Down(13) ? PadKey.Left : Down(14) ? PadKey.Right :
+            Down(13) ? PadKey.Left : Down(14) ? PadKey.Right : Down(9) ? PadKey.PrevTab : Down(10) ? PadKey.NextTab :
             PadRepeat.Stick(SDL_GameControllerGetAxis(pad, 0), SDL_GameControllerGetAxis(pad, 1));
     }
 
@@ -130,11 +131,12 @@ sealed class Controller : IDisposable
             var key = Read(handle);
             if (lastPrompt == null || key != PadKey.None)
                 playStation = SDL_GameControllerGetType(handle) is 4 or 7;
-            var hint = (playStation, Building && Application.Current.MainWindow.IsActive, Motion.Enabled);
+            var main = Application.Current.MainWindow.IsActive;
+            var hint = (playStation, Building && main, Motion.Enabled, main && Tabs?.Invoke() == true);
             if (lastPrompt != hint)
             {
                 lastPrompt = hint;
-                ShowPrompts(prompts, hint.playStation, hint.Item2, hint.Enabled);
+                ShowPrompts(prompts, hint.playStation, hint.Item2, hint.Enabled, hint.Item4);
             }
             if (!gate.Accept(key, now)) continue;
             // Don't block the timer in a nested ShowDialog message loop.
@@ -147,7 +149,7 @@ sealed class Controller : IDisposable
         }
     }
 
-    internal static void ShowPrompts(TextBlock row, bool ps, bool building, bool motion)
+    internal static void ShowPrompts(TextBlock row, bool ps, bool building, bool motion, bool tabs = false)
     {
         row.Inlines.Clear();
         var labels = new List<string>();
@@ -179,6 +181,21 @@ sealed class Controller : IDisposable
         if (building)
             Add("X", "Square", "M5,5 H14 V14 H5 Z", "Select");
         Add("B", "Circle", "M4,9.5 A5.5,5.5 0 1 0 15,9.5 A5.5,5.5 0 1 0 4,9.5", building ? "Stop" : "Back");
+        if (tabs)
+        {
+            foreach (var shoulder in ps ? new[] { "L1", "R1" } : ["LB", "RB"])
+            {
+                row.Inlines.Add(new Run(shoulder == "LB" || shoulder == "L1" ? "     " : " "));
+                row.Inlines.Add(new InlineUIContainer(new Border
+                {
+                    CornerRadius = new CornerRadius(5), Background = Brushes.Black, BorderBrush = Brushes.White,
+                    BorderThickness = new Thickness(1), Padding = new Thickness(4, 1, 4, 2),
+                    Child = new TextBlock { Text = shoulder, Foreground = Brushes.White, FontWeight = FontWeights.Bold, FontSize = 11 }
+                }) { BaselineAlignment = BaselineAlignment.Center });
+            }
+            row.Inlines.Add(new Run(" Tab"));
+            labels.Add(ps ? "L1 and R1 Tab" : "LB and RB Tab");
+        }
         System.Windows.Automation.AutomationProperties.SetName(row, string.Join(", ", labels));
     }
 
@@ -217,7 +234,7 @@ public partial class MainWindow
             menu.Closed += (_, _) => { if (box.IsVisible) box.Focus(); };
             box.ContextMenu = menu;
         }
-        controller = new Controller(tools?.Root, PadPrompts, Navigate) { Building = building };
+        controller = new Controller(tools?.Root, PadPrompts, Navigate) { Building = building, Tabs = () => view == "mods" && ModsView.TabsShown };
     }
 
     // The d-pad follows what is on screen. WPF's own spatial navigation jumps from a row's end to the far corner and can
@@ -359,6 +376,11 @@ public partial class MainWindow
         if (active == null || active == this && !IsEnabled) return;
         Motion.ShowCues(true);
         var focus = Keyboard.FocusedElement;
+        if (key is PadKey.PrevTab or PadKey.NextTab)
+        {
+            if (active == this && view == "mods") ModsView.SwitchTab(key == PadKey.NextTab ? 1 : -1);
+            return;
+        }
         if (key == PadKey.Menu)
         {
             if (focus is TextBox { ContextMenu: { } context } box)
@@ -417,6 +439,12 @@ public partial class MainWindow
             key = PadKey.Confirm;
         }
         if (active is PadPicker picker && picker.Handle(key)) return;
+        if (key == PadKey.Confirm && active == this && view == "mods")
+        {
+            controllerClick = true;
+            try { if (ModsView.TypeByPad(focus)) return; }
+            finally { controllerClick = false; }
+        }
         if (key == PadKey.Confirm)
         {
             if (focus is ComboBox combo) combo.IsDropDownOpen = true;

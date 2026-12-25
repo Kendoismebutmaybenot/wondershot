@@ -10,7 +10,7 @@ sealed record Tools(string Root, string Python, string[] PythonArgs)
 {
     public string Script => Path.Combine(Root, "nx2", "make_wonder.py");
 
-    public ProcessStartInfo StartInfo(IEnumerable<string> args)
+    public ProcessStartInfo StartInfo(IEnumerable<string> args, string? script = null)
     {
         var info = new ProcessStartInfo(Python)
         {
@@ -18,7 +18,7 @@ sealed record Tools(string Root, string Python, string[] PythonArgs)
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        foreach (var arg in PythonArgs.Concat(new[] { "-I", "-u", "-X", "utf8", Script }).Concat(args))
+        foreach (var arg in PythonArgs.Concat(new[] { "-I", "-u", "-X", "utf8", script ?? Script }).Concat(args))
             info.ArgumentList.Add(arg);
         return info;
     }

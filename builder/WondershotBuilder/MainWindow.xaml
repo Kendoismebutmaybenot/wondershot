@@ -131,6 +131,14 @@
                                 <TextBlock Text="Game Settings" TextAlignment="Center" Margin="0,5,0,0" FontSize="12"/>
                             </StackPanel>
                         </Button>
+                        <Button x:Name="DockMods" Style="{StaticResource DockButton}" Tag="mods" Click="Tile_Click" AutomationProperties.Name="Mods" ToolTip="Mods">
+                            <StackPanel>
+                                <Border Width="46" Height="46" CornerRadius="23" Background="#454649" HorizontalAlignment="Center">
+                                    <Viewbox Width="22" Height="22"><Path Data="M 4,8 L 9,8 C 7,4 9,2 11.5,2 C 14,2 16,4 14,8 L 19,8 L 19,13 C 23,11 23,13.5 23,15.5 C 23,17.5 23,20 19,18 L 19,22 L 4,22 Z" Stroke="#FFD58A" StrokeThickness="1.65" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Viewbox>
+                                </Border>
+                                <TextBlock Text="Mods" TextAlignment="Center" Margin="0,5,0,0" FontSize="12"/>
+                            </StackPanel>
+                        </Button>
                         <Button x:Name="DockUpdate" Style="{StaticResource DockButton}" Tag="update" Click="Tile_Click" AutomationProperties.Name="Update" ToolTip="Update" ToolTipService.ShowOnDisabled="True">
                             <StackPanel>
                                 <Border x:Name="UpdateRing" BorderThickness="2" Width="46" Height="46" CornerRadius="23" Background="#454649" HorizontalAlignment="Center">
@@ -399,6 +407,7 @@
                     <Button x:Name="BackToBuildButton" Content="Back to Build" Style="{StaticResource GlassButton}" Click="Back_Click"/>
                 </StackPanel>
             </Grid>
+            <local:ModsPage x:Name="ModsView" Visibility="Collapsed"/>
         </Grid>
         <Button x:Name="UpdateAlert" Grid.Row="0" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"
                 Tag="update" Click="Tile_Click" Foreground="{StaticResource GreenBrush}" Style="{StaticResource GlassButton}"/>
@@ -409,7 +418,7 @@
             <Border Grid.ColumnSpan="3" VerticalAlignment="Top" Height="1" Background="#424245"/>
             <TextBlock Grid.Column="1" x:Name="PadPrompts" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             <TextBlock x:Name="VersionText" Foreground="{StaticResource DimBrush}" FontSize="12" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="2" TextTrimming="CharacterEllipsis" Margin="10,0,0,0" Text="Built locally from your own game" Foreground="{StaticResource DimBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
+            <TextBlock Grid.Column="2" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="10,0,0,0" Text="Built locally from your own game" Foreground="{StaticResource DimBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
                        ToolTip="Not affiliated with or endorsed by Nintendo. Your own copy is used locally on your PC."/>
         </Grid>
     </Grid>

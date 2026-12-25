@@ -12,6 +12,8 @@ RomFS with a synthetic RESTBL table and synthetic .zs files: no game data) and m
   at once, the next start's order and switches read from it (a
   mod switched off serves nothing), "changed since the start" is 0 when moved back;
 - ExeFS patch files against the build's exefs_patches.txt: built in, or waiting for the next build;
+- what counts for playing together (hos_mods_stamp): contents, not names, looks or texts;
+- files the Builder put together from several mods (mods/.combined) serve only for the order nx2/mod_store.py made them for;
 - with no mods folder nothing is served and nothing is written.
 
 python -I -B tests/test_mods_sizes.py [--cc gcc]
@@ -77,6 +79,12 @@ int main(int argc, char **argv) {
     const char *mode = argv[2];
     hos_mods_init(NULL);
     char out[1024];
+    if (!strcmp(mode, "show")) {
+        const int served = hos_mods_romfs("Model/A.bfres.zs", out, sizeof out);
+        printf("%016llx %016llx %d %s\n", (unsigned long long)start_key, (unsigned long long)hos_mods_stamp(), hos_mods_play_alike(),
+               served ? out : "-");
+        return 0;
+    }
     const char *table = "System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs";
     if (!strcmp(mode, "none")) {
         CHECK(!hos_mods_romfs(table, out, sizeof out) && !hos_mods_romfs("Model/A.bfres.zs", out, sizeof out));
@@ -235,6 +243,15 @@ int hos_title_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (voi
             h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
         (game / "exefs_patches.txt").write_text("# list\n01-first\tbuilt.pchtxt\t%08x\tcode\t\n" % h, encoding="utf-8")
 
+        def show(root):
+            text = subprocess.run([str(exe), str(root), "show"], capture_output=True, text=True, timeout=60, check=True).stdout
+            key, stamp, alike, served = text.split(maxsplit=3)
+            return key, stamp, alike == "1", served
+
+        def check(ok, what):
+            if not ok:
+                raise SystemExit("test_mods_sizes: " + what)
+
         def run(mode, root):
             r = subprocess.run([str(exe), str(root), mode], capture_output=True, text=True, timeout=60)
             print(r.stdout, end="")
@@ -252,6 +269,35 @@ int hos_title_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (voi
         bare = tmp / "bare"
         put(bare / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))
         run("none", bare)
+
+        def pair(name, first, second, looks=""):
+            root = tmp / name
+            put(root / "romfs" / TABLE, raw_frame(restbl({"Model/A.bfres": 1300})))
+            put(root / "romfs/Model/A.bfres.zs", raw_frame(bytes(1000)))
+            put(root / "mods" / first / "romfs/Model/A.bfres.zs", raw_frame(b"a" * 900))
+            put(root / "mods" / second / "romfs/UI/Icon.bntx.zs", raw_frame(name.encode()))
+            if looks:
+                put(root / "mods" / first / "wondershot_cosmetic.txt", looks.encode())
+            return root
+        one, two = show(pair("one", "a", "b")), show(pair("two", "x", "c"))
+        check(one[1] == two[1] and not one[2], "the same gameplay files under other names, with other pictures, are the same mods")
+        check(show(pair("looks", "a", "b", "Model/A.bfres.zs\r\n"))[2], "a model the converter found to be cosmetic does not count")
+        check(not show(pair("other", "a", "b", "UI/Icon.bntx.zs\n"))[2], "a list that names another file changes nothing")
+
+        root = pair("both", "a", "b")
+        put(root / "mods/b/romfs/Model/A.bfres.zs", raw_frame(b"b" * 900))
+        both = show(root)
+        sys.path.insert(0, str(ROOT / "nx2"))
+        import mod_store
+        with mod_store.Store(root).session() as store:
+            check(store.key() == both[0], "nx2/mod_store.py and host/mods.c agree on the order's key")
+        put(root / "mods/.combined/romfs/Model/A.bfres.zs", raw_frame(b"c" * 900))
+        put(root / "mods/.combined/key.txt", both[0].encode())
+        joined = show(root)
+        check(".combined" in joined[3] and joined[1] != both[1], "the files put together are served and count")
+        put(root / "mods/.combined/key.txt", b"0123456789abcdef")
+        check(show(root)[1:] == both[1:], "files put together for another order are left out")
+        print("PASS: what counts for playing together, and files put together from several mods")
 
 
 if __name__ == "__main__":

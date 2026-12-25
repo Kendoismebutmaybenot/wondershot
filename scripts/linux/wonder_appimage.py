@@ -54,6 +54,18 @@ def pack_renhdrum(put, deps):
     put(T + "third_party/renhdrum/renhdrum.so", library, 0o755)
 
 
+def pack_7zip(put, deps):
+    # The Mods page opens RAR and 7z archives with it.
+    import sys
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        from seven_zip import files
+    finally:
+        sys.path.pop(0)
+    for name, data in files("linux", deps / "downloads").items():
+        put(T + "scripts/7zip/" + name, data, 0o755 if name == "7zz" else 0o644)
+
+
 def pack(tar, deps, version, fsr4_bundle=None):
     toolchain = hashlib.sha256(RUNTIME.encode())
     def put(name, data, mode=0o644, link=None):
@@ -92,6 +104,7 @@ def pack(tar, deps, version, fsr4_bundle=None):
     put(T + "VERSION", (version + "\n").encode())
     put(T + "version.txt", (version + "\n").encode())
     pack_renhdrum(put, deps)
+    pack_7zip(put, deps)
     if fsr4_bundle:
         import sys
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -103,11 +116,11 @@ def pack(tar, deps, version, fsr4_bundle=None):
         for name in (*FILES, MANIFEST):
             put(T + "fsr4-linux/" + name, (fsr4_bundle / name).read_bytes())
     paths = subprocess.check_output(["git", "ls-files", "-z", "--", "nx2", "gpu", "host", "third_party",
-                                     "assets/profiles", "assets/pipeline_states/wondershot", "scripts", "tools.lock", "LICENSE", "README.md",
+                                     "assets/profiles", "assets/pipeline_states/wondershot", "assets/wonder_mods", "scripts", "tools.lock", "LICENSE", "README.md",
                                      "requirements.txt", "builder/linux/linux_tools.py"], cwd=ROOT).decode().split("\0")
     art = {"builder/art/" + name for name in ("game.png", "tools.png", "build.png", "play.png", "runner.png", "castle.png", "victory-flag.png")}
     for p in sorted(set(paths) | art | {"builder/linux/wondershot.py", "builder/linux/wonder_gui.py",
-                                       "builder/linux/wonder_home.py", "builder/linux/wonder_pad.py", "builder/setup/wonder.bmp",
+                                       "builder/linux/wonder_home.py", "builder/linux/wonder_pad.py", "builder/linux/wonder_mods_page.py", "builder/setup/wonder.bmp",
                                        "host/wonder_online/linux_http.inc", "scripts/linux/wonder_online_archive.py"}):
         if not p or p.startswith(("third_party/sdl2/", "scripts/linux/wonder_appimage.py")):
             continue

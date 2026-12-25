@@ -5,14 +5,15 @@ import time
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, QRectF
 from PySide6.QtGui import QFontMetrics, QKeyEvent, QColor, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QLabel,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog, QLabel, QLineEdit,
                                QListWidget, QMenu, QPlainTextEdit, QVBoxLayout, QWidget)
 
 
 class Picker(QDialog):
-    def __init__(self, owner, files, start):
+    def __init__(self, owner, files, start, suffixes=(".nup",)):
         super().__init__(owner)
-        self.setWindowTitle("Choose .nup" if files else "Choose folder")
+        self.suffixes = suffixes
+        self.setWindowTitle("Choose " + " / ".join(suffixes) if files else "Choose folder")
         self.resize(min(680, owner.width()), min(510, owner.height()))
         self.files = files
         self.selection = None
@@ -34,7 +35,7 @@ class Picker(QDialog):
                 choices.append(("Select this folder", folder))
             choices.extend((item.name + "  ›", item) for item in items if item.is_dir())
             if self.files:
-                choices.extend((item.name, item) for item in items if item.is_file() and item.suffix.lower() == ".nup")
+                choices.extend((item.name, item) for item in items if item.is_file() and item.suffix.lower() in self.suffixes)
         except OSError as error:
             self.path.setText(str(error))
             return
@@ -143,7 +144,8 @@ class Pads:
 
     def read(self, pad):
         s = self.sdl
-        for button, key in ((1, "back"), (0, "confirm"), (2, "select"), (6, "menu"), (11, "up"), (12, "down"), (13, "left"), (14, "right")):
+        for button, key in ((1, "back"), (0, "confirm"), (2, "select"), (6, "menu"),
+                            (9, "lb"), (10, "rb"), (11, "up"), (12, "down"), (13, "left"), (14, "right")):
             if s.SDL_GameControllerGetButton(pad, button):
                 return key
         x, y = (s.SDL_GameControllerGetAxis(pad, i) for i in range(2))
@@ -197,7 +199,7 @@ class Pads:
             return
         self.repeat = now + (.095 if key == self.last else .35)
         self.last = key
-        self.blocked = key in ("back", "confirm", "select", "menu")
+        self.blocked = key in ("back", "confirm", "select", "menu", "lb", "rb")
         QTimer.singleShot(0, lambda: self.dispatch(active, key) if active is
                           (QApplication.activePopupWidget() or QApplication.activeModalWidget() or QApplication.activeWindow()) else None)
 
@@ -205,6 +207,13 @@ class Pads:
         from wonder_home import Cues
         Cues.show(True)
         focus = QApplication.focusWidget()
+        if key in ("lb", "rb"):
+            if active is self.owner and self.owner.mods.isVisible():
+                self.owner.mods.switch(key == "rb")
+            return
+        if active is self.owner and key == "confirm" and isinstance(focus, QLineEdit) and self.owner.mods.isVisible():
+            self.owner.mods.keyboard()
+            return
         if key == "menu":
             if isinstance(focus, QPlainTextEdit):
                 menu = focus.createStandardContextMenu()
@@ -265,8 +274,10 @@ class Pads:
         """The d-pad follows what is on screen, by the same rules as the Windows Builder."""
         targets = [w for w in root.findChildren(QWidget)
                    if w.isVisible() and w.isEnabled() and w.focusPolicy() != Qt.NoFocus and
-                   (isinstance(w, (QAbstractButton, QComboBox, QPlainTextEdit)) or
+                   (isinstance(w, (QAbstractButton, QComboBox, QLineEdit, QPlainTextEdit)) or
                     isinstance(w, QLabel) and w.property("padLink"))]
+        if root is self.owner and self.owner.mods.isVisible():
+            targets = [w for w in targets if w is not self.owner.home_button]
         if not targets:
             return
 

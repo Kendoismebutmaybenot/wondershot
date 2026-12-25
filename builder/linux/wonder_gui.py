@@ -350,10 +350,15 @@ class Builder(QWidget):
         dock = group(layout, True, margin=(9, 6, 9, 6), gap=0)
         self.dock = dock.parentWidget()
         self.dock.setObjectName("dock")
-        self.dock.setFixedSize(466, 86)
+        self.dock.setFixedSize(578, 86)
         layout.setAlignment(self.dock, Qt.AlignHCenter)
         self.settings_action = DockAction("Game Settings", "settings", "#dce7f6", lambda: self.play(True))
         dock.addWidget(self.settings_action)
+        from wonder_mods_page import ModsPage
+        self.mods = ModsPage(self)
+        self.pages.addWidget(self.mods)
+        self.mods_action = DockAction("Mods", "mods", "#c8a5ff", self.mods.open)
+        dock.addWidget(self.mods_action)
         self.update_action = DockAction("Update", "update", "#82e5ab", lambda: self.show_setup("update"))
         dock.addWidget(self.update_action)
         dock.addWidget(DockAction("Delete Build Cache", "cache", "#ffb0b8", self.clear_cache))
@@ -592,6 +597,8 @@ class Builder(QWidget):
         if self.busy or not self.pages.isEnabled():
             return
         if self.pages.currentWidget() is self.home:
+            return
+        if self.pages.currentWidget() is self.mods and self.mods.back():
             return
         if self.pages.currentWidget() is self.error_page:
             self.retry_plan = None
@@ -947,8 +954,11 @@ class Builder(QWidget):
         except OSError as exc:
             self.update_text.setText(f"Settings could not be saved. {exc}")
 
+    def has_install(self):
+        return all((self.folder / p).is_file() for p in ("wonder", "image.bin", "wonder_vk.so", "libSDL2-2.0.so.0"))
+
     def refresh(self):
-        installed = all((self.folder / p).is_file() for p in ("wonder", "image.bin", "wonder_vk.so", "libSDL2-2.0.so.0"))
+        installed = self.has_install()
         self.installed.setVisible(installed)
         self.missing.setVisible(not installed)
         self.settings_action.setEnabled(installed)
@@ -1003,7 +1013,7 @@ class Builder(QWidget):
 
     def refresh_buttons(self):
         """Update when this Builder is a newer release than the install, Rebuild when the choices differ, else Play."""
-        installed = all((self.folder / p).is_file() for p in ("wonder", "image.bin", "wonder_vk.so", "libSDL2-2.0.so.0"))
+        installed = self.has_install()
         try:
             lines = (self.folder / "wondershot_version.txt").read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeError):
@@ -1347,6 +1357,9 @@ class Builder(QWidget):
     def dropEvent(self, event):
         if self.busy or not self.pages.isEnabled():
             return
+        if self.pages.currentWidget() is self.mods:
+            self.mods.drop(event)
+            return
         for url in event.mimeData().urls():
             if url.isLocalFile():
                 self.check(url.toLocalFile())
@@ -1363,6 +1376,7 @@ class Builder(QWidget):
         if self.process:
             self.process.kill()
             self.process.waitForFinished(2000)
+        self.mods.stop()
         self.pads.stop()
         self.clear_game_image()
         event.accept()

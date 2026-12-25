@@ -405,9 +405,9 @@ int main(int argc, char **argv) {
     served, content, log = case("grows", {"grown": {GROWN: frame(b"x" * 4096)}}, opens=(TABLE, GROWN, FONT))
     check(served == {TABLE: MERGED_TABLE, GROWN: mod_file.replace(TABLE, GROWN) % "grown",
                      FONT: "game/cache/prompts/External.bfotf.zs"}, "a mod without a table: %s" % served)
-    # The authored 4096-byte BYML gets 112% plus 8192 bytes, rounded up to 4096-byte alignment.
+    # The authored 4096-byte BYML gets the room Wonder's own table leaves for its type (264 bytes), rounded up to 32.
     grown_key = zlib.crc32(GROWN.removesuffix(".zs").encode())
-    check(content == merged(OURS, restbl([(grown_key, 16384)])), "new mod file's estimated allocation")
+    check(content == merged(OURS, restbl([(grown_key, 4384)])), "new mod file's estimated allocation")
     # A replacement grows an existing 1024-byte file by 4x; its 2048-byte allocation must grow to 8192.
     old_entry = restbl([(grown_key, 2048)])
     served, content, log = case("replaces-larger", {"grown": {GROWN: frame(b"x" * 4096)}},
@@ -430,11 +430,10 @@ int main(int argc, char **argv) {
     check(served == {TABLE: MERGED_TABLE, FONT: "game/cache/prompts/External.bfotf.zs"}
           and content == merged(MOD_B, restbl(*GAME)), "no table of ours: %s" % served)
     # a mod with a table and the font of its own: its font wins, its table still gets ours
+    # (no row for the font: Wonder's own table has none, and the game measures it)
     served, content, log = case("own-font", {"seed": {TABLE: frame(MOD_B), FONT: frame(b"a mod's own font")}})
-    font_key = zlib.crc32(FONT.removesuffix(".zs").encode())
-    with_font = merged(merged(MOD_B, OURS), restbl([(font_key, 12288)]))
     check(served == {TABLE: MERGED_TABLE, FONT: mod_file.replace(TABLE, FONT) % "seed"}
-          and content == with_font, "a mod with its own font: %s\n%s" % (served, log))
+          and content == merged(MOD_B, OURS), "a mod with its own font: %s\n%s" % (served, log))
     # the texts' PC wording (host/texts.c): the build's file for a language it reworded and the game's own for one it did not;
     # a mod's own text file before ours; HOS_TEXTS=0
     text, other = "Mals/USen.Product.110.sarc.zs", "Mals/JPja.Product.110.sarc.zs"

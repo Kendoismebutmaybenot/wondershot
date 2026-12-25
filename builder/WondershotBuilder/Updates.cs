@@ -56,6 +56,13 @@ public partial class MainWindow
 
     bool GameClosed()
     {
+        if (!GameRunning()) return true;
+        Prompt.Show(this, "Close Wondershot, then try again.");
+        return false;
+    }
+
+    internal bool GameRunning()
+    {
         foreach (var process in Process.GetProcessesByName("wonder"))
         {
             using (process)
@@ -67,11 +74,10 @@ public partial class MainWindow
                 }
                 catch (InvalidOperationException) { continue; }
                 catch (Win32Exception) { /* Cannot rule out this install. */ }
-                Prompt.Show(this, "Close Wondershot, then try again.");
-                return false;
+                return true;
             }
         }
-        return true;
+        return launched is { HasExited: false };
     }
 
     void RunUpdate(bool both)

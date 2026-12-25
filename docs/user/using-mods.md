@@ -1,5 +1,8 @@
 # Mods
 
+> This page is about mod folders in general. For the Builder's **Mods** page, GameBanana and Switch 1 mods, see
+> [Mods in Wondershot](wondershot-mods.md).
+
 Longshot loads mods that replace or add the game's files: textures, models, texts, sounds and other data. Mods that
 change the game's code with patch files work too, once the game has been built again with them
 ([below](#mods-that-change-the-games-code)). This page covers installing mods, turning them off, their order and

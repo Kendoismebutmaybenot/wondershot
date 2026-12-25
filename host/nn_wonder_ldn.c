@@ -138,6 +138,19 @@ static int publish_host_info(void) {
     return wonder_online_publish_info(host_info, accept_policy >= 2 ? &filters[0][0] : NULL, accept_policy >= 2 ? filter_count : 0,
                                       address_count ? &addresses[0][0] : NULL, address_count);
 }
+/* The name of this PC's network: "WonderPC", and with mods that change how the game plays, which ("WonderPC-0123456789abcdef").
+   Only PCs with the same one see and join each other's rooms. Returns its length */
+static unsigned network_name(char *out, size_t cap) {
+    uint64_t hos_mods_stamp(void);
+    int hos_mods_play_alike(void);
+    if (hos_mods_play_alike()) return (unsigned)snprintf(out, cap, "WonderPC");
+    return (unsigned)snprintf(out, cap, "WonderPC-%016llx", (unsigned long long)hos_mods_stamp());
+}
+static int same_network(const unsigned char *info) {
+    char name[33];
+    const unsigned n = network_name(name, sizeof name);
+    return info[0x26] == n && !memcmp(info + 0x27, name, n);
+}
 static unsigned create_room(Ctx *c, int private_room) {
     if (state != ACCESS_POINT) return LDN_STATE;
     if (!ARG(0) || !ARG(1) || !ARG(2) || (private_room && !ARG(3))) return LDN_ARGUMENT;
@@ -177,8 +190,7 @@ static unsigned create_room(Ctx *c, int private_room) {
     }
     put(info, 0x478, ((uint64_t)actor << 32) | (uint32_t)GetTickCount64(), 8);
     put(info, 0x20, ((uint64_t)actor << 8) | 2, 6);
-    info[0x26] = 8;
-    memcpy(info + 0x27, "WonderPC", 8);
+    info[0x26] = (unsigned char)network_name((char *)info + 0x27, 33);
     memcpy(info + 0x48, cfg + 0x10, 2);
     if (!info[0x48] && !info[0x49]) info[0x48] = 6;
     info[0x4a] = 3;
@@ -220,13 +232,14 @@ static unsigned scan(Ctx *c) {
     static unsigned char found[32][INFO_SIZE];
     int count = wonder_online_scan(found, 32);
     if (count < 0) return LDN_DISABLED;
-    unsigned written = 0;
+    unsigned written = 0, other = 0;
     for (int i = 0; i < count && written < (unsigned)ARG(2); ++i) {
+        if (!same_network(found[i])) { other++; continue; }
         if (!matches(found[i], GP(ARG(3)))) continue;
         memcpy((unsigned char *)GP(ARG(0)) + written++ * INFO_SIZE, found[i], INFO_SIZE);
     }
     G32(ARG(1)) = written;
-    hos_log("wonder-ldn: internet scan returned %u rooms", written);
+    hos_log("wonder-ldn: internet scan returned %u rooms, %u more play with other mods", written, other);
     return 0;
 }
 static unsigned join_room(Ctx *c, int private_room) {
@@ -237,6 +250,7 @@ static unsigned join_room(Ctx *c, int private_room) {
        second half is the session id. Both begin with the local communication id. A private connect is how
        the game reconnects to a new host after its host left, without scanning first. */
     const unsigned char *first = GP(ARG(0));
+    if (!private_room && !same_network(first)) return LDN_MISSING;   /* (other mods: the two games would drift apart) */
     const unsigned char *session = private_room ? (const unsigned char *)GP(ARG(2)) + 16 : first + 16;
     hos_coop_make_way();
     hos_wonder_online_room(1);   /* (lockout before joining a session) */

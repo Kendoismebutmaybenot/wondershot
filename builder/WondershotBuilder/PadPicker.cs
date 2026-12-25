@@ -11,12 +11,14 @@ sealed class PadPicker : Window
     readonly ListBox list = new() { FontSize = 16, DisplayMemberPath = "Label" };
     readonly TextBlock path = new() { Margin = new Thickness(0,0,0,12) };
     readonly bool files;
+    readonly string[] patterns;
     string? current, selection;
     record Entry(string Label, string? Full);
 
-    internal static string? Choose(Window owner, string title, bool files, string? start)
+    /// Choosing a file lists the folders and the files that match one of the patterns (the game's .nup when none is given)
+    internal static string? Choose(Window owner, string title, bool files, string? start, params string[] patterns)
     {
-        var picker = new PadPicker(owner, title, files);
+        var picker = new PadPicker(owner, title, files, patterns.Length > 0 ? patterns : ["*.nup"]);
         var opener = Keyboard.FocusedElement;
         picker.Browse(Directory.Exists(start) ? start : File.Exists(start) ? Path.GetDirectoryName(start) : null);
         picker.ShowDialog();
@@ -24,9 +26,10 @@ sealed class PadPicker : Window
         return picker.selection;
     }
 
-    PadPicker(Window owner, string title, bool files)
+    PadPicker(Window owner, string title, bool files, string[] patterns)
     {
         this.files = files;
+        this.patterns = patterns;
         Owner = owner;
         Title = title;
         ShowInTaskbar = false;
@@ -62,7 +65,7 @@ sealed class PadPicker : Window
                 rows.Add(new Entry("\u2191  Parent folder", Directory.GetParent(folder)?.FullName));
                 if (!files) rows.Add(new Entry("Select this folder", folder));
                 rows.AddRange(Directory.EnumerateDirectories(folder).Order().Select(d => new Entry(Path.GetFileName(d) + "  \u203a", d)));
-                if (files) rows.AddRange(Directory.EnumerateFiles(folder, "*.nup").Order().Select(f => new Entry(Path.GetFileName(f), f)));
+                if (files) rows.AddRange(patterns.SelectMany(p => Directory.EnumerateFiles(folder, p)).Order().Select(f => new Entry(Path.GetFileName(f), f)));
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

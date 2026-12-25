@@ -7,13 +7,9 @@
    A key is a RomFS path without .zs or .mc.
 
    From valentderah/totk-pc-recomp runtime/restbl.c (MIT; the notice is in restbl.h), Copyright (c) 2026 Valiantsin Dzerakh.
-   (hookshot) The estimates are Ocarina of Time's, measured against the 1.1.1 table and its own files: most types take the
-   decompressed size plus at most 400 bytes (alignment, a header), a few a multiple of it (the largest seen: bfres and
-   bgyml 10.6, bcul 5, bntx 3.65, bkprcb 2.73, bkprb 2.53, bkres 2.06, bbox 1.91, asb 1.42; bgyml and bkres also a constant
-   of up to 8 KiB). A type the table does not list takes 1.5 times its size plus 8 KiB, as TOTK's does. A file that grew
-   takes its entry in proportion (the same allowance per byte as the game's own copy), not TOTK's per-type factor: the
-   types whose entry is a multiple of the size vary from file to file here. The members of packs (TOTK sizes them each)
-   are left out: Ocarina of Time's packs are sized as a whole. */
+   (hookshot) A file that grew takes its entry in proportion (the same allowance per byte as the game's own copy), not TOTK's
+   per-type factor. (wondershot) A file the game does not have gets the room Wonder's own table leaves for its type. The
+   members of packs have rows too: a mod converted by the Builder brings them in a table of its own. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -198,33 +194,33 @@ uint8_t *restbl_write(const Restbl *t, size_t *n) {
 
 /* ---- estimates */
 
-/* The factor a type's entry needs over its decompressed size (1000 = 1.0); 0 for a type the table never lists. The
-   type is the key's last extension (Ocarina of Time's keys carry more than one: "x.anim.bfres", "x.child.bake_ao.extm") */
-static unsigned type_factor(const char *key) {
-    static const struct { const char *ext; unsigned f; } types[] = {
-        {"bfres", 10700}, {"bgyml", 10700}, {"bcul", 5000}, {"bntx", 3650}, {"bkprcb", 2730}, {"bkprb", 2530},
-        {"bkres", 2060}, {"bbox", 1910}, {"asb", 1420}, {"bars", 1370}, {"blarc", 1270}, {"byml", 1120},
-        {"bphsc", 1050}, {"sarc", 1030}, {"extm", 1000}, {"pack", 1000}, {"bphsh", 1000}, {"hght", 1000},
-        {"mate", 1000}, {"ainb", 1000}, {"bpvsts", 1000}, {"baev", 1000}, {"bfevfl", 1000}, {"bphnm", 1000},
-        {"flnt", 1000}, {"bphcl", 1000}, {"bklight", 1000}, {"bkprmb", 1000}, {"tscb", 1000}, {"bfotf", 1000},
-        {"bfttf", 1000}, {"bfarc", 1000}, {"bfsha", 1000}, {"belnk", 1000}, {"wbr", 1000}, {"genvb", 1000},
-        {"bslnk", 1000}, {"baatarc", 1000}, {"bagst", 1000},
-        {"bwav", 0}, {"webm", 0},
+/* What Super Mario Bros. Wonder's table (1.1.0 of the Switch 2 Edition, all 64807 rows) gives a file over its own size, at
+   most. A type that is not here has no row there either: the game measures those itself, which a wrong row would keep it
+   from (nx2/mod_convert.py has the same numbers) */
+static int type_room(const char *key, uint32_t *room) {
+    static const struct { const char *ext; uint32_t room; } types[] = {
+        {"pack", 344}, {"byml", 264}, {"bwav", 264}, {"bars", 642}, {"bntx", 8272}, {"genvb", 8280}, {"bfevfl", 288},
+        {"bphsh", 368}, {"baev", 288}, {"ainb", 489}, {"blarc", 20860}, {"sarc", 4184}, {"bphsc", 4736}, {"bgyml", 69600},
+        {"bfres", 29024},
     };
     const char *leaf = strrchr(key, '/') ? strrchr(key, '/') + 1 : key, *dot = strrchr(leaf, '.');
-    if (!dot) return 1500;
-    for (size_t i = 0; i < sizeof types / sizeof *types; i++)
-        if (!strcmp(dot + 1, types[i].ext)) return types[i].f;
-    return 1500;
+    for (size_t i = 0; dot && i < sizeof types / sizeof *types; i++)
+        if (!strcmp(dot + 1, types[i].ext)) {
+            *room = types[i].room;
+            return 1;
+        }
+    return 0;
 }
 
 static uint32_t clamp32(uint64_t v) { return v > 0xFFFFFFF0u ? 0xFFFFFFF0u : (uint32_t)v; }
 
 uint32_t restbl_estimate(const char *key, uint64_t size) {
-    unsigned f = type_factor(key);
-    if (!f) return 0;
-    uint64_t e = (size * f + 999) / 1000 + 8192;
-    return clamp32((e + 4095) & ~(uint64_t)4095);
+    uint32_t room;
+    if (!type_room(key, &room)) return 0;
+    uint64_t e = ((size + 31) & ~(uint64_t)31) + room;
+    const size_t n = strlen(key);
+    if (n > 6 && !strcmp(key + n - 6, ".bfres") && e < size * 3 / 2 + 12192) e = size * 3 / 2 + 12192;   /* (its rows grow with it) */
+    return clamp32((e + 31) & ~(uint64_t)31);
 }
 
 uint32_t restbl_grow(const char *key, uint32_t entry, uint64_t old, uint64_t new_size) {

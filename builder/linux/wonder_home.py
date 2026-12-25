@@ -131,7 +131,12 @@ class DockAction(QPushButton):
         painter.drawEllipse(QRectF(33, 5, 46, 46))
         painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(self.color, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        if self.glyph == "cache":
+        if self.glyph == "mods":
+            for x, y in ((46, 18), (57, 18), (46, 29)):
+                painter.drawRoundedRect(QRectF(x, y, 8, 8), 2, 2)
+            painter.drawLine(61, 29, 61, 37)
+            painter.drawLine(57, 33, 65, 33)
+        elif self.glyph == "cache":
             painter.drawLine(46, 21, 66, 21)
             painter.drawRect(QRectF(53, 17, 6, 4))
             painter.drawRoundedRect(QRectF(49, 21, 14, 17), 2, 2)

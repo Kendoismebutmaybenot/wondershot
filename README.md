@@ -19,6 +19,7 @@
 - **PC settings on the title screen**: a cogwheel where the Switch 2 Edition has "Launch Nintendo Switch edition". It opens the game's own Options menu on PC Settings, and B goes back to the title.
 - **F1 / Insert or start and select** opens recomp settings in game.
 - **Character customisation**: skins for Mario, Luigi, Peach, Daisy and Rosalina, any colour for each Toad and Yoshi, or your own custom colours. They carry over to power-ups, Wonder transformations, icons and standees.
+- **[Mods](#mods)**: find Super Mario Bros. Wonder mods on GameBanana in the Builder, or import your own ZIP, RAR, 7z or folder. Mods made for the Switch 1 game are converted for the Switch 2 Edition automatically.
 - **Offline cheats** for every local player: 99 Lives, Invincibility, Moon Jump, Super Speed (2x to 10x), Duplicate characters (each copy can have its own look) and Yoshi & Nabbit damage.
 
 ## Setup
@@ -66,6 +67,17 @@ The first build with the box checked downloads AMD's verified runtime and keeps 
 ### Amiibo
 Choose the folder containing your own .bin or .nfc tag dumps in **Insert / F1 → NFC** or **PC Settings → System**. Select a tag, then choose **Tap tag**. Longshot Launcher isn't required. If a Linux desktop has no Zenity or KDialog folder picker, put the files in the active user profile's nfc folder (normally user/nfc), or set WONDERSHOT_NFC_DIR to the folder before launching.
 
+## Mods
+
+Open the Builder and choose **Mods**.
+
+- **Find on GameBanana** lists the mods for Super Mario Bros. Wonder with their pictures, authors and licences. **Install** downloads one from GameBanana, converts it if it was made for the Switch 1 game, and switches it on.
+- **Installed mods** switches mods on and off, changes their order, checks for updates and removes them. **Import file** and **Import folder** (or dropping either on the window) install a mod you already have.
+
+Most mods work the next time you start the game, without building it again. Your game files are never changed: removing a mod brings the original back. When two mods change the same file, their changes are put together where possible. Otherwise you choose which one wins.
+
+You don't need a Switch 1 copy of the game. A mod that only works in part is installed switched off, and **Details** lists what is missing. Mods that change the Switch 1 game's program code can't be converted. See the [mods guide](docs/user/wondershot-mods.md).
+
 ## Online play
 
 Online play is experimental. No Nintendo account or port forwarding is required. There are two ways to play:
@@ -82,7 +94,7 @@ Update Wondershot on every PC first. To set the name other players see, open **F
 3. The host creates a private or public room. Everyone else joins with the room's code or from the list of public rooms.
 4. The host chooses **Start Online Campaign**. The game restarts for everyone, from the host's last save. The host then starts the game as usual: **Local Multiplayer** and the number of players are already chosen.
 
-Everyone needs the same Wondershot version and the same mods. Progress is saved to the host's save, and the host's save from before the session is kept as a backup. Guests' own saves are never changed. Your own character answers your controller at once, without waiting for the other players. That needs a faster PC: on a slower one, set **Input response** in the lobby to **Standard**. A PC that falls behind also does that by itself for a while. Each player can choose their own. Each player keeps their own frame rate cap, but in-between frames cost more than offline, so a busy level may run below a high cap. The picture is 16:9, and the game's speed is that of the slowest PC. Each player's Wondershot settings stay their own: open them with **F1 / Insert**. If a player's connection is lost for good, the others can play on; to bring the player back, start a new session.
+Everyone needs the same Wondershot version and the same mods. Mods that only change how the game looks can differ. Progress is saved to the host's save, and the host's save from before the session is kept as a backup. Guests' own saves are never changed. Your own character answers your controller at once, without waiting for the other players. That needs a faster PC: on a slower one, set **Input response** in the lobby to **Standard**. A PC that falls behind also does that by itself for a while. Each player can choose their own. Each player keeps their own frame rate cap, but in-between frames cost more than offline, so a busy level may run below a high cap. The picture is 16:9, and the game's speed is that of the slowest PC. Each player's Wondershot settings stay their own: open them with **F1 / Insert**. If a player's connection is lost for good, the others can play on; to bring the player back, start a new session.
 
 To leave, choose **Quit Game** in the game's pause menu or close the window: only you leave, and Wondershot opens with your own save the next time. When a guest leaves, the others play on. When the host leaves, the session ends and the guests' games restart with their own saves. Progress stays with the host.
 
@@ -90,6 +102,8 @@ To leave, choose **Quit Game** in the game's pause menu or close the window: onl
 
 1. Everyone needs compatible game data with the Bellabel Park add-on.
 2. Choose the network button in the Main Menu, then **Game Rooms**. Choose **Private relay** or **Direct connection**, as above. The host creates a room and can set a four-digit code. Everyone else joins from the room list. Once everyone has joined, choose a story level from the world map to play it together.
+
+You only see rooms of players whose mods change the gameplay in the same way as yours.
 
 Skins, Toad colours and Yoshi colours are shown to everyone in both.
 
@@ -108,6 +122,10 @@ If minigames repeatedly show connection warnings above 60 FPS, try a 60 FPS cap.
 - **[Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot)** by MagicBeanDev: the foundation for Wondershot's recompiler, runtime, and renderer. See the [original Longshot README](docs/LONGSHOT_README.md) and [third-party directory](third_party/) for the projects Longshot builds on.
 - **[RenoDX](https://github.com/clshortfuse/renodx):** inspiration for the HDR approach.
 - **[RenHDrum](https://github.com/trzz1214/RenHDrum)** by trzz1214: wired DualSense HD haptics.
+- **[Mario Kart World Recomp](https://github.com/adriadam10/mkw-recomp)** by adriadam10: the model for the mod manager's design.
+- **[Wonder RSTB Upgrader](https://github.com/Vadenimo/Wonder-RSTB-Upgrader)** by Vadenimo: a reference for the game's resource size tables.
+- **[7-Zip](https://www.7-zip.org/)** by Igor Pavlov: unpacks mod archives. It is under the GNU LGPL with the unRAR restriction, and its licence comes with the Builder.
+- **[GameBanana](https://gamebanana.com/games/18604)** and its mod authors. Mods are downloaded from there when you choose them, and none come with Wondershot. Each mod stays under its author's licence.
 
 ## AI assistance
 

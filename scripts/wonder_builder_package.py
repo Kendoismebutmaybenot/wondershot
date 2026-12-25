@@ -11,16 +11,18 @@ import argparse
 import os
 import shutil
 import sys
+import tempfile
 import zipfile
 
 sys.dont_write_bytecode = True   # (the build's own modules are imported from the package: no __pycache__ in it)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
+import seven_zip  # noqa: E402
 import tools  # noqa: E402
 from helpers import ROOT  # noqa: E402
 
 # (what the player's build reads, as in a checkout: nx2/build.py and nx2/lift.py reach gpu, host, third_party and assets by their
 # place beside nx2; builder/setup/wonder.ico is the exe's icon)
-SOURCES = ("gpu", "host", "nx2", "scripts", "third_party", "assets/profiles", "assets/pipeline_states", "builder/setup")
+SOURCES = ("gpu", "host", "nx2", "scripts", "third_party", "assets/profiles", "assets/pipeline_states", "assets/wonder_mods", "builder/setup")
 FILES = ("tools.lock", "requirements.txt", "LICENSE", "README.md")
 SKIP_DIRS = {"__pycache__", ".git", "target", "work", "build", "tests", ".venv", "node_modules"}
 SKIP_SUFFIX = (".pyc", ".pyo", ".obj", ".o", ".pdb", ".ilk", ".exe", ".dll", ".so")
@@ -82,6 +84,7 @@ def package(a):
     shutil.rmtree(stage)
     bundle_shader_tools(dest)
     bundle_online_tools(dest)
+    seven_zip.install(dest, "windows", os.path.join(tempfile.gettempdir(), "wondershot-7zip"))   # (the Mods page opens RAR and 7z with it)
     trim_mingw(dest)
     remove_build_artifacts(dest)
     dll = getattr(a, "renhdrum", None)

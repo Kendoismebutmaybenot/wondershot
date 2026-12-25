@@ -44,7 +44,7 @@ uint64_t hos_zs_content_size(const char *path);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 extern const char *hos_romfs_dir;   /* nn_fs.c */
 
-typedef struct { char *key; char *host; char *rel; uint64_t size; int is_dir, logged, mod; } Entry;   /* key: romfs path, lower case, '/' */
+typedef struct { char *key; char *host; char *rel; uint64_t size; int is_dir, logged, mod, looks; } Entry;   /* key: romfs path, lower case, '/' */
 static Entry *table;
 static size_t table_cap, table_n;
 
@@ -74,6 +74,7 @@ typedef struct {
     int enabled, start_enabled;
     int romfs, exefs, cheats;               /* what it has */
     int files, replaced, added, overridden; /* its RomFS files; those the game has, those it has not; those a mod below takes */
+    uint64_t exefs_hash;   /* of the patches built into the game */
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
     char exefs_note[160];
     int cheat_count;                        /* cheats.c: the cheats of its file */
@@ -118,6 +119,7 @@ static void put(const char *key, const char *host, const char *rel, uint64_t siz
     table[i].size = size;
     table[i].is_dir = is_dir;
     table[i].mod = mod;
+    table[i].looks = 0;
 }
 
 /* (hookshot) the size tables the mods carry: those for this game version (the game's own name) are merged into it, those for
@@ -680,6 +682,7 @@ static void exefs_status(const char *game_dir) {
                 m->exefs_waiting++;
             } else if (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4)) {
                 m->exefs_built++;
+                m->exefs_hash += (h + 1ull) * 0x9e3779b97f4a7c15ull;
                 if (!m->enabled) stale++;
             } else if (!strncmp(kind, "other", 5)) {
                 m->exefs_other++;
@@ -862,12 +865,18 @@ static void take_sizes(const char *name) {
     lower_slash(sizes_key);
 }
 
-static void indexed_sizes(void *arg, const char *name, int is_dir, uint64_t size) {   /* (the first by name, as a folder's) */
+/* Wonder has two: the Switch 2 Edition reads ...Product.110.Nin_Ounce_NVN2, never ...Product.120. Else the first by name */
+static void better_sizes(const char *name) {
+    const char *now = sizes_rel[0] ? last_sep(sizes_rel) + 1 : NULL;
+    const int mine = strstr(name, ".Nin_Ounce_NVN2.") != NULL, had = now && strstr(now, ".Nin_Ounce_NVN2.") != NULL;
+    if (!now || mine > had || (mine == had && strcmp(name, now) < 0)) take_sizes(name);
+}
+static void indexed_sizes(void *arg, const char *name, int is_dir, uint64_t size) {
     (void)arg, (void)size;
-    if (!is_dir && !sizes_rel[0] && !strncmp(name, "ResourceSizeTable.", 18) && ends_ci(name, ".rsizetable.zs")) take_sizes(name);
+    if (!is_dir && !strncmp(name, "ResourceSizeTable.", 18) && ends_ci(name, ".rsizetable.zs")) better_sizes(name);
 }
 
-/* the game's table: the one System/Resource/ResourceSizeTable.*.rsizetable.zs of the RomFS */
+/* the game's table: the System/Resource/ResourceSizeTable.*.rsizetable.zs of the RomFS it reads */
 static void find_sizes(void) {
     if (!hos_romfs_dir) return;
     char pat[MAX_PATH];
@@ -881,15 +890,57 @@ static void find_sizes(void) {
     HANDLE f = FindFirstFileA(pat, &fd);
     if (f == INVALID_HANDLE_VALUE) return;
     do {
-        if (ends_ci(fd.cFileName, ".rsizetable.zs")) {
-            take_sizes(fd.cFileName);
-            break;
-        }
+        if (ends_ci(fd.cFileName, ".rsizetable.zs")) better_sizes(fd.cFileName);
     } while (FindNextFileA(f, &fd));
     FindClose(f);
 }
 
 static void mod_text(Mod *m);
+
+static char *read_beside(char *path) {   /* a text file that need not be there. Its path is made one fopen reads on Linux too */
+    for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+    return path_exists(path) ? read_text(path) : NULL;
+}
+
+/* The files the Builder's converter found to change only how the game looks (nx2/mod_convert.py): a list of RomFS paths in the
+   mod's folder. They are left out of hos_mods_stamp */
+static void note_looks(const char *dir, int mod) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%s/wondershot_cosmetic.txt", dir);
+    char *text = read_beside(path);
+    if (!text) return;
+    for (char *line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+        lower_slash(line);
+        Entry *e = table_n ? find(line) : NULL;
+        if (e && e->mod == mod) e->looks = 1;
+    }
+    free(text);
+}
+
+/* Files several mods change, put together by the Builder (nx2/mod_store.py): mods/.combined holds them over all mods, and the
+   order and switches it was made for. After a change in the Mods tab it no longer fits, and the last mod's own files count */
+static int combined;
+static void take_combined(void) {
+    char dir[MAX_PATH], path[MAX_PATH], want[32];
+    snprintf(dir, sizeof dir, "%s/.combined", root_dir);
+    snprintf(path, sizeof path, "%s/key.txt", dir);
+    char *key = read_beside(path);
+    if (!key) return;
+    snprintf(want, sizeof want, "%016llx", (unsigned long long)start_key);
+    int last = nmods - 1;
+    while (last >= 0 && !mods[last].enabled) last--;
+    if (last >= 0 && !strncmp(key, want, 16)) {
+        const Mod before = mods[last];
+        snprintf(path, sizeof path, "%s\\romfs", dir);
+        combined = index_romfs(path, "", 0, last);
+        note_looks(dir, last);
+        mods[last].replaced = before.replaced, mods[last].added = before.added;
+        hos_log("mods: %d files put together from several mods", combined);
+    } else {
+        hos_log("mods: the files put together from several mods are for another order: left out");
+    }
+    free(key);
+}
 
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
@@ -925,10 +976,12 @@ void hos_mods_init(const char *image_path) {
             char dir[MAX_PATH];
             snprintf(dir, sizeof dir, "%s\\romfs", m->path);
             m->files = index_romfs(dir, "", 0, i);
+            note_looks(m->path, i);
         }
         hos_log("mods: %s: %d RomFS files (%d replace the game's, %d added)%s%s", m->name, m->files, m->replaced, m->added,
                 m->exefs ? ", ExeFS patches" : "", m->cheats ? ", cheats" : "");
     }
+    take_combined();
     exefs_status(game_dir);
     /* (the table served when no merged one is: the last enabled mod's own, host/prompts.c merging the prompts' entries into it.
        Without the game's RomFS to tell its name, the first table a mod has stands for it) */
@@ -1085,7 +1138,50 @@ static void mod_text(Mod *m) {
 }
 
 int hos_mods_count(void) { return nmods; }
-uint64_t hos_mods_stamp(void) { return start_key; }   /* (wonder_coop_room.c: the mods this start has, their order and switches) */
+
+/* What of the mods changes how the game plays, as one number: the contents of their files, not of those that only look or read
+   different, and the patches built into the game. MODS_KEY_NONE without any. Two PCs that play together need the same
+   (wonder_coop_room.c, nn_wonder_ldn.c). Names, order and switches do not count by themselves */
+static int only_looks(const Entry *e) {
+    static const char *const folders[] = {"ui/", "mals/", "voice/", "font/"};
+    for (size_t i = 0; i < sizeof folders / sizeof *folders; i++)
+        if (!strncmp(e->key, folders[i], strlen(folders[i]))) return 1;
+    return e->looks;
+}
+static uint64_t hash_bytes(uint64_t h, const uint8_t *b, size_t n) {
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+    return h;
+}
+uint64_t hos_mods_stamp(void) {
+    static uint64_t stamp;
+    static SRWLOCK once = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&once);
+    if (!stamp) {
+        uint64_t sum = 0;
+        int files = 0;
+        for (size_t i = 0; i < table_cap; i++) {
+            const Entry *e = &table[i];
+            if (!e->key || e->is_dir || only_looks(e)) continue;
+            char host[MAX_PATH];
+            snprintf(host, sizeof host, "%s", e->host);
+            for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
+            size_t n = 0;
+            const char *why;
+            uint8_t *data = ends_ci(e->key, ".zs") ? hos_zs_read(host, &n, 1u << 30) : (uint8_t *)read_bytes(host, 1 << 30, &n, &why);
+            const uint64_t h = hash_bytes(hash_bytes(MODS_KEY_NONE, (const uint8_t *)e->key, strlen(e->key) + 1), data, data ? n : 0);
+            free(data);
+            sum += h * 0x9e3779b97f4a7c15ull;   /* (the table's order says nothing) */
+            files++;
+        }
+        for (int i = 0; i < nmods; i++) sum += mods[i].exefs_hash;
+        stamp = sum ? sum ^ MODS_KEY_NONE : MODS_KEY_NONE;
+        if (!stamp) stamp = 1;
+        hos_log("mods: %d files change how the game plays (%016llx)", files, (unsigned long long)stamp);
+    }
+    ReleaseSRWLockExclusive(&once);
+    return stamp;
+}
+int hos_mods_play_alike(void) { return hos_mods_stamp() == MODS_KEY_NONE; }   /* 1: the mods change nothing the other PCs would notice */
 const char *hos_mods_dir(void) { return root_dir; }
 
 /* mod i (the list's order): its name, its two lines, whether it is on; 0 past the end */

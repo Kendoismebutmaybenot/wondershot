@@ -74,6 +74,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ModsView.Attach(this);
         HomeTiles.DataContext = steps;
         VersionText.Text = AppVersion();
         ToolsStatus.Text = tools == null ? "Build tools were not found." : "Build tools found";
@@ -104,7 +105,7 @@ public partial class MainWindow : Window
         {
             var ok = !building && !updatingBuilder && e.Data.GetDataPresent(DataFormats.FileDrop);
             e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
-            if (ok) DropGlow.BorderBrush = (Brush)FindResource("FocusBrush");
+            if (ok && view != "mods") DropGlow.BorderBrush = (Brush)FindResource("FocusBrush");
             else DropGlow.ClearValue(Border.BorderBrushProperty);
             e.Handled = true;
         };
@@ -186,7 +187,10 @@ public partial class MainWindow : Window
     {
         e.Cancel = updatingBuilder || building &&
             Prompt.Show(this, "The build is still running. Stop it and close?", "Wondershot Builder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes;
+        if (!e.Cancel && ModsView.Installing)
+            e.Cancel = Prompt.Show(this, "A mod is being installed. Stop it and close?", buttons: MessageBoxButton.YesNo) != MessageBoxResult.Yes;
         if (e.Cancel) return;
+        ModsView.Shutdown();
         runner?.Cancel();
         checker?.Cancel();
     }
@@ -221,6 +225,12 @@ public partial class MainWindow : Window
 
     void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Tab && Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && view == "mods")
+        {
+            ModsView.SwitchTab(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1);
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Enter && Keyboard.FocusedElement is ComboBox box && !box.IsDropDownOpen)
         {
             box.IsDropDownOpen = true;
@@ -246,6 +256,7 @@ public partial class MainWindow : Window
     void Back()
     {
         if (building || updatingBuilder || waiting != null || view == "home") return;
+        if (view == "mods" && ModsView.GoBack()) return;
         if (view == "error") currentUpdate = null;
         var (page, control) = history.TryPop(out var entry) ? entry : ("home", homeFocus);
         Page(page, control, true);
@@ -265,6 +276,7 @@ public partial class MainWindow : Window
     {
         DropGlow.ClearValue(Border.BorderBrushProperty);
         if (building || updatingBuilder || e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return;
+        if (view == "mods") { ModsView.Import(files[0]); return; }
         UseGame(files[0]);
         Page("game");
     }
@@ -544,6 +556,8 @@ public partial class MainWindow : Window
         SetupPage.Visibility = Visible(which is "game" or "files" or "tools" or "prepare" or "install" or "update" or "advanced" or "settings");
         BuildPage.Visibility = Visible(which == "build");
         ErrorPage.Visibility = Visible(which == "error");
+        ModsView.Visibility = Visible(which == "mods");
+        if (which == "mods") ModsView.Open();
         GameFields.Visibility = Visible(which is "game" or "files");
         LayoutGameFields();
         ToolFields.Visibility = Visible(which is "tools" or "settings");
@@ -572,6 +586,7 @@ public partial class MainWindow : Window
             "prepare" => SourceButton,
             "install" => InstalledStrip.Visibility == Visibility.Visible ? InstalledPlay : GoToBuild,
             "error" => RetryGame.Visibility == Visibility.Visible ? RetryGame : BackToBuildButton,
+            "mods" => ModsView.Entry,
             _ => HomeButton,
         };
         if (which == "home") RefreshBuildButton();
@@ -583,6 +598,18 @@ public partial class MainWindow : Window
         Body.UpdateLayout();
         if (returning && opener is { IsEnabled: true, Visibility: Visibility.Visible }) pageEntry = null;
         if (!focus.Focus()) HomeButton.Focus();
+    }
+
+    // ---- what the Mods page asks of the window ----
+    internal Tools? ModsTools => tools;
+    internal string InstallDir => outDir;
+    internal bool HasInstall => ReadStamp(outDir) != null;
+    internal bool ByController => controllerClick;
+    internal void GoTo(string page) => Page(page);
+    internal void RebuildForMods()
+    {
+        if (game != null && gameOk) Rebuild();
+        else Page("game");
     }
 
     static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
@@ -1076,7 +1103,12 @@ public partial class MainWindow : Window
             launched = Process.Start(psi);
             if (launched == null) return;
             controller?.Dispose();
-            launched.Exited += (_, _) => Dispatcher.BeginInvoke(() => { if (IsLoaded) StartController(); });
+            launched.Exited += (_, _) => Dispatcher.BeginInvoke(() =>
+            {
+                if (!IsLoaded) return;
+                StartController();
+                ModsView.RefreshRunning();
+            });
             launched.EnableRaisingEvents = true;
         }
         catch (Win32Exception ex) { Prompt.Show(this, ex.Message); }
