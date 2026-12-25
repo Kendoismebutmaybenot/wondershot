@@ -251,4 +251,3 @@ class Client:
             except (OSError, ModError):
                 pass
         return path, meta, [f["id"] for f in files]
-

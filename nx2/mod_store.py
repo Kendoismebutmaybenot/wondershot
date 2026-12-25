@@ -579,4 +579,3 @@ class Store:
             self.publish(path, dst)
             self.combine()
             return dict(event="installed", mod=next(m for m in self.listing()["mods"] if m["id"] == mid))
-

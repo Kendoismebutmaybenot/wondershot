@@ -226,4 +226,3 @@ def extract(src, dest):
             return skipped
     except (ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error, NotImplementedError) as exc:
         raise ModError("archive", "The archive is damaged or unsupported.") from exc
-

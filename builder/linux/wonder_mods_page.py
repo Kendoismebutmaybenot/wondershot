@@ -672,4 +672,3 @@ class ModsPage(QWidget):
             label(self.body, "No license information available.", "dim")
         self.link(mod)
         self.finish(focus)
-
