@@ -375,6 +375,25 @@ class Store:
         atomic(self.both / "info.json", json.dumps(dict(key=self.key(), files=files)).encode())
         atomic(self.both / "key.txt", self.key().encode())
 
+    def relabel(self):
+        """Look again at the mods installed when more of a model counted as gameplay"""
+        import mod_convert
+        for mid in self.order:
+            path = self.paths[mid]
+            try:
+                data = json.loads((path / META).read_bytes())
+                if data.get("looks_rules", 1) >= mod_convert.LOOKS_RULES:
+                    continue
+                idle(self.install)
+                looks, online = mod_convert.relabel(path, self.install)
+            except (OSError, ValueError, AttributeError, ModError, mod_convert.Unsupported):
+                continue   # (not one the Builder installed, or the game runs or cannot be read: at the next look)
+            if looks:
+                atomic(path / mod_convert.LOOKS_LIST, "".join(n + "\n" for n in looks).encode())
+            data.update(online=online, looks_rules=mod_convert.LOOKS_RULES)
+            atomic(path / META, json.dumps(data, ensure_ascii=False).encode())
+            (self.both / "key.txt").unlink(missing_ok=True)   # (its own list is made of theirs)
+
     def looks(self, mid):
         import mod_convert
         try:
@@ -558,7 +577,8 @@ class Store:
                 if any("exefs/" in i["path"].lower() for i in skipped):   # (code the mod needs)
                     report["status"] = "partial"
                     report["summary"] = "This mod has its own program code, which cannot be used. It may not work without it."
-            metadata.update({k: report[k] for k in ("origin", "online", "status")}, report=report)
+            metadata.update({k: report[k] for k in ("origin", "online", "status")}, report=report,
+                            looks_rules=mod_convert.LOOKS_RULES)
             (dst / META).write_bytes(json.dumps(metadata, ensure_ascii=False).encode())
             mid = self.place(metadata, replace, current)
             path = self.target(mid[6:])

@@ -183,6 +183,7 @@ int main(int argc, char **argv) {
     nlisted = 0;
     ask(COOP_UI_HOST, 0);
     UNTIL(v.phase == COOP_LOBBY);
+    CHECK(!v.is_public);   /* (the lobby then asks to give out the code) */
     snprintf(code, sizeof code, "%s", v.code);
     CHECK(strlen(code) == 5 && strspn(code, COOP_LETTERS) == 5);
     CHECK(listed[0][AD_AT + 4] == code[0] && !listed[0][AD_AT + 5] && !listed[0][AD_AT + 8]);
@@ -201,6 +202,13 @@ int main(int argc, char **argv) {
     wonder_coop_ui(COOP_UI_JOIN, code, 6), Sleep(200);
     UNTIL(v.phase == COOP_IDLE && v.says == COOP_SAYS_NO_SUCH_CODE);
     CHECK(tried == before);
+    hos_coop_opened(), look();
+    ask(COOP_UI_RELAY, 0);
+    UNTIL(!v.choosing);
+    ask(COOP_UI_HOST, 1);
+    UNTIL(v.phase == COOP_LOBBY && v.is_public);   /* (and here that the room list is enough) */
+    ask(COOP_UI_LEAVE, 0);
+    UNTIL(v.phase == COOP_IDLE);
     static const char *const bad[] = {"BCDF", "BCDFGH", "BCDF2"};
     for (int i = 0; i < 3; i++) {
         hos_coop_opened();

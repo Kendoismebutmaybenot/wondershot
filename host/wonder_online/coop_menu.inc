@@ -27,6 +27,9 @@ const char* coop_code_apply() {
     if (fn) fn(COOP_UI_JOIN, coop_code_field.text, (unsigned)strlen(coop_code_field.text) + 1);
     return nullptr;   // (it stays in its row: seen to be taken, and easily put right)
 }
+const char* coop_waiting() {   // (a public room has its code too, but nobody needs it)
+    return coop_view().is_public ? "Waiting for players. Anyone can join from the room list." : "Waiting for players. Give them the room code.";
+}
 const char* coop_status() {
     static const char* const says[COOP_SAYS_N] = {
         nullptr, "The online service could not be reached. Try again shortly.", "No room was found.", "This room is full.",
@@ -46,7 +49,7 @@ const char* coop_status() {
         if (!v.is_host) return "Waiting for the host to start.";
         for (int i = 1; i < COOP_SEATS; i++)
             if (v.player[i].here && !v.player[i].same_version) return "A player has another Wondershot version or other mods, and cannot take part.";
-        return v.players < 2 ? "Waiting for players. Give them the room code." : "Ready to start.";
+        return v.players < 2 ? coop_waiting() : "Ready to start.";
     default: return "Play the campaign together with one shared camera.";
     }
 }
@@ -125,7 +128,7 @@ MENU_MODULE(wonder_online_coop) {
     start.key = "coop_start", start.label = "Start Online Campaign", start.kind = menu::Kind::Action;
     start.help = "The game restarts for everyone, from your last save. Guests' own saves are never changed.";
     start.shown = [] { return coop_in_lobby() && coop_view().is_host; };
-    start.locked = []() -> const char* { return coop_busy() ? coop_busy() : coop_view().can_start ? nullptr : "Waiting for players. Give them the room code."; };
+    start.locked = []() -> const char* { return coop_busy() ? coop_busy() : coop_view().can_start ? nullptr : coop_waiting(); };
     start.on_activate = [] { coop_ask(COOP_UI_START); };
     page.row(std::move(start));
     action("coop_leave", "Leave the room", nullptr, coop_in_lobby, [] { coop_ask(COOP_UI_LEAVE); });

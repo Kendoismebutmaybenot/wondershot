@@ -314,7 +314,7 @@ def convert(mod, new, where, ref):
     when nothing changed"""
     m = Bfres(mod)
     if m.version == SWITCH2:
-        return mod, [], False
+        return mod, [], new is not None and only_looks(mod, new)
     if m.version != SWITCH1:
         raise FormatError("a model of an unknown version")
     notes = []
@@ -359,7 +359,30 @@ def convert(mod, new, where, ref):
             for (kind, name), at in animations.items():
                 b.copy(n.animations(kind)[name], ANIMATIONS[kind][3], m, at, shift)
         out = b.finish()
-    return out, notes, same_bones(m, n) and all(kind == "FMAA" for kind, _ in animations)
+    return out, notes, only_looks(out, new)
+
+
+# Where an animation says how many frames it has. Movement (FSKA) is compared whole
+FRAMES = {"FMAA": 0x58, "FBVS": 0x50}
+
+
+def only_looks(mod, new):
+    """Whether a Switch 2 model file moves like the game's: the same bones and movements. Shapes, textures, materials, their
+    animations and which parts show (FBVS) are looks, as long as no animation lasts longer or shorter"""
+    m, n = Bfres(mod), Bfres(new)
+    if not same_bones(m, n):
+        return False
+    for kind, (_, _, _, size) in ANIMATIONS.items():
+        a, b, ma, mb = m.animations(kind), n.animations(kind), {}, {}
+        if a.keys() != b.keys():
+            return False
+        for name, at in a.items():
+            if kind in FRAMES:
+                if u32(m.d, at + FRAMES[kind]) != u32(n.d, b[name] + FRAMES[kind]):
+                    return False
+            elif digest(m.content(at, size, ma)) != digest(n.content(b[name], size, mb)):
+                return False
+    return True
 
 
 def same_bones(m, n):

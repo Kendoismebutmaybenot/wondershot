@@ -238,7 +238,8 @@ class Converter:
                     self.native(data, have.get(name), f"{where}//{place(name)}")
                     self.member(where, name, data, have.get(name))
             return mod, "copied"
-        self.looks &= what in ("bntx", "layout") or where.startswith(("Effect/", "Env/"))
+        self.looks &= what in ("bntx", "layout") or where.startswith(("Effect/", "Env/")) or what == "bfres" and new is not None and \
+            looks_same(mod, new)
         if what == "byml-be" and new is not None:
             raise Unsupported(SAVES)
         if what == "byml":
@@ -669,6 +670,37 @@ def made_for(path):
         return console(path.name, formats.unpack(path.read_bytes()))
     except DAMAGED:
         return console(path.name, b"")
+
+
+def looks_same(mod, new):
+    """mod_models.only_looks, or False for a file it cannot read"""
+    import mod_models
+    try:
+        return mod_models.only_looks(mod, new)
+    except DAMAGED:
+        return False
+
+
+# Which rules a mod's list of looks was made with: a mod installed with older ones is looked at again (nx2/mod_store.py, relabel)
+LOOKS_RULES = 2
+
+
+def relabel(path, install):
+    """Look again at an installed mod's models with the rules of now. (its list of looks, "cosmetic" or "gameplay")"""
+    romfs, names = path/"romfs", []
+    looks = set((path/LOOKS_LIST).read_text("utf-8").splitlines()) if (path/LOOKS_LIST).is_file() else set()
+    with Game(install) as game:
+        for p in sorted(p for p in romfs.rglob("*") if p.is_file()):
+            name = p.relative_to(romfs).as_posix()
+            if SIZE_TABLE.search(name):
+                continue
+            names.append(name)
+            if name not in looks and name.startswith("Model/"):
+                target = game.target(name)
+                if target and looks_same(formats.unpack(p.read_bytes()), formats.unpack(game.read(target))):
+                    looks.add(name)
+    code = any(p.is_file() for d in ("exefs", "cheats") for p in (path/d).rglob("*"))
+    return sorted(looks), "gameplay" if code or any(n not in looks and not n.startswith(LOOKS) for n in names) else "cosmetic"
 
 
 def convert(src, dst, install, progress=lambda *a: None, reference=None):

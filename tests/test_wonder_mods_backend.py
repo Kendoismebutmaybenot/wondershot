@@ -323,6 +323,28 @@ with store.Store(game).session() as db:
         self.assertEqual(list(self.game.iterdir()), [])
         self.assertFalse(self.state.exists())
 
+    def test_relabel(self):
+        """A mod installed under older rules of what counts as looks is looked at again, once, and not while the game runs"""
+        import mod_convert
+        self.install("Skin")
+        mod = next((self.game/"mods").glob("*/"+store.META)).parent
+        meta = json.loads((mod/store.META).read_bytes())
+        self.assertEqual(meta.pop("looks_rules"), mod_convert.LOOKS_RULES)
+        (mod/store.META).write_text(json.dumps(meta), "utf-8")
+        name = next(p for p in (mod/"romfs").rglob("*") if p.is_file()).relative_to(mod/"romfs").as_posix()
+
+        def online():
+            with store.Store(self.game).session() as db:
+                db.relabel()
+                return db.listing()["mods"][0]["online"]
+        with patch("mod_convert.relabel", return_value=([name], "cosmetic")) as looked:
+            with patch.object(store, "idle", side_effect=ModError("busy", "The game runs.")):
+                self.assertEqual(online(), "gameplay")
+            self.assertEqual(looked.call_count, 0)
+            self.assertEqual((online(), online()), ("cosmetic", "cosmetic"))
+            self.assertEqual(looked.call_count, 1)
+        self.assertEqual((mod/mod_convert.LOOKS_LIST).read_text("utf-8"), name+"\n")
+
     def test_game_busy(self):
         cc = shutil.which("clang") or shutil.which("gcc")
         if not cc:

@@ -9,7 +9,9 @@ import random
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zlib
 
 import zstandard
@@ -320,6 +322,27 @@ class Whole(unittest.TestCase):
                                       ({7: (b"a", True)}, {7: (b"b", True)}, {7: (b"b", True)}, True)):
                 got = convert.combine(game, [bars(base | a), bars(base | b)], name)
                 self.assertEqual((formats.bars_read(got[0]), got[1]), (formats.bars_read(bars(base | both)), clash))
+
+    def test_only_looks(self):
+        """A skin's model may change what shows and how it is coloured, not how it moves or for how long"""
+        at = {"FSKA": 0x10, "FMAA": 0x20, "FBVS": 0x30}
+
+        def model(place=0.0, move=b"walk", shown=b"hand", frames=20, names=("Walk",)):
+            d = bytearray(0x100)
+            struct.pack_into("<I", d, at["FBVS"] + models.FRAMES["FBVS"], frames)
+            data = {at["FSKA"]: move, at["FBVS"]: shown}
+            return SimpleNamespace(d=bytes(d), models=lambda: {"Hero": 0}, bones=lambda _: {"Hand": ("Arm", (place,))},
+                                   animations=lambda kind: dict.fromkeys(names, at[kind]), content=lambda place, *_: data[place])
+
+        def same(**changed):
+            with patch.object(models, "Bfres", side_effect=[model(**changed), model()]):
+                return models.only_looks(b"", b"")
+        self.assertTrue(same())
+        self.assertTrue(same(shown=b"fist"))
+        for changed in (dict(place=1.0), dict(move=b"glide"), dict(frames=21), dict(names=("Walk", "Glide"))):
+            with self.subTest(changed):
+                self.assertFalse(same(**changed))
+        self.assertFalse(convert.looks_same(b"FRES", b"FRES"))   # (a damaged one)
 
     def test_unsupported(self):
         report, out, _ = self.run_mod({"Pack/Actor/Hero.pack.zs": formats.sarc_write({"G.ainb": b"AIB mod"})})
