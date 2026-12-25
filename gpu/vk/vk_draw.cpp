@@ -55,6 +55,7 @@
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
 #include "vk_temporal.h"
 #include "wonder_camera.h"
+#include "wonder_scene_pairs.h"
 #include "wonder_shape_replay.h"
 #include "vk_dlss.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
@@ -10005,14 +10006,25 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool need_writer = p.fallback || native_ui;
     // This is the resolved 3D scene input to Wonder's tone mapper. The tone-mapped picture,
     // game's HUD/layout passes, final copy and window scaling continue through the existing path.
-    struct ScenePair {
-        Texture* color;
-        Texture* depth;
-        uint64_t frame, generation;
+    struct SceneCamera {
         wonder_camera::Sample camera{};
         uint64_t camera_addr = 0;
         bool conflicting = false;
     };
+    struct ScenePair {
+        Texture* color;
+        Texture* depth;
+        uint64_t frame, generation;
+        SceneCamera view{};
+    };
+    struct ImageKey {
+        uint64_t gpu{};
+        VkImage image{};
+        uint32_t id{};
+        bool operator==(const ImageKey& b) const { return gpu == b.gpu && image == b.image && id == b.id; }
+    };
+    const auto image_key = [](const Texture* t) { return ImageKey{t->gpu, t->image, t->id}; };
+    struct FsrWriter { SceneCamera view{}; Texture* depth = nullptr; };
     // Log every actual depth-tested scene draw (colour B10G11R11 + depth D24S8) once per target size, independent of
     // whether DLSS/DLAA (wonder_active) is on: the Off 100% path must show the same scene attachments as DLAA.
     if (at.n && at.color[0] && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
@@ -10036,25 +10048,40 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     static thread_local ScenePair pair{};
+    static thread_local wonder_fsr::ScenePairs<ImageKey,FsrWriter> fsr_pairs;
     const auto wonder_size = (uint32_t)wonder_render_size();
     const bool wonder_wait = !wonder_size && wonder_waiting_for_scene();
-    if ((wonder_size || wonder_wait) && at.n && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+    const bool fsr3_scene = (wonder_size || wonder_wait) && wonder_fsr3_camera();
+    if ((wonder_size || wonder_wait) && at.n && at.color[0] && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
         at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt &&
         (wonder_wait || (at.width | (at.height << 16)) == wonder_size)) {
         const auto frame = texture_frame_no(), generation = texture_destroy_generation();
-        if (pair.frame!=frame || pair.generation!=generation || pair.depth!=at.depth || pair.color!=at.color[0])
-            pair = {at.color[0],at.depth,frame,generation};
+        SceneCamera* track = nullptr;
+        if (fsr3_scene) {
+            // Only a draw that actually writes depth supplies the sampled scene's depth.
+            // Keep that association if another target or a depth-test-only overlay follows.
+            if (s.ds.dw) {
+                if (auto* w = fsr_pairs.write(frame, image_key(at.color[0]), image_key(at.depth), generation)) {
+                    w->depth = at.depth;
+                    track = &w->view;
+                }
+            }
+        } else {
+            if (pair.frame!=frame || pair.generation!=generation || pair.depth!=at.depth || pair.color!=at.color[0])
+                pair = {at.color[0],at.depth,frame,generation};
+            track = &pair.view;
+        }
         const auto& view = s.ubo[0][0];
-        if (!pair.conflicting && s.ds.dw && s.depth_near==0.f && s.depth_far==1.f &&
-            view.addr && view.addr!=pair.camera_addr && view.size==wonder_camera::block_size) {
+        if (track && !track->conflicting && s.ds.dw && s.depth_near==0.f && s.depth_far==1.f &&
+            view.addr && view.addr!=track->camera_addr && view.size==wonder_camera::block_size) {
             float block[wonder_camera::sample_bytes/4];
             wonder_camera::Sample candidate;
             if (memory_read_as_submitted(view.addr, block, sizeof block) &&
-                wonder_camera::read(block, at.width, at.height, host->depth_minus_w()!=0, candidate)) {
-                if (pair.camera.valid && !wonder_camera::compatible(candidate,pair.camera)) pair.conflicting=true;
-                else pair.camera=candidate;
+                wonder_camera::read(block, at.width, at.height, host->depth_minus_w()!=0, candidate, fsr3_scene)) {
+                if (track->camera.valid && !wonder_camera::compatible(candidate,track->camera)) track->conflicting=true;
+                else track->camera=candidate;
             }
-            pair.camera_addr=view.addr;
+            track->camera_addr=view.addr;
         }
     }
     const bool tone = code_key(p) == 0x9c39b1dd1e1bad88ULL && !wonder_menu_sdr_now();
@@ -10110,10 +10137,23 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         scene->levels == 1 && scene->layers == 1 && !scene->sparse &&
         (scene->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || scene->format == VK_FORMAT_R16G16B16A16_SFLOAT)) {
         if (temporal) {
-            const bool match = pair.color == scene && pair.frame == texture_frame_no() &&
-                               pair.generation == texture_destroy_generation();
-            filtered_scene = wonder_resolve(cmd, smaa.descriptor->imageView, match ? pair.depth : nullptr,
-                                             scene->width, scene->height, match && !pair.conflicting ? &pair.camera : nullptr, match ? scene : nullptr);
+            Texture* z = nullptr;
+            const SceneCamera* track = nullptr;
+            if (fsr3_scene) {
+                const auto* e = fsr_pairs.latest(texture_frame_no(), image_key(scene));
+                // A cache eviction elsewhere is irrelevant. The color is the live sampled
+                // texture; independently check the captured depth instance before use.
+                if (e && e->state.depth && texture_alive(e->depth.gpu, e->state.depth, e->depth.image) &&
+                    e->state.depth->id == e->depth.id) {
+                    z = e->state.depth;
+                    track = &e->state.view;
+                }
+            } else if (pair.color == scene && pair.frame == texture_frame_no() && pair.generation == texture_destroy_generation()) {
+                z = pair.depth;
+                track = &pair.view;
+            }
+            filtered_scene = wonder_resolve(cmd, smaa.descriptor->imageView, z, scene->width, scene->height,
+                                             track && !track->conflicting ? &track->camera : nullptr, z ? scene : nullptr);
             cb.reset();
         }
         if (!filtered_scene && want_smaa) {

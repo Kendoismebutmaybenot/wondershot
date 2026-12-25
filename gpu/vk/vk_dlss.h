@@ -28,6 +28,7 @@ int wonder_render_size();
 bool wonder_available(int quality); // NGX qualities (legacy callers)
 bool wonder_upscaler_available(int renderer, int quality = -1);
 bool wonder_active();
+bool wonder_fsr3_camera(); // include validated perspective map cameras for the FSR 3.1 path
 bool wonder_waiting_for_scene(); // native fallback; observe a matched camera before resuming FSR
 bool wonder_smaa_locked();
 int wonder_effective_model();

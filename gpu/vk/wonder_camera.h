@@ -13,14 +13,20 @@ struct Sample { float vp[16]{}, projection[16]{}; bool valid = false; bool minus
 inline bool close(float a, float b) {
     return std::isfinite(a) && std::isfinite(b) && std::abs(a-b) <= .00015f*(1.f+std::max(std::abs(a),std::abs(b)));
 }
-inline bool read(const float* b, unsigned width, unsigned height, bool minus_w, Sample& out) {
+// NVN's ordinary right-handed perspective projection. Keep this opt-in: a camera
+// acceptable for FSR's depth input does not change the existing DLSS motion path.
+inline bool perspective(const float* p) {
+    return p[12]==0.f && p[13]==0.f && p[14]==-1.f && p[15]==0.f;
+}
+inline bool read(const float* b, unsigned width, unsigned height, bool minus_w, Sample& out,
+                 bool allow_perspective=false) {
     out = {};
     if (!b || !width || !height || b[0x120/4] != float(width) || b[0x124/4] != float(height) ||
         !(std::abs(b[0x128/4]*width-1.f) < .0005f) || !(std::abs(b[0x12c/4]*height-1.f) < .0005f)) return false;
     const float* v=b; const float* vp=b+0x30/4; const float* p=b+0x70/4;
-    // Gameplay uses an orthographic projection, unlike the perspective-only OoT camera path.
-    if (!close(p[12],0) || !close(p[13],0) || !close(p[14],0) || !close(p[15],1) ||
-        !(p[0]>.0001f && p[5]>.0001f && std::abs(p[10])>1e-7f)) return false;
+    const bool ortho = close(p[12],0) && close(p[13],0) && close(p[14],0) && close(p[15],1);
+    if (!(p[0]>.0001f && p[5]>.0001f) ||
+        !(ortho ? std::abs(p[10])>1e-7f : allow_perspective && perspective(p) && std::abs(p[11])>1e-12f)) return false;
     for (int row=0; row<4; ++row) for (int col=0; col<4; ++col) {
         float projected = col==3 ? p[4*row+3] : 0.f;
         for(int k=0;k<3;k++) projected += p[4*row+k]*v[4*k+col];

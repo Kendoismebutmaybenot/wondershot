@@ -1095,6 +1095,7 @@ struct WonderChain {
     VkPipelineLayout layout{};
     VkPipeline pipeline{};
 } wc;
+std::atomic<bool> accept_fsr3_camera{};
 std::atomic<unsigned> requested{}, supported{}, supported3{}, supported4{}, renderSize{}, resumeSize{}, cuts{}, phases{8}, coverageJitter{};
 std::atomic<int> modelOverride{-1};
 constexpr unsigned presets[] = {13, 11, 12, 10};
@@ -1155,6 +1156,7 @@ void wonder_settings() {
 void wonder_camera_cut() { ++cuts; }
 int wonder_render_size() { return (int)renderSize.load(); }
 bool wonder_active() { return renderSize.load() != 0; }
+bool wonder_fsr3_camera() { return accept_fsr3_camera.load(std::memory_order_relaxed); }
 bool wonder_waiting_for_scene() { return resumeSize.load(std::memory_order_relaxed) != 0; }
 bool wonder_smaa_locked() { return wonder_active(); }
 bool wonder_available(int q) { return wu::quality_enabled(supported.load(), q); }
@@ -1204,6 +1206,7 @@ void wonder_present(uint32_t w, uint32_t h) {
     modelOverride = -1;
     wc.edgeValid = false;
     wc.renderer = wu::renderer(next);
+    accept_fsr3_camera.store(wc.renderer == wu::Fsr3, std::memory_order_relaxed);
     wc.quality = wu::quality(wc.renderer, (next >> 4) & 7u);
     wc.model = (next >> 8) & 3;
     wc.debug = next & 4096;
@@ -1268,8 +1271,8 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     const wonder_camera::Sample current_cam = camera ? *camera : wonder_camera::Sample{};
     TemporalFrame f{};
     if (!ngx) {
-        // FSR reconstructs view distances. Wonder's projection is orthographic, not
-        // the perspective matrix used by the OoT chain. Never pass a made-up camera.
+        // FSR reconstructs view distances. Courses and perspective map views must use
+        // the projection of the actual draw, never an assumed camera.
         if (!wonder_fsr::from_camera(current_cam, f.wonder_depth)) {
             wonder_missing_scene("scene projection unavailable for eight resolves");
             return {};
