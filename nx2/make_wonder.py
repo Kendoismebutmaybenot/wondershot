@@ -347,7 +347,14 @@ def builder_asset(release, name=None):
     tag = release.get("tag_name", "")
     if release.get("draft") or not isinstance(tag, str) or not BUILDER_TAG.fullmatch(tag):
         return None
-    name = name or "WondershotBuilder-%s.zip" % tag
+    if name is None:
+        # The full Windows package gained a platform name in v0.5.3. Older releases
+        # only had the generic ZIP. Explicit delta lookups must never fall back.
+        for filename in ("WondershotBuilder-Windows-x64-%s.zip", "WondershotBuilder-%s.zip"):
+            asset = builder_asset(release, filename % tag)
+            if asset is not None:
+                return asset
+        return None
     url = "https://github.com/%s/releases/download/%s/%s" % (REPO, tag, name)
     for asset in release.get("assets", []):
         digest, size = asset.get("digest") or "", asset.get("size")

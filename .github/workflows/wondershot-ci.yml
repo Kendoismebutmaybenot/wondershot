@@ -121,7 +121,7 @@ jobs:
       - name: Exercise Builder update and cleanup with temporary folders
         run: |
           python -I -B tests/run_all.py --strict --exact `
-            tests/test_wonder_builder_update.py tests/test_wonder_builder_cleanup.py tests/test_wonder_builder_replace.py
+            tests/test_wonder_builder_update.py tests/test_wonder_builder_cleanup.py tests/test_wonder_builder_replace.py tests/test_wonder_builder_delta.py
 
   linux-builder:
     name: Linux Builder launcher and update tests

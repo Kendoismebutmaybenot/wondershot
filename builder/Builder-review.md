@@ -29,7 +29,7 @@ Use disposable copies only. The fixtures use synthetic inputs. The restart tests
 
 ## Packages and timings
 
-Keep the Windows offline ZIP named `WondershotBuilder-<tag>.zip`. The Windows packer writes builder-manifest.json. With `--delta-from <previous-release-folder>`, it also creates `BuilderPatch-<old>-to-<new>.wsdelta` when the toolchains match. Supply clean release folders with manifests, never live installs. For Linux pass the previous standalone AppImage with its matching sidecar. Keep the standalone image and Linux ZIP. Patches have no ZIP or AppImage suffix. Publish the full packages even when a patch is available.
+Use `WondershotBuilder-Windows-x64-<tag>.zip` for the Windows offline ZIP. For the v0.5.3 bridge only, also publish a byte-identical `WondershotBuilder-v0.5.3.zip` for legacy updaters; see the migration checks in AGENTS.md. The Windows packer writes builder-manifest.json. With `--delta-from <previous-release-folder>`, it also creates `BuilderPatch-<old>-to-<new>.wsdelta` when the toolchains match. Supply clean release folders with manifests, never live installs. For Linux pass the previous standalone AppImage with its matching sidecar. Keep the standalone image and Linux ZIP. Patches have no ZIP or AppImage suffix. Publish the full packages even when a patch is available.
 
 The Windows timing log is logs/builder-update-times.log under the Builder. Base verification is counted in comparison. Replacement includes backup. Linux prints reconstruction, replacement and cleanup timings for the single image.
 

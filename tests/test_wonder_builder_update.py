@@ -29,12 +29,16 @@ def package():
     return output.getvalue()
 
 
-def release(payload):
-    name = "WondershotBuilder-%s.zip" % NEW
+CANONICAL = "WondershotBuilder-Windows-x64-%s.zip" % NEW
+LEGACY = "WondershotBuilder-%s.zip" % NEW
+
+
+def release(payload, *names):
     return {"tag_name": NEW, "zipball_url": "https://api.github.com/repos/%s/zipball/%s" % (wonder.REPO, NEW),
             "assets": [{"name": name, "state": "uploaded", "size": len(payload),
                         "digest": "sha256:" + hashlib.sha256(payload).hexdigest(),
-                        "browser_download_url": "https://github.com/%s/releases/download/%s/%s" % (wonder.REPO, NEW, name)}]}
+                        "browser_download_url": "https://github.com/%s/releases/download/%s/%s" % (wonder.REPO, NEW, name)}
+                       for name in names or (LEGACY,)]}
 
 
 class Download(io.BytesIO):
@@ -51,6 +55,57 @@ class BuilderUpdateTests(unittest.TestCase):
         (self.app / "WondershotBuilder.exe").write_bytes(b"old Builder")
         (self.app / "builder_version.txt").write_text(OLD, encoding="utf-8")
         (self.tools / "version.txt").write_text(NEW, encoding="utf-8")
+
+    def test_full_zip_prefers_exact_platform_name_independently_of_asset_order(self):
+        for names, want in [((CANONICAL,), CANONICAL), ((LEGACY,), LEGACY), ((LEGACY, CANONICAL), CANONICAL),
+                            ((CANONICAL, LEGACY), CANONICAL)]:
+            with self.subTest(names=names):
+                r = release(b"zip", *names)
+                self.assertEqual(wonder.builder_asset(r), wonder.builder_asset(r, want))
+                self.assertTrue(wonder.builder_asset(r)[0].endswith("/" + want))
+                self.assertIsNone(wonder.builder_asset(r, "absent.wsdelta"))
+
+    def test_full_zip_does_not_accept_near_matches_or_unverified_metadata(self):
+        wrong_names = (CANONICAL.replace("Windows-x64", "Linux-x86_64"), CANONICAL.replace(NEW, OLD),
+                       CANONICAL + ".bak", CANONICAL.lower())
+        self.assertIsNone(wonder.builder_asset(release(b"zip", *wrong_names)))
+        for name in (CANONICAL, LEGACY):
+            url = release(b"zip", name)["assets"][0]["browser_download_url"]
+            for changed in ({"state": "new"}, {"browser_download_url": url.replace("github.com", "example.org")},
+                            {"browser_download_url": url.replace("/" + NEW + "/", "/" + OLD + "/")},
+                            {"digest": "sha256:xyz"}, {"digest": None}, {"size": 0}, {"size": True},
+                            {"size": wonder.BUILDER_MAX + 1}):
+                with self.subTest(name=name, changed=changed):
+                    r = release(b"zip", name)
+                    r["assets"][0].update(changed)
+                    self.assertIsNone(wonder.builder_asset(r))
+        for change in ({"draft": True}, {"tag_name": "v1.0.0/other"}):
+            self.assertIsNone(wonder.builder_asset(dict(release(b"zip", CANONICAL), **change)))
+        r = release(b"zip", CANONICAL, LEGACY)
+        r["assets"][0]["digest"] = "not verified"
+        self.assertEqual(wonder.builder_asset(r), wonder.builder_asset(r, LEGACY))
+
+    def test_platform_only_release_is_discovered_and_staged_without_legacy_alias(self):
+        payload = package()
+        r = release(payload, CANONICAL)
+        with (patch.object(wonder, "github_json", side_effect=[[r], r]),
+              patch.object(wonder.urllib.request, "urlopen", return_value=Download(payload)) as get,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            wonder.check_update(str(self.tools))
+            wonder.install_builder(str(self.tools), NEW)
+        self.assertIn("@@builder-update " + NEW, out.getvalue().splitlines())
+        self.assertEqual(get.call_args.args[0].full_url, r["assets"][0]["browser_download_url"])
+        staged = Path(out.getvalue().splitlines()[-1].removeprefix("@@builder-ready "))
+        self.assertEqual(wonder.builder_release(staged.parent), NEW)
+        self.assertEqual(wonder.builder_release(self.app), OLD)
+
+    def test_install_rejects_response_for_different_release_tag(self):
+        r = release(package(), CANONICAL)
+        with (patch.object(wonder, "github_json", return_value=r),
+              patch.object(wonder.urllib.request, "urlopen") as get,
+              self.assertRaisesRegex(ValueError, "no verified Builder ZIP")):
+            wonder.install_builder(str(self.tools), "v2.0.0")
+        get.assert_not_called()
 
     def test_update_is_available_when_only_game_sources_are_current(self):
         with patch.object(wonder, "github_json", return_value=[release(package())]), contextlib.redirect_stdout(io.StringIO()) as out:

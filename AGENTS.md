@@ -64,7 +64,8 @@ Things that cost time here:
 
 ## Releases
 
-Tags are `vX.Y.Z-alpha.N`, published as **pre-releases**. Starting at `v0.1.1-alpha.11`, the numeric suffix sorts numerically
+Stable tags are `vX.Y.Z`; publish them as **releases**, not pre-releases. Alpha tags are `vX.Y.Z-alpha.N`,
+published as **pre-releases**. Starting at `v0.1.1-alpha.11`, the numeric suffix sorts numerically
 under SemVer, and the patch bump puts these tags above the legacy `v0.1.0-alphaN` tags. The Builder's update check lists
 releases (not `/releases/latest`, which hides pre-releases) and orders `alpha < beta < rc < final`.
 
@@ -77,12 +78,21 @@ releases (not `/releases/latest`, which hides pre-releases) and orders `alpha < 
    the bundled tools hold harmless `.spv` samples and tools.lock's prebuilt `a64emit.dll`), every source
    file in `tools/` outside the bundled tools (`python llvm-mingw cpm shader-tools online-tools scripts/7zip`, prebuilt `third_party`) is in `git ls-files` (but `tools/third_party/renhdrum/renhdrum.dll`, the one built file), `tools/version.txt`
    is the tag.
-4. Keep the Windows offline ZIP named `WondershotBuilder-<tag>.zip` for existing standalone updaters.
-   Also publish a byte-identical alias, `WondershotBuilder-Windows-x64-<tag>.zip`, so RecompLauncher can select Windows x64.
-   List both names with the same SHA-256 in `SHA256SUMS.txt`. Keep the Linux AppImage and Linux x86_64 ZIP names unchanged.
-   Verify both Windows names select the correct package, the old Builder updater still finds its exact filename,
-   and the Linux download remains available. Publish only once all checks on the exact release commit have passed. Use
-   `gh release create <tag> <zip> --target <full commit sha> --prerelease --title "Wondershot <tag>" --notes-file <notes>`.
+4. The canonical Windows offline ZIP is `WondershotBuilder-Windows-x64-<tag>.zip` (including the tag's leading v).
+   For RecompLauncher's Windows x64 asset pattern, use `WondershotBuilder-Windows-x64-*.zip`. Do not rename the
+   Linux AppImage, the Linux x86_64 ZIP, or the optional delta patches.
+   - **v0.5.3 is the bridge:** publish the same ZIP twice, once under the canonical name and once as
+     `WondershotBuilder-v0.5.3.zip`. Verify both public assets have identical bytes, sizes and SHA-256 in `SHA256SUMS.txt`.
+     Do not remove the old name from this or previous releases.
+   - After testing an old standalone Builder updating through v0.5.3 and then to a canonical-only release,
+     publish **one** full Windows ZIP under the canonical name for subsequent releases. The new updater prefers
+     that exact name and accepts the old name for older releases. Verify the Linux download separately.
+   - Old Builders search only the 30 most recent releases and only recognize the legacy filename. While v0.5.3
+     is listed, they can install it first and then check again. If it is no longer listed, update the game sources
+     first (this refreshes the Python updater) and check again, or manually install the current Windows Builder.
+   - Publish only after all checks on the exact release commit pass. Use
+     `gh release create <tag> <assets...> --target <full commit sha> --title "Wondershot <tag>" --notes-file <notes>`;
+     add `--prerelease` **only** for a prerelease tag.
 5. Check `python -I nx2/make_wonder.py --check-update --tools <a folder whose version.txt is the previous tag>` offers it.
 
 A release with downloads is not deleted and recreated: cut the next alpha instead.
