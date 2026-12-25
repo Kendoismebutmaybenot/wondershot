@@ -104,7 +104,7 @@ class MenuI18nTests(unittest.TestCase):
             "Follow the system default playback device.",
             "Selected output", "Default", " (not connected)",
         )
-        self.assertEqual(len(self.tables), 14)
+        self.assertEqual(len(self.tables), 15)
         for text in texts:
             self.assertIn(text, self.menu)
         for table, pairs in self.tables.items():
@@ -137,7 +137,7 @@ class MenuI18nTests(unittest.TestCase):
             "Testing: %d%% -> %d%%", "Test stopped", "Microphone unavailable", "Waiting for samples", "Clipping",
             "Default fallback", " (Default fallback)", "Microphone Off", "Stop test", "Start test", "Unavailable",
         )
-        self.assertEqual(len(self.tables), 14)
+        self.assertEqual(len(self.tables), 15)
         for text in texts:
             self.assertIn(text, self.menu)
         for table, pairs in self.tables.items():
@@ -164,7 +164,7 @@ class MenuI18nTests(unittest.TestCase):
             "Not a size the game can draw: at least 640x360, at most 5120x2880's pixels, from 5:4 to 48:9 in shape.",
             "None", "Edit", "Paste", "Done", "Cancel", "Caret", "Character", "Add", "Remove",
         )
-        self.assertEqual(len(self.tables), 14)
+        self.assertEqual(len(self.tables), 15)
         for text in texts:
             self.assertIn(text, self.menu)
         for table, pairs in self.tables.items():

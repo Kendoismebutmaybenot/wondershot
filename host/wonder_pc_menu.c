@@ -38,6 +38,7 @@ void rx_pc_menu_save(void);
 int rx_pc_menu_text(int page, int index, const char *text);
 int rx_pc_menu_listen(void);
 int rx_pc_menu_ask_restart(void);
+extern int hos_plain_texts;   /* nn_applet.c */
 int hos_text_input(const char *title, const char *guide, const char *initial, unsigned maximum, int hex, char *out,
                    size_t cap);   /* nn_swkbd.c */
 
@@ -890,6 +891,9 @@ static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
     if (input == MKWVK_PCM_ACTIVATE && rx_pc_menu_item(pcm_page, at, &item) && item.kind == MKWVK_PCM_TEXT &&
         !(item.flags & MKWVK_PCM_GREY)) {   /* (a text row: typed in the text window the game's own text entry uses) */
         pcm_sound_decide(c, screen);
+        hos_plain_texts = 1;   /* (for the PC's own window, not the game's text boxes) */
+        rx_pc_menu_item(pcm_page, at, &item);
+        hos_plain_texts = 0;
         char typed[256];
         const int hex = !strncmp(item.key, "yoshi_", 6) || !strncmp(item.key, "toad_", 5);
         const int max_chars = hex ? 7 : !strcmp(item.key, "wonder_online_name") ? 32 : !strcmp(item.key, "coop_code") ? 5 : 64;

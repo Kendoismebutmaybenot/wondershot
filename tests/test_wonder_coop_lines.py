@@ -22,8 +22,27 @@ int main() {
 '''
 
 
+BREAK = "\u200b"   # (where a Thai line may break: not drawn)
+
+
+def plain(text):
+    return text.replace(" ", "").replace(BREAK, "")
+
+
+def whole_words(text, lines):
+    """Whether each line of a Thai text ends at a space or a marked break"""
+    if not any("\u0e00" <= c < "\u0e80" for c in text):
+        return True
+    at = 0
+    for line in lines[:-1]:
+        at = text.index(line, at) + len(line)
+        if text[at] not in (" ", BREAK) and line[-1] != BREAK:
+            return False
+    return True
+
+
 def width(text):
-    return sum(2 if len(c.encode("utf-8")) > 2 else 1 for c in text)
+    return sum(0 if c == BREAK else 1 if "\u0e00" <= c < "\u0e80" else 2 if len(c.encode("utf-8")) > 2 else 1 for c in text)
 
 
 def main():
@@ -49,7 +68,7 @@ def main():
     bad = []
     for (text, most), row in zip(said, out.replace("\r", "").split("\n")):
         lines = row.split("\t")[:-1]
-        if len(lines) > most or any(width(l) > 54 or len(l) > 52 for l in lines) or "".join(lines).replace(" ", "") != text.replace(" ", ""):
+        if len(lines) > most or any(width(l) > 54 or len(l.replace(BREAK, "")) > 52 for l in lines) or plain("".join(lines)) != plain(text) or not whole_words(text, lines):
             bad.append((len(lines), text, lines))
     for b in bad:
         print("FAIL:", b)

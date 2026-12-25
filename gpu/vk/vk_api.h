@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 56
+#define MKWVK_API_VERSION 57
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -248,7 +248,7 @@ enum { MKWVK_PCM_DID_CHANGE = 1, MKWVK_PCM_DID_OPEN = 2, MKWVK_PCM_DID_ASK = 4, 
 enum { MKWVK_QUIT_LABEL, MKWVK_QUIT_ASK, MKWVK_QUIT_WARN, MKWVK_CAMPAIGN_LABEL, MKWVK_CAMPAIGN_HELP, MKWVK_CAMPAIGN_OFF,
        MKWVK_ROOMS_RELAY, MKWVK_ROOMS_RELAY_BEST, MKWVK_ROOMS_RELAY_HELP, MKWVK_ROOMS_DIRECT, MKWVK_ROOMS_DIRECT_BEST, MKWVK_ROOMS_DIRECT_HELP };
 typedef struct MkwVkPcItem {
-    char key[48], label[160], value[160], note[384];
+    char key[48], label[256], value[256], note[1536];   /* (UTF-8: a Thai or Japanese letter is three bytes) */
     int kind, flags, raw, lo, hi;
 } MkwVkPcItem;
 
@@ -482,6 +482,9 @@ typedef struct MkwVkHost {
        them (host/wonder_time_wide.c). cx, cy, width: the quad in layout units (centre origin, y up). A layout point (x, y)
        lands at the picture's fraction (tx + x * sx, ty - y * sy), y down. */
     void (*wonder_ui_placed)(float cx, float cy, float width, float tx, float sx, float ty, float sy);
+    /* Version 57 (Wondershot): what the game's own text boxes draw Thai with (PC Settings in the game's menus): 2 the game's own
+       font, it runs in Thai; 1 our letters in the button icons' font (nx2/wonder_prompt_font.py THAI); 0 nothing has them */
+    int (*native_thai)(void);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

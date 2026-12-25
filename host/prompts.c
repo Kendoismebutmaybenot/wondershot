@@ -1295,8 +1295,28 @@ static int wonder_bind(uint8_t *ttf, size_t n, int face, const int *bind, Wonder
     return -1;
 }
 
+/* whether the font's format 4 cmap has a glyph for code */
+static int wonder_has_code(const uint8_t *ttf, size_t n, unsigned code) {
+    const unsigned tables = n < 12 ? 0 : rd16(ttf + 4);
+    for (unsigned t = 0; t < tables && 12 + 16 * (size_t)(t + 1) <= n; t++) {
+        const uint8_t *rec = ttf + 12 + 16 * t;
+        if (memcmp(rec, "cmap", 4)) continue;
+        const uint32_t off = rd32(rec + 8), len = rd32(rec + 12);
+        if (off > n || len > n - off || len < 4) return 0;
+        for (unsigned s = 0; s < rd16(ttf + off + 2) && 4 + 8 * (size_t)(s + 1) <= len; s++) {
+            const uint32_t so = rd32(ttf + off + 4 + 8 * s + 4);
+            if (so > len || len - so < 14 || rd16(ttf + off + so) != 4) continue;
+            const unsigned sl = rd16(ttf + off + so + 2);
+            if (cmap4_glyph((uint8_t *)ttf + off + so, sl <= len - so ? sl : len - so, code)) return 1;
+        }
+    }
+    return 0;
+}
+
 /* nn_applet.c, for the built-in font type 5: the font at a guest address (the game keeps reading it there), bound to the face
    and the controls; 0 without prompts/wonder_ext.ttf (the game folder's: nx2/wonder_prompt_font.py) */
+static int wonder_ext_thai;   /* (it has our Thai letters: one made before them has not) */
+int hos_prompts_thai(void) { return __atomic_load_n(&wonder_ext_thai, __ATOMIC_ACQUIRE); }
 static int wonder_ext_load(uint64_t *addr, uint64_t *size) {
     if (ext.at) return *addr = ext.at, *size = ext.n, 1;
     char dir[MAX_PATH], path[MAX_PATH];
@@ -1319,6 +1339,7 @@ static int wonder_ext_load(uint64_t *addr, uint64_t *size) {
     current_binds(ext.bind);
     const int bound = wonder_bind((uint8_t *)GP(a), (size_t)n, face, ext.bind, NULL);
     ext.valid = bound >= 0;
+    __atomic_store_n(&wonder_ext_thai, wonder_has_code((const uint8_t *)GP(a), (size_t)n, 0xE103), __ATOMIC_RELEASE);
     if (bound < 0) {
         hos_log("prompts: %s has no format 4 cmap: the icons as built", path);
     }

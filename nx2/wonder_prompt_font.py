@@ -18,6 +18,10 @@ What each code point is was read from the system font (on this PC only, never ke
 E0EA the four face buttons, E0EB..E0EE the d-pad's up down left right, E0EF E0F0 Plus Minus, E0AB..E0AE the face button at the
 right, bottom, top, left (A B X Y on a Switch), E0A0.. the same outlined, E090..E097 arrows (right left up down, then the
 diagonals), E100 a stick, E101 E102 the L and R sticks.
+
+The Thai letters of third_party/fonts/thai are in it too, on codes of its range that no text of the game uses (THAI): the game's
+fonts of the other languages have none, so with PC Settings in Thai and the game in another language its pages are drawn with these
+(gpu/vk/vk_menu.cpp pcs_native). The game itself in Thai draws them with its own font.
 """
 # ---- SuperWonders' icon drawing (tools/fonts/make_button_font.py), with the home, keys and face-buttons icons added here:
 # MIT License
@@ -75,6 +79,11 @@ STATIC = {
     0xE094: ("arrow", 45), 0xE095: ("arrow", 315), 0xE096: ("arrow", 225), 0xE097: ("arrow", 135),
     0xE0F4: ("home", None), 0xE0B9: ("home", None), 0xE145: ("triangle", 180), 0xE146: ("triangle", 0),
 }
+
+# Our Thai font's codes (scripts/make_thai_font.py) -> codes here: runs of (first, last, the first one's place). The game's texts of
+# every language use only E090-E097, E0AB-E0AE, E0E0-E0F0, E100 and E101 of this font (gpu/vk/thai_shape.h for_game: the same runs)
+THAI = ((0x0E01, 0x0E39, 0xE103), (0x0E40, 0x0E48, 0xE13C), (0x0E49, 0x0E4D, 0xE147), (0xF700, 0xF713, 0xE14C), (0xF714, 0xF71D, 0xE0C3))
+THAI_FONT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "third_party", "fonts", "thai", "WondershotThaiBold.ttf")
 
 _DPAD = [("dpad", "up"), ("dpad", "down"), ("dpad", "left"), ("dpad", "right")]
 
@@ -425,6 +434,31 @@ def cmap4(mapping, single):
     return struct.pack(">HHHHIHHI", 0, 2, 0, 3, 20, 3, 1, 20) + sub
 
 
+def thai_glyphs(font, order):
+    """our Thai letters put into the font at its units, code -> glyph name"""
+    from fontTools.pens.transformPen import TransformPen
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib import TTFont
+    thai = TTFont(THAI_FONT, recalcTimestamp=False)
+    glyphs, cmap = thai.getGlyphSet(), thai.getBestCmap()
+    scale = font["head"].unitsPerEm / thai["head"].unitsPerEm
+    placed = {}
+    for first, last, to in THAI:
+        for code in range(first, last + 1):
+            if code not in cmap:
+                continue
+            pen = TTGlyphPen(None)
+            glyphs[cmap[code]].draw(TransformPen(pen, (scale, 0, 0, scale, 0, 0)))
+            name = "wsthai%04X" % code
+            g = pen.glyph()
+            order.append(name)
+            font["glyf"][name] = g
+            g.recalcBounds(font["glyf"])
+            font["hmtx"][name] = (int(round(thai["hmtx"][cmap[code]][0] * scale)), getattr(g, "xMin", 0))
+            placed[to + code - first] = name
+    return placed
+
+
 def build(base_path):
     """the font's bytes"""
     from fontTools import subset
@@ -462,6 +496,7 @@ def build(base_path):
         placed[code] = placed[PAD_BASE + PADS.index(pad)]
     for code, icon in STATIC.items():
         placed[code] = glyph(*icon)
+    placed.update(thai_glyphs(font, order))
     font.setGlyphOrder(order)
     font["glyf"].glyphOrder = order
     font["maxp"].numGlyphs = len(order)

@@ -1,5 +1,5 @@
 """The overlay's fonts have every letter its translations and language names use, and its labels and explanations fit their
-places. Reads the font files gpu/vk/vk_imgui.cpp merges (kScriptFonts): Windows' own, or Linux's Noto CJK and DejaVu.
+places. Reads the font files gpu/vk/vk_imgui.cpp merges (kScriptFonts): Windows' own, or Linux's Noto CJK and DejaVu. Thai's is ours, in every language's fonts (tests/test_thai_text.py).
 The game's menu font is in the player's files and is not read here, so widths carry a margin. No game, no compiler.
 
 Run with: python -I tests/test_menu_i18n_fonts.py        (MENU_FONTS_REQUIRED=1: a font not found fails, as in CI)
@@ -81,7 +81,12 @@ def script_fonts():
 
 def chain(code, fonts, cache={}):
     """The fonts a menu in this language has: the bundled one, then the first of the language's found"""
-    bundled = [ROOT / "third_party" / "fonts" / "libertinus" / "LibertinusSans-Regular.ttf"]
+    bundled = [ROOT / "third_party" / "fonts" / "libertinus" / "LibertinusSans-Regular.ttf",
+               ROOT / "third_party" / "fonts" / "thai" / "WondershotThai.ttf"]
+    if code == "th":   # (needs none of the system's)
+        for p in bundled:
+            cache.setdefault(str(p), Font(p))
+        return [cache[str(p)] for p in bundled], True
     system = [p for p in fonts.get(code, fonts["*"]) if Path(p).is_file()][:1]
     for p in bundled + system:
         cache.setdefault(str(p), Font(p))
@@ -94,7 +99,7 @@ def unescape(s):
 
 def width(text, fonts, px):
     total = 0.0
-    for c in map(ord, text):
+    for c in map(ord, text.replace("\u200b", "")):   # (a marked place for a line to break: drawn as nothing)
         f = next((f for f in fonts if c in f.glyphs), None)
         total += f.advance(c) if f else 1.0
     return total * px
@@ -105,8 +110,8 @@ def wrapped_lines(text, fonts, px, room):
     for paragraph in text.split("\n"):
         line = ""
         lines += 1
-        # (words for scripts with spaces; Han and kana wrap at any letter)
-        for word in re.findall(r"[぀-ヿ㐀-鿿＀-￯　-〿]|[^ ぀-ヿ㐀-鿿＀-￯　-〿]+ ?| ", paragraph):
+        # (words for scripts with spaces; Han and kana wrap at any letter, Thai at the breaks its table marks: vk_ui.h line_cut)
+        for word in re.findall(r"[぀-ヿ㐀-鿿＀-￯　-〿]|[^ \u200b぀-ヿ㐀-鿿＀-￯　-〿]+[ \u200b]?| ", paragraph):
             if line and width((line + word).rstrip(), fonts, px) > room:
                 lines, line = lines + 1, ""
             line += word
@@ -122,8 +127,8 @@ class FontsAndLayout(unittest.TestCase):
                      if t != "nullptr"]
         src = (ROOT / "host" / "game_language.h").read_text(encoding="utf-8")
         block = re.search(r"hos_game_langs\[\] = \{(.*?)\n\};", src, re.S).group(1)
-        games = re.findall(r'\{"([\w-]+)", "[\w-]+", "[^"]*", "([^"]*)", (?:0|"\w+")\}', block)
-        assert len(games) == 17, games
+        games = re.findall(r'\{"([\w-]+)", "[\w-]+", "[^"]*", "([^"]*)", (?:0|"\w+"), (?:0|"\w+"), (?:0|"\w+")\}', block)
+        assert len(games) == 18, games
         cls.names = games + [(code, name) for code, name, _ in cls.langs]
 
     def fonts_of(self, code):
@@ -138,7 +143,7 @@ class FontsAndLayout(unittest.TestCase):
         for code, _, table in self.langs:
             with self.subTest(language=code):
                 fonts = self.fonts_of(code)
-                used = {c for v in table.values() for c in v if c >= " "}
+                used = {c for v in table.values() for c in v if c >= " " and c != "\u200b"}
                 missing = sorted(c for c in used if not any(ord(c) in f.glyphs for f in fonts))
                 self.assertEqual(missing, [], "%s: no glyph for %s" % (code, " ".join("U+%04X %s" % (ord(c), c) for c in missing)))
 

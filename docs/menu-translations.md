@@ -18,6 +18,7 @@ Written by `python -I scripts/menu_i18n.py --report docs/menu-translations.md`. 
 | 简体中文 | zh-Hans | 1085 | 12 | 0 | needed |
 | 繁體中文 | zh-Hant | 1085 | 12 | 0 | needed |
 | Português (Portugal) | pt-PT | 1072 | 25 | 0 | needed |
+| ไทย | th | 1076 | 21 | 0 | needed |
 
 Coverage says a text exists, not that it reads well. Every table is machine-made and none has been checked by a native speaker: corrections are one line each in `gpu/vk/menu_i18n.h`.
 

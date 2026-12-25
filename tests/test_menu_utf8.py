@@ -32,6 +32,8 @@ def main():
 #include <cstring>
 #include <string>
 #include <vector>
+#include "thai_shape.h"
+using namespace mkwvk;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 constexpr size_t kMicNameKept = 60;
 ''' + "\n".join(parts) + r'''
@@ -54,6 +56,7 @@ int main() {
     for (size_t i = 0; i + 1 < at.size(); i++)   // (every cut and slide at a start: whole characters on both sides)
         for (size_t j = i; j < at.size(); j++) CHECK(whole(mixed.substr(at[i], at[j] - at[i])));
     CHECK(char_starts("") == std::vector<size_t>{0});
+    CHECK((char_starts("\xE0\xB8\x97\xE0\xB8\xB5\xE0\xB9\x88x") == std::vector<size_t>{0, 9, 10}));   // (a Thai letter with its vowel and tone mark)
     // (a name cut by snprintf inside a character: cut back to the last whole one)
     for (size_t n = 1; n <= mixed.size(); n++) {
         char buf[32];
@@ -80,7 +83,7 @@ int main() {
         cpp = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / "fixture"
         cpp.write_text(fixture, encoding="utf-8")
-        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation", str(cpp), "-o", str(exe)],
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-format-truncation", "-I", str(ROOT / "gpu/vk"), str(cpp), "-o", str(exe)],
                        check=True)
         subprocess.run([str(exe)], check=True)
 

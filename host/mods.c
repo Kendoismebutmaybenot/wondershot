@@ -1013,6 +1013,16 @@ static int wide_ui_romfs(const char *rel, char *out, size_t cap) {
 int hos_quit_ui_romfs(const char *rel, char *out, size_t cap);
 /* The title screen's PC settings button (nx2/wonder_title_button.py, host/wonder_title_button.c) */
 int hos_title_ui_romfs(const char *rel, char *out, size_t cap);
+/* The Thai texts and font made for a copy whose add-on content has none (nx2/wonder_thai.py): only there when romfs has not */
+int hos_thai_romfs(const char *rel, char *out, size_t cap) {
+    if (strncmp(rel, "Mals/THth.", 10) && strncmp(rel, "Font/Font_THth.", 15)) return 0;
+    char path[MAX_PATH];
+    const DWORD len = hos_game_path_a(path, MAX_PATH);
+    char *const slash = len ? (strrchr(path, 92) ? strrchr(path, 92) : strrchr(path, 47)) : NULL;   /* (linux: '/') */
+    if (!slash) return 0;
+    slash[1] = 0;
+    return (size_t)snprintf(out, cap, "%sthai/%s", path, rel) < cap && GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
+}
 
 int hos_mods_romfs(const char *rel, char *out, size_t cap) {
     char key[MAX_PATH];
@@ -1037,7 +1047,8 @@ int hos_mods_romfs(const char *rel, char *out, size_t cap) {
     Entry *e = table_n ? find(key) : NULL;
     if (!e || e->is_dir)
         return hos_prompts_romfs(key, NULL, out, cap) || hos_texts_romfs(key, NULL, out, cap) ||
-               hos_quit_ui_romfs(rel, out, cap) || hos_title_ui_romfs(rel, out, cap) || wide_ui_romfs(rel, out, cap);
+               hos_quit_ui_romfs(rel, out, cap) || hos_title_ui_romfs(rel, out, cap) || wide_ui_romfs(rel, out, cap) ||
+               hos_thai_romfs(rel, out, cap);
     const int merged = hos_prompts_romfs(key, e->host, out, cap);   /* (the size table: the prompts' entries merged in) */
     if (!merged) snprintf(out, cap, "%s", e->host);
     static volatile LONG logged;

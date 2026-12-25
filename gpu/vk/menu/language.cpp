@@ -14,7 +14,8 @@ const char* tx_game_lang(int v) { return i18n::game_lang_name(v); }
 /// Shown on a language whose files the game folder lacks (host/game_language.h)
 const char* hn_game_lang(int v, int variant) {
     if (variant > 0 || i18n::game_lang_installed(v)) return nullptr;
-    return "This game folder has no files for this language, so the game starts in English. Rebuild with the Builder from a complete copy of the game.";
+    return "Your copy of the game does not have all of this language's files, so the game starts in English. A language added later, such as "
+           "Thai, needs the latest update and add-on content: build again from a complete, current copy.";
 }
 /// The Menu language row (opts.menu_lang): Auto, then each language by its own name (vk_menu_i18n.h)
 const char* tx_menu_lang(int v) {

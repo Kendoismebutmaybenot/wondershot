@@ -91,7 +91,7 @@ Main settings are listed in menu order, followed by selected Debug, Cheats and C
 |  | FPS counter details | Opens the FPS counter details page: Version and hardware at every level (Off, On; Off), then a line each of the Dev level (VRAM, Textures, Draws, Dispatches, Render passes, Draws skipped, Texture uploads, Pipelines built, GPU slot waits, Queue submits, Write-backs) and the footer's CPU and GPU lines and its render lines: the resolution the 3D is drawn at and what upscales it (Off, On; On each) | Version and hardware off, every line on |
 |  | Show startup splash | Off or On (applies the next time you launch the game) | Off |
 |  | Menu size | Small, Medium, Large | Medium |
-|  | Game language | Game text and voice language | English (US) if no language was saved |
+|  | Game language | Game text and voice language (Polish and Thai have no voices of their own: the game plays the English (US) ones) | English (US) if no language was saved |
 |  | Menu language | Separate language for the Insert menu, or follow the game language | Auto |
 | Controls | Controller in background | Off, On | Off |
 |  | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |

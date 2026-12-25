@@ -133,9 +133,14 @@ static int campaign_result(Ctx *c, uint64_t buf) {
     hos_pcm_coop_ask();
     return 1;
 }
-/* text with a line break where a line gets too long for the window (a wide letter, as Japanese's, counts two) */
+/* text with a line break where a line gets too long for the window (a wide letter, as Japanese's, counts two). Thai comes with
+   its line breaks (gpu/vk/vk_menu.cpp pcs_native_help), in its own letters or on the button icons' font's codes (U+E0C3 on) */
 static void wrapped(char *out, size_t cap, const char *text) {
     enum { LINE = 42 };
+    if (strstr(text, "\xe0\xb8") || strstr(text, "\xe0\xb9") || strstr(text, "\xee\x84") || strstr(text, "\xee\x85")) {
+        snprintf(out, cap, "%s", text);
+        return;
+    }
     size_t n = 0, space = 0;
     int wide = 0, since = 0;   /* (the line's width, and that since its last space) */
     for (const unsigned char *p = (const unsigned char *)text; *p && n + 6 < cap;) {

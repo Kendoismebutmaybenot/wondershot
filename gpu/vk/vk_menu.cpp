@@ -2064,11 +2064,10 @@ float measure_help(ui::Ctx& c, float width) {
 /// label in room pixels: as it is when it fits; the selected row's slides through it (marquee_pos, marquee_max for menu_tick);
 /// another's ends with "..."
 /// (UTF-8: the byte offsets where its characters start, and the end; labels are cut and slid a character at a time, never
-/// inside one: a microphone's name can be in any script)
+/// inside one, nor between a Thai letter and its marks: a microphone's name can be in any script)
 std::vector<size_t> char_starts(const std::string& t) {
     std::vector<size_t> at;
-    for (size_t i = 0; i < t.size(); i++)
-        if (((unsigned char)t[i] & 0xC0) != 0x80) at.push_back(i);
+    for (size_t i = 0; i < t.size(); i = thai::letter_end(t, i)) at.push_back(i);
     at.push_back(t.size());
     return at;
 }
@@ -3629,6 +3628,7 @@ void draw_menu(ui::Ctx& c) {
 
 /// Text with a dark outline (each side, one step of the scale), as the counter always had: readable over any scene
 void outlined_right(ui::Ctx& c, ImFont* font, float px, float right, float top, ImU32 col, const char* t) {
+    t = ui::shown(t);
     const float x = right - ui::size_of(font, px, t).x, o = std::max(1.0f, c.s);
     for (int dy = -1; dy <= 1; dy++)
         for (int dx = -1; dx <= 1; dx++)
@@ -3650,7 +3650,7 @@ struct Tab {
     /// Each piece of t: a digit alone (in its even cell), or a run of what is not one (drawn whole). fn(begin, end, x, width)
     template <class Fn>
     float pieces(const char* t, float x, Fn fn) const {
-        t = i18n::tr(t);
+        t = ui::shown(t);
         const float x0 = x;
         for (const char* q = t; *q;) {
             const char* e = q + 1;
@@ -3872,10 +3872,8 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
             std::string t = i18n::tr_text(english);
             const i18n::Verbatim cut_as_is;
             if (lab.width(t.c_str()) <= room) return t;
-            while (!t.empty() && lab.width((t + "...").c_str()) > room) {
-                t.pop_back();
-                while (!t.empty() && ((unsigned char)t.back() & 0xC0) == 0x80) t.pop_back();
-            }
+            const std::vector<size_t> at = char_starts(t);
+            for (size_t n = at.size() - 1; !t.empty() && lab.width((t + "...").c_str()) > room;) t.resize(at[--n]);
             while (!t.empty() && t.back() == ' ') t.pop_back();
             return t + "...";
         };
@@ -5165,7 +5163,32 @@ int pcs_kind(const Row& r) {
     }
 }
 bool pcs_locked(const Row& r) { return (r.value && row_fixed(r.value)) || (r.setting && r.setting->locked && r.setting->locked()); }
-void pcs_copy(char* dst, size_t cap, const std::string& s) { snprintf(dst, cap, "%s", s.c_str()); }
+/// A text as the game's own text boxes draw it: Thai's letters may need the button icons' font (vk_api.h native_thai)
+std::string pcs_native(const std::string& s) {
+    if (!thai::has(s)) return s;
+    const int how = host && host->native_thai ? host->native_thai() : 0;
+    return how ? thai::for_game(s, how == 2) : s;
+}
+/// (kept for the caller until a few more are asked for: a dialog has two of them in one snprintf)
+const char* pcs_native_text(const char* s) {
+    if (!thai::has(s)) return s;
+    thread_local std::string kept[8];
+    thread_local unsigned at = 0;
+    return (kept[at++ % 8] = pcs_native(s)).c_str();
+}
+/// The same for a line of help in a window of the game's (host/wonder_quit_button.c wrapped: 42 letters a line)
+const char* pcs_native_help(const char* s) {
+    if (!thai::has(s)) return s;
+    thread_local std::string broken;
+    return pcs_native_text((broken = thai::lines(s, 42)).c_str());
+}
+void pcs_copy(char* dst, size_t cap, const std::string& s) {
+    const std::string t = pcs_native(s);
+    size_t n = std::min(t.size(), cap - 1);
+    while (n && n < t.size() && ((unsigned char)t[n] & 0xC0) == 0x80) n--;   // (cut between letters)
+    memcpy(dst, t.data(), n);
+    dst[n] = 0;
+}
 void pcs_fill(const PcsLine& l, MkwVkPcItem* out) {
     *out = MkwVkPcItem{};
     out->kind = l.kind;
@@ -5356,11 +5379,11 @@ int pc_menu_input(int page, int index, int input, int* open) {
     return did;
 }
 const char* pc_menu_title(int page) {
-    if (page >= 0 && page < pcs::kCategoryCount) return i18n::tr(pcs::kCategories[page].label);
-    if (page == PCS_FPS_DETAILS) return i18n::tr("FPS counter details");
-    if (page == PCS_BINDINGS) return i18n::tr("Buttons and Keys");
-    if (page == PCS_COOP) return i18n::tr("Online Campaign");
-    return i18n::tr("PC Settings");
+    if (page >= 0 && page < pcs::kCategoryCount) return pcs_native_text(i18n::tr(pcs::kCategories[page].label));
+    if (page == PCS_FPS_DETAILS) return pcs_native_text(i18n::tr("FPS counter details"));
+    if (page == PCS_BINDINGS) return pcs_native_text(i18n::tr("Buttons and Keys"));
+    if (page == PCS_COOP) return pcs_native_text(i18n::tr("Online Campaign"));
+    return pcs_native_text(i18n::tr("PC Settings"));
 }
 void pc_menu_save() {
     std::lock_guard lk(menu_mu);
@@ -5368,16 +5391,16 @@ void pc_menu_save() {
     menu_refresh = true;
 }
 const char* quit_text(int which) {
-    if (which == MKWVK_CAMPAIGN_LABEL) return i18n::tr_game("Online Campaign");
-    if (which == MKWVK_CAMPAIGN_HELP) return i18n::tr_game("Play the campaign together with one shared camera.");
-    if (which == MKWVK_ROOMS_RELAY) return i18n::tr_game("Private relay");
-    if (which == MKWVK_ROOMS_RELAY_HELP) return i18n::tr_game("Your IP address stays hidden from other players.");
-    if (which == MKWVK_ROOMS_RELAY_BEST) return i18n::tr_game("Private relay (best for public rooms)");
-    if (which == MKWVK_ROOMS_DIRECT) return i18n::tr_game("Direct connection");
-    if (which == MKWVK_ROOMS_DIRECT_HELP) return i18n::tr_game("Less delay, but the other players in your room can learn your IP address.");
-    if (which == MKWVK_ROOMS_DIRECT_BEST) return i18n::tr_game("Direct connection (best for private rooms)");
-    if (which == MKWVK_CAMPAIGN_OFF) return i18n::tr_game("Offline");
-    return i18n::tr_game(which == MKWVK_QUIT_ASK ? "Quit the game?" : which == MKWVK_QUIT_WARN ? "(Unsaved progress will be lost.)" : "Quit Game");
+    if (which == MKWVK_CAMPAIGN_LABEL) return pcs_native_text(i18n::tr_game("Online Campaign"));
+    if (which == MKWVK_CAMPAIGN_HELP) return pcs_native_help(i18n::tr_game("Play the campaign together with one shared camera."));
+    if (which == MKWVK_ROOMS_RELAY) return pcs_native_text(i18n::tr_game("Private relay"));
+    if (which == MKWVK_ROOMS_RELAY_HELP) return pcs_native_help(i18n::tr_game("Your IP address stays hidden from other players."));
+    if (which == MKWVK_ROOMS_RELAY_BEST) return pcs_native_text(i18n::tr_game("Private relay (best for public rooms)"));
+    if (which == MKWVK_ROOMS_DIRECT) return pcs_native_text(i18n::tr_game("Direct connection"));
+    if (which == MKWVK_ROOMS_DIRECT_HELP) return pcs_native_help(i18n::tr_game("Less delay, but the other players in your room can learn your IP address."));
+    if (which == MKWVK_ROOMS_DIRECT_BEST) return pcs_native_text(i18n::tr_game("Direct connection (best for private rooms)"));
+    if (which == MKWVK_CAMPAIGN_OFF) return pcs_native_text(i18n::tr_game("Offline"));
+    return pcs_native_text(i18n::tr_game(which == MKWVK_QUIT_ASK ? "Quit the game?" : which == MKWVK_QUIT_WARN ? "(Unsaved progress will be lost.)" : "Quit Game"));
 }
 void quit_game() {   // (confirmed on the game's own question: as the Quit row's second press)
     {

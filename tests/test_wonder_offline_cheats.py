@@ -1144,7 +1144,7 @@ class SharedSettingsAndUi(unittest.TestCase):
         texts += ["Not available while playing online.",
                   "Unavailable: runtime support for this cheat has not been verified for this game version."]
         for text in texts:
-            self.assertEqual(catalog.count('    {"%s",' % text), 14, text)
+            self.assertEqual(catalog.count('    {"%s",' % text), 15, text)
 
 
 if __name__ == "__main__":

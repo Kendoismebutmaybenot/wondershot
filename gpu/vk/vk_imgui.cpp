@@ -29,6 +29,8 @@
 // (nx2/ui_fonts.py: the bundled fonts)
 extern const unsigned longshot_font_body_size, longshot_font_strong_size, longshot_font_heading_size;
 extern const unsigned char longshot_font_body[], longshot_font_strong[], longshot_font_heading[];
+extern const unsigned wondershot_font_thai_size, wondershot_font_thai_strong_size;
+extern const unsigned char wondershot_font_thai[], wondershot_font_thai_strong[];
 
 namespace mkwvk::ui {
 namespace {
@@ -103,6 +105,17 @@ void load_fonts() {
         logf("vk: ui: the bundled font (Libertinus): the game's files have no menu font");
     }
     fonts_ = {body, strong, heading};
+    // (Thai's letters, always: our own font of them, small, with a glyph for each place of a tone mark (thai_shape.h). No menu
+    // font has them, a system's font lacks the places, and ไทย is in the languages' list before Thai is chosen)
+    const auto thai = [](ImFont* dst, const unsigned char* data, unsigned size) {
+        ImFontConfig cfg;
+        cfg.MergeMode = true, cfg.DstFont = dst, cfg.FontDataOwnedByAtlas = false;
+        snprintf(cfg.Name, sizeof cfg.Name, "Wondershot Thai");
+        ImGui::GetIO().Fonts->AddFontFromMemoryTTF((void*)data, (int)size, 18.0f, &cfg);
+    };
+    if (body) thai(body, wondershot_font_thai, wondershot_font_thai_size);
+    for (ImFont* f : {strong, heading})
+        if (f) thai(f, wondershot_font_thai_strong, wondershot_font_thai_strong_size);
 }
 
 // ---- the letters of the menu's language that the fonts above lack: other fonts merged into them ----

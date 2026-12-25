@@ -10,10 +10,13 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <string>
+#include <string_view>
 
 #include "imgui.h"
 #include "vk_ui_fonts.h"
 #include "vk_menu_i18n.h"   // (every text below is looked up in the menu's language first: i18n::tr)
+#include "thai_shape.h"     // (and Thai's marks put in their places: shown)
 
 namespace mkwvk::ui {
 
@@ -54,8 +57,38 @@ struct Ctx {
     int paste_dot = 0;   // (longshot: the one that pastes into a text field, vk_menu_keys.h paste)
 };
 
-inline ImVec2 size_of(ImFont* font, float px, const char* t, float wrap = 0) {
-    return font->CalcTextSizeA(px, FLT_MAX, wrap, i18n::tr(t));
+/// A text as it is drawn: in the menu's language, Thai's vowels and tone marks as the glyphs of their places (ImGui puts one glyph
+/// after another). Good until a few more Thai texts are asked for, on this thread
+inline const char* shown(const char* t) {
+    t = i18n::tr(t);
+    if (!thai::has(t)) return t;
+    thread_local std::string kept[8];
+    thread_local unsigned at = 0;
+    return (kept[at++ % 8] = thai::shape(t)).c_str();
+}
+/// Where the line that starts at t ends (t to end has no newline), wrap pixels wide at most: ImGui's word wrap, but for Thai, which
+/// has no spaces between its words: at a space or a break the tables mark (thai::kBreak), else after a whole letter
+inline const char* line_cut(ImFont* font, float px, const char* t, const char* end, float wrap) {
+    const std::string_view line(t, (size_t)(end - t));
+    if (!thai::has(line)) return font->CalcWordWrapPosition(px, t, end, wrap);
+    ImFontBaked* baked = font->GetFontBaked(px);
+    const float scale = px / baked->Size;
+    float w = 0;
+    size_t word = 0;
+    for (size_t at = 0; at < line.size();) {
+        const size_t to = thai::letter_end(line, at);
+        size_t next = at;
+        const unsigned c = thai::next(line, next);
+        for (size_t k = at; k < to;) w += baked->GetCharAdvance((ImWchar)thai::next(line, k)) * scale;
+        const bool gap = c == ' ' || c == thai::kBreak;
+        if (w > wrap && !gap) return t + (word ? word : at ? at : to);
+        at = to;
+        if (gap) word = at;
+    }
+    return end;
+}
+inline ImVec2 size_of(ImFont* font, float px, const char* t) {
+    return font->CalcTextSizeA(px, FLT_MAX, 0, shown(t));
 }
 /// (longshot) Shrink to fit: the size a text is drawn at to be at most room wide. px when it fits there; else the largest size
 /// below it, on steps of step, down to min_px at the least; 0 when it fits at none (not drawn). width(size): the text's width
@@ -78,22 +111,22 @@ inline float fit_text_px(ImFont* font, float px, float room, const char* t) {
     const float f = fit_px(px, px * 0.7f, 0.5f, room, [&](float p) { return size_of(font, p, t).x; });
     return f > 0 ? f : px * 0.7f;
 }
-inline float text(Ctx& c, ImFont* font, float px, ImVec2 p, ImU32 col, const char* t, float wrap = 0) {
-    t = i18n::tr(t);
-    c.d->AddText(font, px, p, col, t, nullptr, wrap);
-    return font->CalcTextSizeA(px, FLT_MAX, wrap, t).x;
+inline float text(Ctx& c, ImFont* font, float px, ImVec2 p, ImU32 col, const char* t) {
+    t = shown(t);
+    c.d->AddText(font, px, p, col, t);
+    return font->CalcTextSizeA(px, FLT_MAX, 0, t).x;
 }
 /// Text wrapped at wrap pixels, its lines 1.3 em apart (ImGui's own wrap sets them 1 em apart: too tight for reading); its
 /// height. Explicit newlines and blank lines are kept. draw false: measured only
 inline float para(Ctx& c, ImFont* font, float px, ImVec2 p, ImU32 col, const char* t, float wrap, bool draw = true) {
-    t = i18n::tr(t);
+    t = shown(t);
     const char* end = t + strlen(t);
     float y = 0;
     while (t < end) {
         if (*t == '\n') { y += px * 1.3f; t++; continue; } // an explicit blank line
         const char* line_end = strchr(t, '\n');
         if (!line_end) line_end = end;
-        const char* cut = font->CalcWordWrapPosition(px, t, line_end, wrap);
+        const char* cut = line_cut(font, px, t, line_end, wrap);
         if (cut == t) {   // (a word wider than the line: a letter at least, a whole UTF-8 one)
             cut = t + 1;
             while (cut < line_end && ((unsigned char)*cut & 0xC0) == 0x80) cut++;
@@ -122,12 +155,12 @@ inline void text_centre(Ctx& c, ImFont* font, float px, ImVec2 p, ImU32 col, con
 }
 /// Capitals with extra space between the letters (gap in pixels), centred on x
 inline void spaced(Ctx& c, ImFont* font, float px, ImVec2 p, ImU32 col, const char* t, float gap) {
-    // (a letter at a time, each a whole UTF-8 character: a translated title has accents and other scripts)
-    t = i18n::tr(t);
+    // (a letter at a time, each a whole UTF-8 character with the marks on it: a translated title has accents and other scripts)
+    t = shown(t);
     const auto next = [](const char* q) {
         const char* e = q + 1;
         while (*e && ((unsigned char)*e & 0xC0) == 0x80) e++;
-        return e;
+        return (unsigned char)*q == 0xE0 || (unsigned char)*q == 0xEF ? q + thai::letter_end(q, 0) : e;
     };
     float total = 0;
     for (const char* q = t; *q; q = next(q)) total += font->CalcTextSizeA(px, FLT_MAX, 0, q, next(q)).x + gap;

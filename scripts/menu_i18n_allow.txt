@@ -525,3 +525,9 @@
 "Pipelines"
 "Ultra (16GB+)"
 "Volume"
+
+[same th]
+"1%% low %.0f ms"
+"1%% low %.1f ms"
+"1%% low -"
+"Dev"

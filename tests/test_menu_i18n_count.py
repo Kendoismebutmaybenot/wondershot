@@ -41,8 +41,8 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     names = re.findall(r'^inline constexpr Entry (k\w+)\[\] = \{$', (VK / "menu_i18n.h").read_text(encoding="utf-8"), re.M)
-    if len(names) < 14:
-        raise SystemExit("menu_i18n.h: %d tables found, 14 expected (the table's declaration changed?)" % len(names))
+    if len(names) < 15:
+        raise SystemExit("menu_i18n.h: %d tables found, 15 expected (the table's declaration changed?)" % len(names))
     with tempfile.TemporaryDirectory(prefix="menu-i18n-count-") as tmp:
         cpp, exe = Path(tmp) / "count.cpp", Path(tmp) / "count"
         cpp.write_text(FIXTURE.replace("/* TABLES */", "".join('    {"%s", %s, length(%s)},\n' % (n, n, n) for n in names)),

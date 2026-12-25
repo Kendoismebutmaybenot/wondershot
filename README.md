@@ -21,6 +21,7 @@
 - **F1 / Insert or start and select** opens recomp settings in game.
 - **Character customisation**: skins for Mario, Luigi, Peach, Daisy and Rosalina, any colour for each Toad and Yoshi, or your own custom colours. They carry over to power-ups, Wonder transformations, icons and standees.
 - **[Mods](#mods)**: find Super Mario Bros. Wonder mods on GameBanana in the Builder, or import your own ZIP, RAR, 7z or folder. Mods made for the Switch 1 game are converted for the Switch 2 Edition automatically.
+- **Every language of the game**, Thai included, for its texts and for Wondershot's own menus. All of Thai needs add-on content 1.2.1 in your dump; with an older one, the game's own Thai is used and the rest (such as Bellabel Park) stays English. Thai plays the English (US) voices, as on the console.
 - **Offline cheats** for every local player: 99 Lives, Invincibility, Moon Jump, Super Speed (2x to 10x), Duplicate characters (each copy can have its own look) and Yoshi & Nabbit damage.
 
 ## Setup

@@ -47,6 +47,16 @@ class RomfsLayerTests(unittest.TestCase):
         write(self.base, HEAP, b"heap")
         self.assertFalse(wonder.needs_layering(str(self.base), str(self.addon)))
 
+    def test_a_newer_add_on_goes_over_a_complete_romfs(self):
+        write(self.base, HEAP, b"old heap")
+        for have, addon, layered in ((b"1", b"3", True), (b"1\r\n", b"3\n", True), (b"3", b"3", False), (b"3", b"1", False),
+                                     (b"", b"3", False), (b"1", b"x", False), (b"9", b"10", True)):
+            with self.subTest(have=have, addon=addon):
+                write(self.base, "System/AocUpgradeVersion.txt", have)
+                write(self.addon, "System/AocUpgradeVersion.txt", addon)
+                self.assertEqual(wonder.needs_layering(str(self.base), str(self.addon)), layered)
+        self.assertFalse(wonder.needs_layering(str(self.base), None))
+
     def test_addon_wins_and_the_dump_is_untouched(self):
         for link in (True, False):
             with self.subTest(link=link):

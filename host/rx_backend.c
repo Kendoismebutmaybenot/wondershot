@@ -412,6 +412,7 @@ static int64_t host_romfs_file(const char *path, void *buf, int64_t cap) {   /* 
     return n;
 }
 int hos_lang_installed(int index);   /* nn_applet.c */
+int hos_native_thai(void);           /* nn_applet.c */
 const char *hos_options_file(void);   /* options_path.c */
 
 #ifdef _WIN32
@@ -558,6 +559,7 @@ static const MkwVkHost vk_host = {
     hos_vi_native_present_period_ns,   /* (version 53, clock budget of the current native present) */
     hos_wonder_coop_shows_ago,   /* (version 55, wonder_coop.c) */
     hos_wt_ui_placed,   /* (version 56, Wondershot: Window-mode frosted plates, wonder_time_wide.c) */
+    hos_native_thai,    /* (version 57: nn_applet.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

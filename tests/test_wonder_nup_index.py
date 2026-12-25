@@ -251,6 +251,23 @@ class DirectBuildTests(Folder):
         self.assertIn(HEAP, source.romfs)
         self.assertEqual(source.romfs["Pack/Shared.pack.zs"][1], len(b"switch 2"))
 
+    def test_a_newer_add_on_goes_over_the_game_s_files(self):
+        # (the package's own files are game version 1.1.0's, the add-on 1.2.1's: Thai's texts and font are only in the add-on)
+        thai = "Font/Font_THth.Nin_Ounce_NVN2.bfarc.zs"
+        for have, addon_has, layered in ((b"1", b"3", True), (b"3", b"3", False), (b"3", b"1", False)):
+            with self.subTest(have=have, addon=addon_has):
+                path = self.tmp / ("g%s%s.nup" % (have.decode(), addon_has.decode()))
+                base = {HEAP: (b"heap", False), "System/AocUpgradeVersion.txt": (have, False), "Pack/Shared.pack.zs": (b"old", False),
+                        "Pack/Only.pack.zs": (b"only here", False)}
+                addon = {HEAP: (b"heap", False), "System/AocUpgradeVersion.txt": (addon_has, False),
+                         "Pack/Shared.pack.zs": (b"the newer", False), thai: (b"font", False)}
+                write_nup(path, [(0x040015100B514001, 0, {"main": module()}, base), (0x010015100B515001, 0, None, addon)])
+                source = self.source(path, self.tmp / "game")
+                self.assertEqual(thai in source.romfs, layered)
+                self.assertEqual(source.romfs["Pack/Shared.pack.zs"][1], len(b"the newer" if layered else b"old"))
+                self.assertIn("Pack/Only.pack.zs", source.romfs)
+                self.assertIn(thai, source.dlc)
+
     def test_without_the_heap_definition_the_build_stops(self):
         path = self.tmp / "g.nup"
         write_nup(path, [(0x040015100B514001, 0, {"main": module()}, {"a": (b"1", False)})])

@@ -262,6 +262,13 @@ Keep save files private: don't post them.
 Change **Gameplay → Game language** in the menu and restart, or change the code in `language.txt` in the game folder:
 the file lists them all, and an update keeps the one you set.
 
+If Thai is chosen and some of the game is in English (Bellabel Park, the Koopalings, some menus), your copy has add-on content
+older than 1.2.1, which has no Thai. The build uses the game's own Thai where there is any. With add-on content 1.2.1 in your
+copy, build again and all of it is in Thai.
+
+If the game starts in English all the same, your copy has too few of Thai's files, and the language row says so: they came with a later
+update of the game. Your choice is kept.
+
 [Search language reports](https://longshot.magicbean.dev/progress/#problem-search?q=language)
 
 ## Downloads and antivirus

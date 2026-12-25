@@ -97,7 +97,7 @@ class Tests(unittest.TestCase):
             root = Path(temp)
             mals = root / "romfs" / "Mals"
             mals.mkdir(parents=True)
-            names = {"EUfr.Product.110.sarc.zs": "Paramètres PC", "THth.Product.121.sarc.zs": "PC settings"}
+            names = {"EUfr.Product.110.sarc.zs": "Paramètres PC", "THth.Product.121.sarc.zs": "การตั้งค่า PC"}
             for name in names:
                 (mals / name).write_bytes(title.compress(archive()))
             made = lambda name: strings(members(title.decompress((root / "texts" / name.lower()).read_bytes()))[title.MEMBER])

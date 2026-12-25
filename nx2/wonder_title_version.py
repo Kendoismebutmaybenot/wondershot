@@ -22,7 +22,7 @@ BUTTON_LABEL = b"L_SwitchBtn-T_BtnNameTwo"
 BUTTON_TEXT = {
     "CNzh": "PC 设置", "EUde": "PC-Einstellungen", "EUen": "PC settings", "EUes": "Ajustes de PC", "EUfr": "Paramètres PC",
     "EUit": "Impostazioni PC", "EUnl": "Pc-instellingen", "EUpl": "Ustawienia PC", "EUpt": "Definições do PC",
-    "EUru": "Настройки ПК", "JPja": "PC設定", "KRko": "PC 설정", "THth": "PC settings", "TWzh": "PC 設定",
+    "EUru": "Настройки ПК", "JPja": "PC設定", "KRko": "PC 설정", "THth": "การตั้งค่า PC", "TWzh": "PC 設定",
     "USen": "PC settings", "USes": "Configuración de PC", "USfr": "Paramètres PC", "USpt": "Configurações do PC",
 }
 PRODUCT = re.compile(r"[A-Za-z]{4}\.Product\.\d+\.sarc\.zs\Z")
@@ -140,8 +140,8 @@ def generate(game, version):
     game = Path(game)
     with contextlib.ExitStack() as stack:
         src = {}
-        for folder, index in (("romfs", nup.ROMFS_INDEX), ("dlc", nup.DLC_INDEX)):
-            if (game/index).is_file():
+        for folder, index in (("romfs", nup.ROMFS_INDEX), ("dlc", nup.DLC_INDEX), ("thai", "")):   # (thai: nx2/wonder_thai.py)
+            if index and (game/index).is_file():
                 ix = stack.enter_context(nup.IndexedRomfs(str(game/index)))
                 for fn, is_dir in ix.listdir("Mals"):
                     if not is_dir and PRODUCT.fullmatch(fn):

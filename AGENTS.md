@@ -33,6 +33,7 @@ what is on this page.
 | `scripts/wonder_builder_package.py` | Makes the Builder's release folder and zip |
 | `scripts/renodx_wonder_sw2.py` | Edits the game's own tone mapper and final copy into the HDR overrides, on the player's PC |
 | `assets/pipeline_states/wondershot/` | Wonder's own pipeline state list (`nx2/pipeline_states.py wonder`), staged beside the game as `wondershot_pipeline_states_shipped.bin` before shader prep. The rest of `assets/pipeline_states/` is Longshot's list for another game |
+| `nx2/wonder_thai.py` | Thai for a copy whose add-on content has none: made in `thai/` on the player's PC from the game's own Thai |
 | `nx2/oot_patches.py` | Patches applied to the lifted game (frame step, event hold). Keyed to the Switch 2 Edition's main module |
 | `host/`, `gpu/vk/` | The Horizon OS side and the Vulkan renderer. `gpu/vk/menu_model.cpp` lists the menu rows hidden in Wonder |
 
@@ -50,7 +51,7 @@ Things that cost time here:
   not a drawing bug. Read the log before the renderer.
 - Menu texts are translated by their exact English string (`gpu/vk/menu_i18n.h`): renaming a heading or label drops its
   translations.
-  A new or reworded menu text goes into all 14 tables (or, with its reason, into `scripts/menu_i18n_allow.txt`):
+  A new or reworded menu text goes into all 15 tables (or, with its reason, into `scripts/menu_i18n_allow.txt`):
   `python -I scripts/menu_i18n.py` says what is missing, and CI runs it.
 - A row hidden in `gpu/vk/menu_model.cpp` is never added, so its saved value stays at the default.
 - Do not trust a "feature available" log line to mean the feature runs.

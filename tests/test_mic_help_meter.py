@@ -48,9 +48,15 @@ def main():
 #include <cstring>
 #include <string>
 #include <vector>
+#include "thai_shape.h"
+namespace thai = mkwvk::thai;
 using ImU32 = unsigned;
 struct ImVec2 { float x,y; ImVec2(float a=0,float b=0):x(a),y(b){} };
+using ImWchar = unsigned;
+struct ImFontBaked { float Size = 1; float GetCharAdvance(ImWchar) { return 1; } };   // (every glyph one pixel wide)
 struct ImFont {
+    ImFontBaked baked;
+    ImFontBaked* GetFontBaked(float px) { baked.Size = px; return &baked; }
     const char* CalcWordWrapPosition(float px,const char* t,const char* end,float width) {
         return t+std::min(end-t,(std::ptrdiff_t)std::max(0.f,std::floor(width/(px*.5f))));
     }
@@ -168,7 +174,7 @@ int main() {
                         ('bool mic_help_row(', 'std::string mic_help_text(', 'std::string mic_meter_label(',
                          'std::string mic_meter_status(', 'float mic_meter_height('))
     helpers += '\n' + block(menu, 'float mic_help_font_size(')
-    for token, value in (('@PARA@', block(ui, 'inline float para(')), ('@EXPLANATION@', help_constant),
+    for token, value in (('@PARA@', '\n'.join(block(ui, m) for m in ('inline const char* shown(', 'inline const char* line_cut(', 'inline float para('))), ('@EXPLANATION@', help_constant),
                          ('@HELPERS@', helpers), ('@DRAW_METER@', block(menu, 'void mic_help_meter(ui::Ctx& c, ImVec2 a, ImVec2 b) {')),
                          ('@HELP_BOX@', block(menu, 'void help_box('))):
         fixture = fixture.replace(token, value)
@@ -177,7 +183,7 @@ int main() {
         source = work/'fixture.cpp'
         source.write_text(fixture, encoding='utf-8')
         exe = work/'fixture.exe'
-        subprocess.run([args.cxx,'-std=c++17','-Wall','-Wextra','-Werror',str(source),'-o',str(exe)],check=True)
+        subprocess.run([args.cxx,'-std=c++20','-Wall','-Wextra','-Werror','-I',str(ROOT/'gpu/vk'),str(source),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)
     print('PASS: shared help and bullets, Testing percentages, status flags, read-only meter, stable sizing and Audio-row lifetime')
 

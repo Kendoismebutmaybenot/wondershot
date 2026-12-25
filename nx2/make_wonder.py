@@ -146,22 +146,49 @@ def has_heap_def(romfs):
     return any(os.path.isfile(lp(os.path.join(heap_dir, name))) for name in HEAP_DEFS)
 
 
+UPGRADE_VERSION = "System/AocUpgradeVersion.txt"
+
+
+def upgrade_number(text):
+    """AocUpgradeVersion.txt's number (1 in the Switch 2 Edition's own romfs, 3 in the add-on of game version 1.2.1), or None"""
+    text = bytes(text or b"").strip()
+    return int(text) if text.isdigit() and len(text) < 9 else None
+
+
+def upgrade_version(romfs):
+    try:
+        with open(lp(os.path.join(romfs, *UPGRADE_VERSION.split("/"))), "rb") as f:
+            return upgrade_number(f.read(64))
+    except OSError:
+        return None
+
+
+def addon_is_newer(have, addon):
+    """An add-on newer than the Switch 2 files the romfs has already. Its files go over the romfs's too: they are the ones made
+    for this version of the game, and some are in no other place (Thai's texts and font)"""
+    return have is not None and addon is not None and addon > have
+
+
 def needs_layering(romfs, dlc):
     """A dump unpacked title by title: romfs is the Switch 1 game's, and the Switch 2 Edition's own files (its heap definition,
     the Nin_Ounce_NVN2 assets, newer copies of many others) are in the add-on 010015100B515001, which says so with
-    System/AocUpgradeVersion.txt. A .nup's romfs has the add-on over the game's files already; for this layout the build puts it
-    over them in the game folder (layer_romfs). The player's dump is never written."""
-    return (bool(dlc) and not has_heap_def(romfs) and has_heap_def(dlc)
-            and os.path.isfile(lp(os.path.join(dlc, "System", "AocUpgradeVersion.txt"))))
+    System/AocUpgradeVersion.txt. A .nup's romfs has an add-on's files over the game's already, which a newer add-on goes over
+    in turn (addon_is_newer). For both the build puts it over them in the game folder (layer_romfs). The player's dump is never
+    written."""
+    if not dlc or not has_heap_def(dlc) or not os.path.isfile(lp(os.path.join(dlc, *UPGRADE_VERSION.split("/")))):
+        return False
+    return not has_heap_def(romfs) or addon_is_newer(upgrade_version(romfs), upgrade_version(dlc))
 
 
 def has_heap_names(names):
     return any("System/HeapSize/" + name in names for name in HEAP_DEFS)
 
 
-def names_need_layering(romfs, dlc):
-    """needs_layering, for the file names of a .nup's titles"""
-    return (bool(dlc) and not has_heap_names(romfs) and has_heap_names(dlc) and "System/AocUpgradeVersion.txt" in dlc)
+def names_need_layering(romfs, dlc, versions=(None, None)):
+    """needs_layering, for the file names of a .nup's titles and the numbers in their AocUpgradeVersion.txt"""
+    if not dlc or not has_heap_names(dlc) or UPGRADE_VERSION not in dlc:
+        return False
+    return not has_heap_names(romfs) or addon_is_newer(*versions)
 
 
 def romfs_boot_error(romfs, dlc=None):
@@ -213,7 +240,7 @@ def check(game, work, tools):
             return
         extra = " With the Rosalina and Bellabel Park content." if dlc else " Without the Rosalina and Bellabel Park content (no dlc\\romfs)."
         if needs_layering(romfs, dlc):
-            extra += " The Switch 2 Edition's files are in the add-on: the build puts them over the romfs in the game folder."
+            extra += " The Switch 2 Edition's newest files are in the add-on: the build puts them over the romfs in the game folder."
         say("@@check", "ok", "Super Mario Bros. Wonder – Nintendo Switch 2 Edition, build %s.%s" % (bid[:8], extra))
         return
     if not os.path.isfile(game) or not game.lower().endswith(".nup"):
@@ -826,7 +853,7 @@ def nup_dump(game, work):
 
 
 # ---- direct reads: the game reads romfs and the add-on from the .nup, through an index in its folder (host/romfs.h) ----
-REPLACED_FOLDERS = ("romfs", "dlc", "wide_ui", "quit_ui", "title_ui", "cache", "cache.hdr-aside", "shader_overrides", "build-workspace")
+REPLACED_FOLDERS = ("romfs", "dlc", "wide_ui", "quit_ui", "title_ui", "thai", "cache", "cache.hdr-aside", "shader_overrides", "build-workspace")
 
 
 def within(path, folder):
@@ -853,7 +880,9 @@ class DirectSource:
         stage("dump", "Listing your game's files")
         self.romfs = self.nup_module.index_entries(self.nup, self.title)
         self.dlc = self.nup_module.index_entries(self.nup, addon) if addon else None
-        if names_need_layering(self.romfs, self.dlc):
+        versions = [upgrade_number(self.nup.read(files[UPGRADE_VERSION], 64)) if UPGRADE_VERSION in files else None
+                    for files in (dict(self.nup.walk(t["romfs"])) if t else {} for t in (self.title, addon))]
+        if names_need_layering(self.romfs, self.dlc, versions):
             self.romfs = {**self.romfs, **self.dlc}
         elif not has_heap_names(self.romfs):
             fail(HEAP_ERROR)
@@ -1062,7 +1091,8 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, *,
         fail(error)
     layered = not direct and needs_layering(romfs, dlc)
     if layered:
-        say("the romfs has no Switch 2 heap definition and the add-on has the Switch 2 Edition's files: they go over it")
+        say("the add-on has the Switch 2 Edition's files, %s: they go over it"
+            % ("newer than the romfs's" if has_heap_def(romfs) else "and the romfs has no Switch 2 heap definition"))
     progress("dump", 1.0)
     pairs = [(src, os.path.join(out, name)) for name, src in (("romfs", romfs), ("dlc", dlc))
              if src and not direct and not (layered and name == "romfs")]
@@ -1935,10 +1965,11 @@ def dump_hdr_programs(out, dumps):
 def make_wide_ui(out):
     """wide_ui/ for 21:9, 32:9, 4:3 and 16:10 screens, from the folder's own layouts; a failure leaves the 16:9 UI in the
     middle. Then quit_ui/ and title_ui/, the pause menus' Quit Game button and the title screen's PC settings button over those
-    and the 16:9 ones; a failure leaves the menus the game's"""
+    and the 16:9 ones; a failure leaves the menus the game's. And thai/, Thai for a copy whose add-on content has none"""
     for script, folder, what in (("wonder_wide_ui.py", "wide_ui", "The wide/tall UI"),
                                  ("wonder_quit_button.py", "quit_ui", "The pause menus' Quit Game button"),
-                                 ("wonder_title_button.py", "title_ui", "The title screen's PC settings button")):
+                                 ("wonder_title_button.py", "title_ui", "The title screen's PC settings button"),
+                                 ("wonder_thai.py", "thai", "Thai from the game's own texts")):
         r = subprocess.run(PY + [os.path.join(HERE, script), "--game", out], cwd=ROOT, capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

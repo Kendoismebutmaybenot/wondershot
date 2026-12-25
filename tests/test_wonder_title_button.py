@@ -317,8 +317,8 @@ class Labels(unittest.TestCase):
         said["en"] = "PC settings"
         codes = {"CNzh": "zh-Hans", "TWzh": "zh-Hant", "JPja": "ja", "KRko": "ko", "EUde": "de", "EUen": "en", "USen": "en",
                  "EUes": "es", "USes": "es-419", "EUfr": "fr", "USfr": "fr", "EUit": "it", "EUnl": "nl", "EUpl": "pl",
-                 "EUpt": "pt-PT", "USpt": "pt-BR", "EUru": "ru", "THth": "en"}
-        self.assertEqual(V.BUTTON_TEXT, {prefix: said[code] for prefix, code in codes.items()})
+                 "EUpt": "pt-PT", "USpt": "pt-BR", "EUru": "ru", "THth": "th"}
+        self.assertEqual(V.BUTTON_TEXT, {prefix: said[code].replace("\u200b", "") for prefix, code in codes.items()})
 
 
 HOS = r'''#pragma once
@@ -413,6 +413,7 @@ static void pcm_sound_decide(Ctx *c, uint64_t screen) { (void)c, (void)screen; }
 static void pcm_back(void) { backs++; }
 static int rx_pc_menu_item(int page, int at, MkwVkPcItem *it) { (void)page, (void)at, (void)it; return 0; }
 static int rx_pc_menu_input(int page, int at, int input, int *open) { (void)page, (void)at, (void)input, (void)open; return 0; }
+static int hos_plain_texts;
 static int hos_text_input(const char *a, const char *b, const char *d, int e, int f, char *out, size_t cap) {
     (void)a, (void)b, (void)d, (void)e, (void)f, (void)out, (void)cap; return 0; }
 static int rx_pc_menu_text(int page, int at, const char *t) { (void)page, (void)at, (void)t; return 0; }

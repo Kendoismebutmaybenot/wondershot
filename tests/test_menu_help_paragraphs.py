@@ -26,10 +26,16 @@ def main():
 #include <cstring>
 #include <string>
 #include <vector>
+#include "thai_shape.h"
+namespace thai = mkwvk::thai;
 using ImU32 = unsigned;
 struct ImVec2 { float x, y; ImVec2(float x0=0, float y0=0):x(x0),y(y0){} };
 namespace i18n { const char* tr(const char* t) { return t; } }
+using ImWchar = unsigned;
+struct ImFontBaked { float Size = 10; float GetCharAdvance(ImWchar) { return 1; } };   // (every glyph one pixel wide)
 struct ImFont {
+    ImFontBaked baked;
+    ImFontBaked* GetFontBaked(float) { return &baked; }
     const char* CalcWordWrapPosition(float, const char* t, const char* end, float wrap) {
         // ImGui can scan across hard breaks; the paragraph renderer must delimit each logical line itself.
         assert(!memchr(t, '\n', (size_t)(end-t)));
@@ -66,14 +72,21 @@ int main() {
     // Even a width too small for one glyph advances by a complete UTF-8 character.
     assert(para(ctx,&font,10,{},0,"\xc3\xa9",0)==10);
     assert(draw.lines.size()==1 && draw.lines[0].text=="\xc3\xa9");
+    // Thai: a line ends at a break the text marks (U+200B), else after a whole letter with its marks.
+    draw.lines.clear();
+    para(ctx,&font,10,{},0,"\u0e01\u0e02\u0e03\u200b\u0e04\u0e05\u0e06",5);
+    assert(draw.lines.size()==2 && draw.lines[0].text=="\u0e01\u0e02\u0e03\u200b" && draw.lines[1].text=="\u0e04\u0e05\u0e06");
+    draw.lines.clear();
+    para(ctx,&font,10,{},0,"\u0e01\u0e01\u0e34\u0e48",2);
+    assert(draw.lines.size()==2 && draw.lines[0].text=="\u0e01" && draw.lines[1].text=="\u0e01\u0e34\u0e48");
 }
-'''.replace('@PARA@', block(ui, 'inline float para('))
+'''.replace('@PARA@', '\n'.join(block(ui, m) for m in ('inline const char* shown(', 'inline const char* line_cut(', 'inline float para(')))
     with tempfile.TemporaryDirectory(prefix='help-paragraphs-') as folder:
         work = Path(folder)
         source = work/'fixture.cpp'
         source.write_text(fixture, encoding='utf-8')
         exe = work/'fixture.exe'
-        subprocess.run([args.cxx, '-std=c++17', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(exe)], check=True)
+        subprocess.run([args.cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'gpu/vk'), str(source), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
     print('PASS: explicit lines, blank paragraphs, wrapped text, matching measured height, empty text and UTF-8 fallback')
 
