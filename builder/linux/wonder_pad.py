@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog
 class Picker(QDialog):
     def __init__(self, owner, files, start, suffixes=(".nup",)):
         super().__init__(owner)
+        self.setObjectName("picker")
         self.suffixes = suffixes
         self.setWindowTitle("Choose " + " / ".join(suffixes) if files else "Choose folder")
         self.resize(min(680, owner.width()), min(510, owner.height()))

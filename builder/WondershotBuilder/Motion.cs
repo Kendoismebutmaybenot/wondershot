@@ -1,3 +1,5 @@
+using System.Windows.Interop;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -10,6 +12,9 @@ namespace WondershotBuilder;
 
 static class Motion
 {
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
     internal static bool Enabled => SystemParameters.ClientAreaAnimation;
 
     // Focus cues follow the last input: keyboard and controller show where focus is, a mouse click hides them again, so a
@@ -31,7 +36,13 @@ static class Motion
     internal static void Register()
     {
         EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent,
-            new RoutedEventHandler((sender, _) => SetCues((Window)sender, cues)));
+            new RoutedEventHandler((sender, _) =>
+            {
+                SetCues((Window)sender, cues);
+                // every dialog gets the dark title bar, as the main window has
+                var dark = 1;
+                DwmSetWindowAttribute(new WindowInteropHelper((Window)sender).Handle, 20, ref dark, sizeof(int));
+            }));
         EventManager.RegisterClassHandler(typeof(Window), Keyboard.PreviewKeyDownEvent,
             new KeyEventHandler((_, _) => ShowCues(true)), true);
         EventManager.RegisterClassHandler(typeof(Window), Mouse.PreviewMouseDownEvent,

@@ -65,6 +65,11 @@ QPlainTextEdit {background:#1d2026;border:1px solid #42454b;border-radius:6px;pa
 QScrollBar:vertical {width:9px;background:transparent}
 QScrollBar::handle:vertical {background:#616469;border-radius:4px;min-height:25px}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0}
+QDialog#picker {background:#000000}
+QListWidget {background:#2d2d30;color:#f6f8fb;border:1px solid #46464b;border-radius:10px;padding:6px;outline:0}
+QListWidget::item {padding:8px 12px;border:1px solid transparent;border-radius:6px}
+QListWidget::item:hover {background:rgba(255,255,255,46)}
+QListWidget::item:selected {background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #3d78e6,stop:1 #1f58d2);color:white;border:1px solid #769beb}
 QToolTip {background:#181b21;color:white;border:1px solid #666;padding:6px}
 """
 

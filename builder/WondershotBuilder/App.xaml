@@ -202,6 +202,42 @@
             </Setter>
         </Style>
 
+        <!-- The controller's folder and file picker: a panel of rows, the chosen one in the primary blue -->
+        <Style x:Key="PickerList" TargetType="ListBox">
+            <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <Border CornerRadius="10" Background="#2D2D30" BorderBrush="#46464B" BorderThickness="1" Padding="6">
+                            <ScrollViewer Focusable="False"><ItemsPresenter/></ScrollViewer>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PickerRow" TargetType="ListBoxItem">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="face" CornerRadius="6" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="12,8" Margin="0,1">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="face" Property="Background" Value="{StaticResource PanelBrush}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="face" Property="Background" Value="{StaticResource PinkGradient}"/>
+                                <Setter TargetName="face" Property="BorderBrush" Value="#66FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style TargetType="ProgressBar">
             <Setter Property="Height" Value="10"/>
             <Setter Property="Maximum" Value="1"/>

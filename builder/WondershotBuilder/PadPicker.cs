@@ -9,7 +9,7 @@ namespace WondershotBuilder;
 sealed class PadPicker : Window
 {
     readonly ListBox list = new() { FontSize = 16, DisplayMemberPath = "Label" };
-    readonly TextBlock path = new() { Margin = new Thickness(0,0,0,12) };
+    readonly TextBlock path = new() { Margin = new Thickness(2,0,0,12), FontSize = 13 };
     readonly bool files;
     readonly string[] patterns;
     string? current, selection;
@@ -36,7 +36,10 @@ sealed class PadPicker : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Width = Math.Min(owner.ActualWidth, 680);
         Height = Math.Min(owner.ActualHeight, 510);
-        Background = new SolidColorBrush(Color.FromRgb(45,45,48));
+        Background = Brushes.Black;
+        path.Foreground = (Brush)owner.FindResource("DimBrush");
+        list.Style = (Style)owner.FindResource("PickerList");
+        list.ItemContainerStyle = (Style)owner.FindResource("PickerRow");
         var panel = new DockPanel { Margin = new Thickness(20) };
         DockPanel.SetDock(path, Dock.Top);
         panel.Children.Add(path);
