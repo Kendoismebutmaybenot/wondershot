@@ -686,7 +686,7 @@ static void pads_poll(void) {
             /* (longshot) a real Valve pad beside its Steam stand-in: its motion is read (motion_poll), its buttons and
                sticks come through the stand-in as the player's Steam layout maps them, so they are not merged twice,
                and its rumble goes through Steam too. Its own presses still mark it the pad used last, for motion */
-            const int motion_only = steam_pads_motion_only(pads[i].vendor, pads[i].steam, stand_in);
+            const int motion_only = steam_pads_motion_only(pads[i].vendor, pads[i].product, pads[i].steam, stand_in);
             if (motion_only != pads[i].motion_only) {
                 pads[i].motion_only = motion_only;
                 /* (its rumble goes through Steam's stand-in now: what played it here lets go, or it would play twice) */

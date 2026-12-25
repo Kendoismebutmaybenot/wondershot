@@ -53,10 +53,17 @@ int main(void) {
     CHECK(steam_pads_without_valve("0x28de/0x1304,0x2dc8/0x6000,0x054c/0x0ce6", small, sizeof small) == -1 && !small[0]);
     CHECK(steam_pads_without_valve("0x28de/0x1304", small, 0) == -1);
     /* motion only: a real Valve pad while a stand-in is open */
-    CHECK(steam_pads_motion_only(0x28de, 0, 1) == 1);
-    CHECK(steam_pads_motion_only(0x28de, 0, 0) == 0);                     /* no stand-in: plays as before */
-    CHECK(steam_pads_motion_only(0x28de, 0xfa9962907718ULL, 1) == 0);    /* the stand-in itself */
-    CHECK(steam_pads_motion_only(0x054c, 0, 1) == 0);                     /* another maker's pad */
+    CHECK(steam_pads_motion_only(0x28de, 0x1102, 0, 1) == 1);
+    CHECK(steam_pads_motion_only(0x28de, 0x1102, 0, 0) == 0);                     /* no stand-in: plays as before */
+    CHECK(steam_pads_motion_only(0x28de, 0x1102, 0xfa9962907718ULL, 1) == 0);    /* the stand-in itself */
+    CHECK(steam_pads_motion_only(0x054c, 0x0ce6, 0, 1) == 0);                     /* another maker's pad */
+    /* Four independent Steam Virtual Gamepads, only the first two with a Steam API handle. The third and fourth
+       are still gameplay devices, not raw companions of the first pair. */
+    const unsigned long long handles[] = { 201, 202, 0, 0 };
+    for (int p = 0; p < 4; ++p)
+        CHECK(!steam_pads_motion_only(0x28de, 0x11ff, handles[p], 1));
+    CHECK(!steam_pads_motion_only(0x28de, 0x11ff, 0, 0)); /* all handles unavailable */
+    CHECK(steam_pads_motion_only(0x28de, 0x1205, 0, 1));   /* real Deck companion still suppressed */
     /* the Deck's built-in controls: Valve's, the Deck's product id, no Steam handle */
     CHECK(steam_pads_deck_builtin(0x28de, 0x1205, 0) == 1);
     CHECK(steam_pads_deck_builtin(0x28de, 0x1205, 0xfa9962907718ULL) == 0);   /* Steam's stand-in for them */

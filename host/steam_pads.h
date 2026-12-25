@@ -17,6 +17,7 @@
 #include <string.h>
 
 #define STEAM_PADS_VALVE 0x28de
+#define STEAM_PADS_VIRTUAL 0x11ff   /* SDL: USB_PRODUCT_STEAM_VIRTUAL_GAMEPAD */
 #define STEAM_PADS_DECK 0x1205   /* (the Steam Deck's built-in controls: kept in the list) */
 
 /* SDL's ignore list (0xVVVV/0xPPPP entries split by commas) without Valve's entries but the Steam Deck's, into out (cap
@@ -63,7 +64,8 @@ static inline int steam_pads_deck_builtin(unsigned vendor, unsigned product, uns
 }
 
 /* Whether a pad gives its motion only: a real Valve pad (vendor 0x28de and no Steam Input handle) while a Steam
-   stand-in pad (one with a handle) is open */
-static inline int steam_pads_motion_only(unsigned vendor, unsigned long long steam_handle, int stand_in_open) {
-    return vendor == STEAM_PADS_VALVE && !steam_handle && stand_in_open;
+   stand-in pad (one with a handle) is open. Valve 28de:11ff is the virtual gameplay pad itself on Linux, even if
+   SDL cannot supply its optional Steam Input handle. Do not suppress it because another pad has a handle. */
+static inline int steam_pads_motion_only(unsigned vendor, unsigned product, unsigned long long steam_handle, int stand_in_open) {
+    return vendor == STEAM_PADS_VALVE && product != STEAM_PADS_VIRTUAL && !steam_handle && stand_in_open;
 }
