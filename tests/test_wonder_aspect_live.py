@@ -79,14 +79,14 @@ static int test_ui_narrow(void) { return wonder_ui_projection_narrow; }
 static int test_variant(unsigned w, unsigned h) { return wonder_wide_ui_variant_for(w, h); }
 static const char *test_variant_folder(int v) { return wonder_wide_ui_folder(v); }
 static const char *test_variant_shape(int v) { return wonder_wide_ui_shape(v); }
-static const size_t view_at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570, 0x2c722f4};
-static const float view_stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f, 8.000002f};
+static const size_t view_at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570, 0x2c722f4, 0x2c71d3c, 0x2c71dec};
+static const float view_stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f, 8.000002f, -17.77778f, 17.77778f};
 static int test_no_hooks;
 static void init_image(void) {
     memset(memory, 0, sizeof memory);
     uint32_t original = 0x3fe38e3b;
     memcpy(memory + 0x2c71b14, &original, 4);
-    for (int i = 0; i < 6; i++) memcpy(memory + view_at[i], &view_stock[i], 4);
+    for (int i = 0; i < 8; i++) memcpy(memory + view_at[i], &view_stock[i], 4);
     if (!test_no_hooks) {
         const size_t at[] = {0x98a5a4, 0x4f43a4, 0x98a690, 0x1525b0, 0x889c20};
         const uint32_t word[] = {0xAA0003F3u, 0xF85E03A8u, 0xF9552A69u, 0xD503237Fu, 0xD503237Fu};
@@ -122,7 +122,7 @@ typedef struct {
     float wide_ratio, aspect_ratio, view_w, view_h, tall, view_ratio;
     uint32_t gen;
     uint8_t ratio_word[4];
-    uint8_t views[6][4];
+    uint8_t views[8][4];
 } Snap;
 static Snap snap(void) {
     Snap s;
@@ -133,7 +133,7 @@ static Snap snap(void) {
     s.tall = wonder_tall_scale; s.view_ratio = wonder_view_ratio;
     s.gen = wonder_aspect_gen;
     memcpy(s.ratio_word, memory + 0x2c71b14, 4);
-    for (int i = 0; i < 6; i++) memcpy(s.views[i], memory + view_at[i], 4);
+    for (int i = 0; i < 8; i++) memcpy(s.views[i], memory + view_at[i], 4);
     return s;
 }
 /* The DeadLine/Naraku backdrop reads the patched view width and zoom-width margin; its zoomed width and unchanged
@@ -341,7 +341,7 @@ int main(void) {
     const Snap wide_boot = snap();
     test_log[0] = 0;
     apply_fixed(12.0 / 5.0);
-    assert(strstr(test_log, "live: view widths 6 of 6 rewiden (ratio 2.3889 -> 2.4000, factor 1.3500)"));
+    assert(strstr(test_log, "live: view widths 8 of 8 rewiden (ratio 2.3889 -> 2.4000, factor 1.3500)"));
     assert(test_ui_narrow() == 0);   // (wide layouts keep the game's 16:9 projection for the wider picture)
     assert(hos_wonder_wide_size == size_of(3456, 1440));
     apply_fixed(43.0 / 18.0);
@@ -1115,7 +1115,7 @@ def panel_fixture():
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     fn = draw[draw.index("static bool wonder_panel("):draw.index("\n// Wonder's layout programs use 16:9 coordinates on any framebuffer.")]
     group = draw[draw.index("static int wonder_course_intro_group("):draw.index("\n/// p: the draw's program")]
-    map_hud = draw[draw.index("bool wonder_map_hud("):draw.index("\n// The course-intro loading screen's anchored groups")]
+    map_hud = draw[draw.index("static bool wonder_map_hud_opens("):draw.index("\n// The course-intro loading screen's anchored groups")]
     return r'''
 #include <cassert>
 #include <cmath>
@@ -1250,6 +1250,22 @@ int main() {
     Pass hud{};
     sample(460, 224); model(1, 1, -882, 278);
     assert(!wonder_map_hud(hud, s, backdrop) && !hud.wonder_map_hud);
+    // While it fades in the group slides down and its bar comes last: the icons open it too.
+    sample(80, 80); model(0.8f, 0.8f, -808, 485);
+    assert(wonder_map_hud(hud, s, fill) && hud.wonder_map_hud);
+    hud = {};
+    sample(160, 160); model(0.8f, 0.8f, -892, 481.6f);
+    assert(wonder_map_hud(hud, s, backdrop) && hud.wonder_map_hud);
+    hud = {};
+    const Program fading{0xdb4df6bed55689e8ULL};
+    sample(320, 320, 2, 2); model(0.8f, 0.8f, -632.4f, 484.7f);
+    assert(wonder_map_hud(hud, s, fading) && hud.wonder_map_hud);
+    hud = {};
+    sample(80, 80); model(1, 1, -808, 485);
+    assert(!wonder_map_hud(hud, s, fill) && !hud.wonder_map_hud);
+    sample(44, 88); model(1, 1, -960, 482.4f);
+    assert(wonder_map_hud(hud, s, fill) && hud.wonder_map_hud);
+    hud = {};
     sample(44, 88); model(1, 1, -960, 475);
     assert(wonder_map_hud(hud, s, backdrop) && hud.wonder_map_hud);
     sample(48, 112); model(1, 1, -887, 408);
@@ -1264,6 +1280,13 @@ int main() {
     assert(!wonder_map_hud(hud, s, glyph59));
     glyph(0.804f, -885.0f, -1.43f, 831.0f);
     assert(wonder_map_hud(hud, s, glyph59));   // top-left counter digits still dock
+    hud = {};
+    glyph(0.804f, -800.0f, -1.43f, 849.0f);
+    assert(!wonder_map_hud(hud, s, glyph59));   // (nothing of the group drawn yet)
+    glyph(0.804f, -885.0f, -1.43f, 849.0f);
+    assert(wonder_map_hud(hud, s, glyph59) && hud.wonder_map_hud);   // the first digits of the fade
+    glyph(0.804f, -800.0f, -1.43f, 800.0f);
+    assert(wonder_map_hud(hud, s, glyph59));
     s.ubo[0][0].size = sizeof ub;
 
     // The map card follows the game's fitted layout coordinates (the same 16:9 units the rest of the map uses).
@@ -1471,6 +1494,88 @@ int main() {
 '''
 
 
+def kingdom_map_fixture():
+    """The kingdom map in Window mode: the picture and outlines fill, each name keeps its place on the picture."""
+    draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
+    box = draw[draw.index("struct WonderBox {"):draw.index("\n// MkwVkHost.wonder_ui_placed for one draw")]
+    kingdom = draw[draw.index("struct WonderKingdomMap {"):draw.index("// (private live-size spike) HOS_WONDER_DRAWLOG=<file>: on")]
+    return r'''
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "gpu/vk/wonder_plan.h"
+#define TLS_OBJECT(name, T) static T& name() { static thread_local T v; return v; }
+struct Program { uint64_t key; };
+struct nvn_p_bind_buf { uint64_t addr; uint64_t size; };
+struct NvnState { nvn_p_bind_buf ubo[1][1]; };
+static uint64_t code_key(const Program& p) { return p.key; }
+static float ub[0x300 / 4];
+static uint32_t tex_w, tex_h;
+static bool ub_read(uint64_t addr, void* dst, uint64_t n) { std::memcpy(dst, (const void*)(uintptr_t)addr, (size_t)n); return true; }
+static bool wonder_sampled_size(size_t i, uint32_t w, uint32_t h) { return i == 0 && w == tex_w && h == tex_h; }
+''' + box + kingdom + r'''
+struct Place { bool hit; float x, y, left, top; };
+static float W, H;
+static Place put(uint64_t key, uint32_t tw, uint32_t th, uint64_t frame = 7) {
+    NvnState s{};
+    s.ubo[0][0] = {(uint64_t)(uintptr_t)ub, sizeof ub};
+    tex_w = tw, tex_h = th;
+    Place r{};
+    r.hit = wonder_place_kingdom_map(s, Program{key}, frame, 3, W, H, H * (16.0f / 9.0f) / W, r.x, r.y, r.left, r.top);
+    return r;
+}
+static void quad(float x, float y, float w, float h) {
+    std::memset(ub, 0, sizeof ub);
+    ub[16] = ub[21] = 1.0f, ub[19] = x, ub[23] = y;
+    ub[132] = w, ub[133] = h, ub[134] = -w / 2, ub[135] = h / 2;
+}
+static void near(float a, float b) { assert(std::fabs(a - b) < 0.05f); }
+// where a layout point of a placed draw lands, and where the filled picture has the same point
+static void lands(const Place& r, float x, float y, float at_x, float at_y) {
+    assert(r.hit);
+    near(r.left + (0.5f + x / 1920.0f) * W * r.x, at_x);
+    near(r.top + (0.5f - y / 1080.0f) * H * r.y, at_y);
+}
+int main() {
+    const float shapes[][2] = {{1920, 540}, {3440, 1440}, {1280, 960}, {700, 1000}};
+    for (auto& shape : shapes) {
+        W = shape[0], H = shape[1];
+        const float unit = std::min(W / 1920.0f, H / 1080.0f);
+        quad(652, -182, 360, 96);
+        assert(!put(0x090a7e2988df84a8ULL, 48, 96).hit);   // no map this frame: a pause plate stays where it was
+        quad(0, 0, 1920, 1080);
+        Place r = put(0x443b1998ab8811c6ULL, 1920, 1080);
+        assert(r.hit && r.x == 1.0f && r.y == 1.0f && r.left == 0.0f && r.top == 0.0f);
+        quad(590, 0, 740, 495);
+        for (uint64_t outline : {0xfc83575fd66091b9ULL, 0xa023a0f885f649f0ULL}) {
+            r = put(outline, 740, 495);
+            assert(r.hit && r.x == 1.0f && r.y == 1.0f && r.left == 0.0f && r.top == 0.0f);
+        }
+        const float px = (0.5f + 652 / 1920.0f) * W, py = (0.5f + 182 / 1080.0f) * H;
+        quad(652, -182, 360, 96);
+        r = put(0x090a7e2988df84a8ULL, 48, 96);
+        lands(r, 652, -182, px, py);
+        near(r.x * W / 1920.0f, unit), near(r.y * H / 1080.0f, unit);   // its own shape
+        quad(652, -118, 80, 80);   // its Wonder Seed keeps its distance from the plate
+        lands(put(0x17eae0d5631a64d9ULL, 160, 160), 652, -118, px, py - 64 * unit);
+        std::memset(ub, 0, sizeof ub);   // its cached text shadow
+        ub[8] = 419, ub[11] = 657.2f, ub[13] = 104, ub[15] = -326.1f;
+        lands(put(0xf71d3090df626f8aULL, 208, 29), 652, -182, px, py);
+        ub[11] = 814, ub[15] = -880;   // the Back prompt's shadow docks with its prompt
+        assert(!put(0xf71d3090df626f8aULL, 58, 29).hit);
+        quad(652, -182, 360, 96);
+        assert(!put(0x090a7e2988df84a8ULL, 48, 96, 8).hit);   // the next frame has no map
+        wonder_kingdom_map() = {};
+    }
+    std::puts("PASS: kingdom map: picture, outlines and names keep together in wide and tall windows");
+    return 0;
+}
+'''
+
+
 def display_live_fixture():
     display = (ROOT / "host/display.c").read_text(encoding="utf-8")
     body = display[display.index("/* Window aspect (as host/posix/display_sdl.c): the game's picture follows the client area. */"):
@@ -1586,8 +1691,13 @@ def main():
     draw_src = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     if "if (!wonder_native_ui_target(at)) return 1.0f;" not in draw_src:
         raise SystemExit("FAIL: fitted UI scaling is not gated off native wide/tall layouts")
+    pause = draw_src[draw_src.index("void wonder_place_pause_controls("):]
+    if "ps.wonder_hud_badge = false;" not in pause[:pause.index("\n}")]:
+        raise SystemExit("FAIL: the pause screen does not end the course HUD's group")
     if "if (live && ui_scale != 1.0f && !top_left_hud && !map_hud)" not in draw_src:
         raise SystemExit("FAIL: full-width Window-mode band layout is not gated on Window mode")
+    if "ps.wonder_map_hud = false, map_group = {};" not in draw_src or "0xad0d9c6df3c43c99ULL" not in draw_src:
+        raise SystemExit("FAIL: a menu's backdrop does not end the map counters' group: its title would dock as a counter")
     if "if (band_hit) {" not in draw_src or "wonder_stretch_band" in draw_src:
         raise SystemExit("FAIL: the full-width band layout must keep main's Window-only inline placement")
     if "wonder_stretches_wide_bands" in draw_src:
@@ -1619,7 +1729,7 @@ def main():
             raise SystemExit("FAIL: a world-map course card body/frame program is not in the fitted UI scale list")
     if "return ps.wonder_intro_group = wonder_sampled_size(0, 2048, 11264) ? 2 : 0;" not in draw_src:
         raise SystemExit("FAIL: course-intro groups are not classified by material, independent of their slide")
-    if "&& prompt.x0 > 600.0f && prompt.y1 < -380.0f)" not in draw_src:
+    if "&& prompt.x0 > 540.0f && prompt.y1 < -380.0f)" not in draw_src:
         raise SystemExit("FAIL: fitted bottom-right prompts are not docked to the picture corner")
     pc_menu = (ROOT / "host/wonder_pc_menu.c").read_text(encoding="utf-8")
     if "static uint64_t pcm_items_hash(" not in pc_menu or "h != pcm_items_seen" not in pc_menu:
@@ -1652,6 +1762,11 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), "-I" + str(ROOT / "gpu/vk"),
                         str(bsrc), "-o", str(bexe)], check=True, cwd=tmp)
         subprocess.run([str(bexe)], check=True, cwd=tmp)
+        ksrc, kexe = Path(tmp) / "aspect_kingdom.cpp", Path(tmp) / "aspect_kingdom.exe"
+        ksrc.write_text(kingdom_map_fixture(), encoding="utf-8")
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), "-I" + str(ROOT / "gpu/vk"),
+                        str(ksrc), "-o", str(kexe)], check=True, cwd=tmp)
+        subprocess.run([str(kexe)], check=True, cwd=tmp)
 
 
 if __name__ == "__main__":

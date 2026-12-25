@@ -1721,6 +1721,15 @@ static void realtime_step(int64_t now, int64_t step_at, int frame_cap) {
             __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
             return;
         }
+        static int fixed = -1;   /* (HOS_WONDER_STEP_FPS: the same steps however fast this PC is, to compare rates) */
+        if (fixed < 0) fixed = env_int("HOS_WONDER_STEP_FPS", 0);
+        if (fixed >= 30 && fixed <= 1000 && frame_cap != 60) {
+            const float secs = 1.0f / (float)fixed;
+            uint32_t bits;
+            memcpy(&bits, &secs, sizeof bits);
+            __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);
+            return;
+        }
         if (dt <= 0 || dt > 0.25) { wonder_step_reset(&filter, frame_cap); return; }   /* (a load: the filter starts again, the last step stays) */
         const double target = 1.0 / frame_cap, shortest = 1.0 / (frame_cap > 240 ? frame_cap : 240);
         const double secs = wonder_step_update(&filter, dt, frame_cap, shortest, target);

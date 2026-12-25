@@ -47,6 +47,135 @@ def sarc(name, data):
     return head.ljust(start, b"\0") + data
 
 
+def picture(name, width, x=0.0, y=0.0, height=40.0, material=0):
+    body = bytearray(pane(b"pic1", name, x=x, y=y, width=width, height=height)[8:])
+    body = body.ljust(0x60, b"\0")
+    struct.pack_into("<H", body, 0x5C, material)
+    return section(b"pic1", bytes(body))
+
+
+def material(name, srt):
+    """one material with one texture map and one texture transform"""
+    body = name.encode().ljust(28, b"\0") + struct.pack("<I", 0x15) + bytes(12) + bytes(4) + struct.pack("<5f", *srt)
+    return section(b"mat1", struct.pack("<HHI", 1, 0, 16) + body)
+
+
+def curve(name, kind, target, keys):
+    """a bflan animating one Hermite curve of one pane (FLPA) or material (FLTS)"""
+    info = struct.pack("<BBBBHHI", 0, target, 2, 0, len(keys), 0, 12) + b"".join(struct.pack("<3f", *k) for k in keys)
+    tag = kind + struct.pack("<B3xI", 1, 12) + info
+    entry = name.encode().ljust(28, b"\0") + struct.pack("<BBHI", 1, 0, 0, 36) + tag
+    body = struct.pack("<HBBHHI", 0, 0, 0, 0, 1, 20) + struct.pack("<I", 24) + entry
+    pai = b"pai1" + struct.pack("<I", 8 + len(body)) + body
+    return b"FLAN\xff\xfe\x14\x00" + bytes(12) + pai
+
+
+def archive_of(files):
+    """a SARC of several files"""
+    names, nodes, data = b"", b"", b""
+    for i, (name, blob) in enumerate(files):
+        data += bytes(-len(data) % 16)
+        nodes += struct.pack("<IIII", i, 0x01000000 | len(names) // 4, len(data), len(data) + len(blob))
+        names += name.encode() + bytes(4 - len(name) % 4)
+        data += blob
+    tables = struct.pack("<4sHHI", b"SFAT", 0xC, len(files), 0x65) + nodes + struct.pack("<4sHH", b"SFNT", 8, 0) + names
+    start = (0x14 + len(tables) + 255) & ~255
+    head = struct.pack("<4sHHIII", b"SARC", 0x14, 0xFEFF, start + len(data), start, 0x100)
+    return (head + tables).ljust(start, b"\0") + data
+
+
+def member(archive, entry):
+    return next(archive[start:end] for name, _, start, end in ui.sarc_nodes(archive) if name == entry)
+
+
+def keys_of(blob):
+    at = blob.find(b"pai1") + 20 + 4 + 36 + 12 + 12
+    return [struct.unpack_from("<f", blob, at + 12 * i + 4)[0] for i in range((len(blob) - at) // 12)]
+
+
+def rest(layout_bytes, name):
+    at = next(at for at, tag, _ in ui.sections(layout_bytes) if tag == b"pic1" and ui.pane_name(layout_bytes, at) == name)
+    return struct.unpack_from("<ff", layout_bytes, at + 0x2C) + struct.unpack_from("<ff", layout_bytes, at + 0x4C)
+
+
+def transform(layout_bytes, name):
+    return struct.unpack_from("<5f", layout_bytes, ui.materials(layout_bytes)[name] + 48)
+
+
+def near(got, want):
+    assert len(got) == len(want) and all(abs(a - b) < 0.01 for a, b in zip(got, want)), (got, want)
+
+
+def reshaped():
+    """side room, coin bands, brick repeats, sliding bars, wipes and the world name's sweep"""
+    root, start, end = pane(b"pan1", "RootPane", width=1920.0), section(b"pas1", b""), section(b"pae1", b"")
+
+    def patch(name, parts, anim, aspect):
+        source = archive_of([("blyt/%s.bflyt" % name, layout([root, start] + parts + [end]))]
+                            + [("anim/%s_%d.bflan" % (name, i), a) for i, a in enumerate(anim)])
+        missing = []
+        out = ui.patch_archive(name, source, aspect, aspect, missing) or source
+        return (member(out, "blyt/%s.bflyt" % name),
+                [keys_of(member(out, "anim/%s_%d.bflan" % (name, i))) for i in range(len(anim))], missing)
+
+    for aspect in (43 / 18, 32 / 9):
+        canvas, k = float(round(1080 * aspect)), aspect / (16 / 9)
+        extra = canvas - 1920.0
+        page, (width,), missing = patch(
+            "FlowerCollection", [picture("P_BGL", 90.0, x=-930.0), picture("P_BGR", 90.0, x=930.0),
+                                 picture("P_BG", 1780.0), picture("P_Collar", 1780.0)],
+            [curve("P_BG", b"FLPA", 8, [(0, 1780.0, 0.0), (20, 1930.0, 0.0)])], aspect)
+        assert not missing
+        near([rest(page, "P_BG")[2], rest(page, "P_Collar")[2]], [1780.0 + extra] * 2)
+        near(width, [1780.0 + extra, 1930.0 + extra])
+        assert "UW_P_BGL" in read(page) and "UW_P_BGR" in read(page)
+
+        bar, (slide,), _ = patch("Result", [picture("P_ColorBarH00", 2100.0, x=2100.0)],
+                                 [curve("P_ColorBarH00", b"FLPA", 0, [(0, -2100.0, 0.0), (20, 0.0, 0.0)])], aspect)
+        near([rest(bar, "P_ColorBarH00")[0], rest(bar, "P_ColorBarH00")[2]], [2100.0 * k] * 2)
+        near(slide, [-2100.0 * k, 0.0])
+        assert -2100.0 * k + 2100.0 * k / 2 <= -canvas / 2, "a waiting bar stays off the canvas"
+
+        wipe, (sweep, push), _ = patch(
+            "WipeToLeft", [material("P_WipeToLeft", (1.0, 5.0, 90.0, -1.0, 1.0)),
+                           picture("P_Capture", 1920.0, x=700.0, height=1080.0),
+                           picture("P_WipeToLeft", 1920.0, height=1080.0)],
+            [curve("P_WipeToLeft", b"FLTS", 1, [(0, -6.0, 0.0), (60, 5.0, 0.0)]),
+             curve("P_Capture", b"FLPA", 0, [(0, -700.0, 0.0), (30, 0.0, 0.0)])], aspect)
+        near(sweep, [-6.0 * canvas / 1920.0, 5.0 * canvas / 1920.0])
+        near(push, [-700.0 * canvas / 1920.0, 0.0])
+        near(transform(wipe, "P_WipeToLeft"), [1.0, 5.0 * canvas / 1920.0, 90.0, -1.0, 1.0])
+
+        brick, _, missing = patch("QuizStart", [material("P_BG", (0.0, 0.0, 0.0, 2.0, 1.0)), picture("P_BG", 1920.0)],
+                                  [], aspect)
+        near(transform(brick, "P_BG"), [0.0, 0.0, 0.0, 2.0 * k, 1.0])
+
+        coins, _, missing = patch("AttractionResultClearCoin", [material("P_Coins", (0.0, 0.0, 0.0, 2.0, 1.0)),
+                                  picture("P_Light00", 128.0, height=1920.0), picture("P_Coins", 1920.0, height=1150.0)],
+                                  [], aspect)
+        near(rest(coins, "P_Light00")[2:], [128.0, 1920.0 * k])
+        near(rest(coins, "P_Coins")[2:], [1920.0 * k, 1150.0])
+        near(transform(coins, "P_Coins")[3:], [2.0 * k, 1.0])
+        assert "AttractionResultClearCoin/P_Line00" in missing
+
+        _, (band,), _ = patch("WorldName", [picture("P_BG", 1920.0, x=-960.0)],
+                              [curve("P_BG", b"FLPA", 8, [(0, 0.0, 0.0), (20, 1920.0, 0.0)])], aspect)
+        near(band, [0.0, 1920.0 * k])
+
+    # taller canvases: the upright wipes sweep and push the added height
+    for aspect in (4 / 3, 16 / 10):
+        f = round(1920 / aspect) / 1080.0
+        up, (sweep, push), _ = patch(
+            "WipeToUp", [material("P_WipeToUp", (1.0, 3.0, 0.0, 1.0, 1.0)),
+                         picture("P_Capture", 1920.0, y=-400.0, height=1080.0),
+                         picture("P_WipeToUp", 1920.0, height=1080.0)],
+            [curve("P_WipeToUp", b"FLTS", 1, [(0, -4.0, 0.0), (30, 3.0, 0.0)]),
+             curve("P_Capture", b"FLPA", 1, [(0, 0.0, 0.0), (30, -400.0, 0.0)])], aspect)
+        near(sweep, [-4.0 * f, 3.0 * f])
+        near(push, [0.0, -400.0 * f])
+        near([rest(up, "P_Capture")[1], transform(up, "P_WipeToUp")[1]], [-400.0 * f, 3.0 * f])
+
+
 def read(layout_bytes):
     found = {}
     for at, tag, _ in ui.sections(layout_bytes):
@@ -124,13 +253,13 @@ def bflan(entry_name, size_x, size_y):
     return b"FLAN\xff\xfe\x14\x00" + b"\0" * 12 + pai
 
 
-def animation_keys(blob, target):
+def animation_keys(blob, target, pane_name="W_Wipe"):
     pai = blob.find(b"pai1")
     count = struct.unpack_from("<H", blob, pai + 14)[0]
     table = struct.unpack_from("<I", blob, pai + 16)[0]
     for i in range(count):
         entry = pai + struct.unpack_from("<I", blob, pai + table + 4 * i)[0]
-        if bytes(blob[entry:entry + 28]).split(b"\0")[0] != b"W_Wipe":
+        if bytes(blob[entry:entry + 28]).split(b"\0")[0] != pane_name.encode():
             continue
         tags = blob[entry + 28]
         for j in range(tags):
@@ -168,12 +297,14 @@ def main():
     course_in = layout([pane(b"pan1", "RootPane", width=1920.0), start,
                         pane(b"pic1", "P_BG", width=1920.0), pane(b"pic1", "P_Ground", width=1920.0),
                         pane(b"pic1", "P_PtnJagStatic", width=1920.0), pane(b"pic1", "P_PtnJag", width=1920.0),
+                        pane(b"pic1", "P_PtnJagParty", width=1920.0),
                         pane(b"pan1", "N_ZankiInOut", x=-1180.0), pane(b"prt1", "L_BadgeReccomend", x=-900.0),
                         pane(b"txt1", "S_CourseName", x=-800.0), pane(b"txt1", "S_TrainingConditionName", x=-800.0), end])
     del missing[:]
     got = read(only_layout(ui.patch_archive("CourseIn", sarc("blyt/CourseIn.bflyt", course_in), 43 / 18, 12 / 5, missing),
                            "blyt/CourseIn.bflyt"))
     assert not missing
+    assert abs(got["P_PtnJagParty"][1] - 2592.0) < 0.01, "the party pattern takes the 12:5 background width too"
     assert "UW_N_ZankiInOut" not in got and got["N_ZankiInOut"][0] == -1180.0
 
     # a fade fills the new canvas; a screen with no table widens only full-width backdrops
@@ -253,6 +384,27 @@ def main():
         assert abs(full_open_w - full_open_h) < 1e-3
         changed_out = only_entry(out_arc, "anim/WipeCourseIn_Out.bflan")
         assert animation_keys(changed_out, 8) == [width] and animation_keys(changed_out, 9) == [height]
+    # The other round wipes (a lost life, badge challenges, a Wonder Flower) close on the player, wherever on the screen: the frame
+    # reaches past the far edge at every key, the opening starts wide, and one held on the player keeps its size.
+    keys = [(0.0, 27.0, -0.385), (45.0, 19.0, 0.0), (75.0, 19.0, 0.0), (120.0, 16.0, 0.0)]
+    for name, panes in ui.ROUND_WIPES.items():
+        if name == "WipeCourseIn":
+            continue
+        iris = layout([pane(b"pan1", "RootPane", width=1920.0), start] +
+                      [window(p, 16.0, 16.0, 240.0, 240.0, (8, 8, 8, 8)) for p in panes] + [end])
+        for aspect, background, tall in ((43 / 18, 12 / 5, 0), (32 / 9, 32 / 9, 0), (4 / 3, 4 / 3, 1), (16 / 10, 16 / 10, 1)):
+            for p in panes:
+                files = [("blyt/%s.bflyt" % name, iris), ("anim/%s_In.bflan" % name, bflan(p, keys, keys))]
+                out_arc = ui.patch_archive(name, sarc_many(files), aspect, background, [])
+                out_layout = only_layout(out_arc, "blyt/%s.bflyt" % name)
+                at = ui.find_window(out_layout, p)
+                side = struct.unpack_from("<4H", out_layout, at + 0x5C)
+                canvas = 1920.0 if tall else float(round(1080 * aspect))
+                got_x = animation_keys(only_entry(out_arc, "anim/%s_In.bflan" % name), 8, p)
+                assert len(set(side)) == 1 and side[0] * 240.0 >= canvas, name
+                opening = [k - 2 * side[0] for k in got_x]
+                factor = 1440.0 / 1080 if tall and aspect < 1.5 else 1200.0 / 1080 if tall else canvas / 1920.0
+                assert [round(o, 3) for o in opening] == [round(11.0 * factor, 3), 3.0, 3.0, 0.0], (name, opening)
     # Taller variants: the same round iris opening takes the taller axis (canvas_h / 1080), still covers the
     # whole tall canvas including the centre/edge margin, and the frame still closes over the taller edges.
     for aspect, canvas_h in ((4 / 3, 1440.0), (16 / 10, 1200.0)):
@@ -454,6 +606,17 @@ def main():
         assert names[names.index("UWS_S_All"):][:9] == ["UWS_S_All", "pas1", "S_All", "pas1", "UWI_S_All", "pas1",
                                                         "N_BG", "pae1", "pae1"]
 
+    # wide: GrandWorldMap's outlines, arrow and names stay on the widened map picture; the names keep their shape
+    for aspect, background in ((43 / 18, 12 / 5), (32 / 9, 32 / 9)):
+        factor = background / (16 / 9)
+        got = read_tall(only_layout(ui.patch_archive("GrandWorldMap", sarc("blyt/GrandWorldMap.bflyt", world),
+                                                     aspect, background, []), "blyt/GrandWorldMap.bflyt"))
+        assert abs(got["panes"]["P_GrandWorldMap"][2] - 1920.0 * factor) < 1e-3
+        assert abs(got["scales"]["N_Objects"][0] - factor) < 1e-6 and got["scales"]["N_Objects"][1] == 1.0
+        for label, x in (("L_WorldName00", -510.0), ("L_WorldName03", 652.0), ("L_WorldName07", -690.0)):
+            assert got["panes"][label][0] == x, label
+            assert abs(got["scales"][label][0] * factor - 1.0) < 1e-6 and got["scales"][label][1] == 1.0, label
+
     # both wide and both tall variants and the size table, from a folder
     with tempfile.TemporaryDirectory(prefix="wide-ui-") as tmp:
         romfs, target = Path(tmp) / "romfs", Path(tmp) / "wide_ui"
@@ -470,6 +633,7 @@ def main():
             grown = struct.unpack_from("<I", ui.decompress((target / variant / table_name).read_bytes()), 0x1A)[0]
             assert grown >= 1000 + len(made) - len(archive)
         assert (target / ui.STAMP).read_text().strip() == ui.VERSION
+    reshaped()
     print("PASS: wide UI canvas, backdrops, side anchors, size table and both variants")
 
 

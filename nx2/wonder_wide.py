@@ -41,6 +41,11 @@ def install(lifter, image, build_id):
         for pc, stage in ((0x801A67BC, 0), (0x801A6830, 1)):
             lifter.after[pc] = ("{ extern void hos_wonder_scene_size(Ctx *, int); "
                                 f"hos_wonder_scene_size(c, {stage}); }}")
+    # No dynamic resolution: the controller (0x800e8930) never finds the GPU over its budget, so the 3D keeps its full
+    # size and the two effects it drops first stay on (host/hos_main.c hos_wonder_full_resolution).
+    if image.word(0x800E8AE4) == 0xBD402682:
+        lifter.after[0x800E8AE4] = ("{ extern void hos_wonder_full_resolution(Ctx *); "
+                                    "hos_wonder_full_resolution(c); }")
     # Private tier spike, instruction sites scoped to the checked main build ID.
     for pc in (0x801DB790, 0x801DB860, 0x801DB894, 0x801DB950,
                0x803877F0, 0x8033AE20, 0x8033AF54, 0x8033B064,

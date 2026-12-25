@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 55
+#define MKWVK_API_VERSION 56
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -476,6 +476,10 @@ typedef struct MkwVkHost {
     /* Version 55: an Online Campaign session's present: how long ago the time was that its picture shows (it is shown that
        time and one same delay later: gpu/vk/present_pace.h shown), -1 without a session. */
     int64_t (*native_present_shows_ago_ns)(void);
+    /* Version 56 (Wondershot): where Window mode placed a layout quad, for the frosted plates that sample the frame behind
+       them (host/wonder_time_wide.c). cx, cy, width: the quad in layout units (centre origin, y up). A layout point (x, y)
+       lands at the picture's fraction (tx + x * sx, ty - y * sy), y down. */
+    void (*wonder_ui_placed)(float cx, float cy, float width, float tx, float sx, float ty, float sy);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

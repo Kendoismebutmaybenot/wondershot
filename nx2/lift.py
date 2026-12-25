@@ -15,7 +15,6 @@ Usage:  python -I nx2/lift.py [--exefs <dir>] [--work <dir>] [--write] [--max-fu
 """
 import argparse
 import collections
-import glob
 import json
 import os
 import struct
@@ -198,6 +197,8 @@ def main():
         wonder_wide.install(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""))
         import wonder_glyphs
         wonder_glyphs.install(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""))
+        import wonder_time   # (Wonder's update-counted code by game time)
+        wonder_time.install(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""))
         import oot_wide
         oot_wide.install(L, img)
         import oot_fov   # (the gameplay lens, before projection and culling are built)

@@ -44,7 +44,7 @@ VARIANTS = {
     "16x10": (16 / 10, 16 / 10),
 }
 STAMP = "version.txt"
-VERSION = "2"
+VERSION = "3"
 
 _HF = ("P_Header", "P_ColorLineH01", "P_ColorLineH02", "P_ColorLineH03", "P_Footer")
 _RESULT_BARS = tuple("P_ColorLine%s%02d" % (side, i) for side in "HF" for i in range(1, 5)) + \
@@ -64,7 +64,8 @@ WIDEN = {
     "CmnErrorBlurBG": ("P_CapUse",),
     "CmnOnUIBlurBg": ("P_CapUse", "P_Dot"),
     "ControlGuide": ("P_BG", "P_Header", "P_Footer"),
-    "CourseIn": ("P_BG", "P_Ground", "P_PtnJagStatic", "P_PtnJag"),
+    "CourseIn": ("P_BG", "P_Ground", "P_PtnJagStatic", "P_PtnJag",
+                 "P_PtnJagParty"),
     "CourseInWindow": ("P_CapUse",),
     "CourseList": ("P_PtnBGCourseList",) + _HF,
     "CourseMiddleDemo": ("P_Header", "P_HeaderFlash", "P_Footer", "P_FooterFlash"),
@@ -106,6 +107,7 @@ WIDEN = {
     "WipeWarp": ("P_Capture", "P_WipeToUp"),
     "WipeWonder": ("W_Wipe_00", "W_Wipe_01", "W_Wipe_02"),
     "WorldName": ("P_BG",),
+    "FlowerGetBlurBG": ("P_Ptn",),   # (its P_CapUse is widened as a capture)
 }
 # In a layout with no table of its own (the Switch 2 Edition's new screens), a picture or window that
 # already spans the canvas and is named as a backdrop is widened too.
@@ -154,7 +156,33 @@ ANCHOR = {
     "RaceTimer": (("N_All", 1),),
     "StaffCreditsDisplay": (("N_OverlapArea00", -1), ("N_Cap", -1), ("P_CapUse", -1),
                             ("N_OverlapArea01", 1), ("N_BestScore", 1)),
+    # the collection books' side tabs, at the edges of the wider page
+    "FlowerCollection": (("P_BGL", -1), ("P_BGR", 1)),
+    "WappenCollection": (("P_pict_01", 1), ("P_pict_02", -1)),
 }
+
+# Pages narrower than the canvas that must still reach its sides: they gain the added width itself.
+SIDE_ROOM = {"FlowerCollection": ("P_BG", "P_Collar"), "WappenCollection": ("P_BG", "P_Shadow")}
+# Bellabel Park's coin walls: bands widened by the background factor. The turned ones span the screen with
+# their height.
+_LINES = {"P_Line00": "h", "P_Line01": "w", "P_Line02": "w"}
+BANDS = {
+    "AttractionResultClearCoin": dict(_LINES, P_Coins="w", P_Light00="h", P_Light01="h", P_Light03="h",
+                                      P_Light04="h", P_LineBase01="w", P_LineBase01a="w", P_LineBase02="w",
+                                      P_LineBase02a="w"),
+    "AttractionResultClearJump": dict(P_Light00="h", P_Light01="h", P_Light02="h", P_Light03="h",
+                                      P_Line00="w", P_Line02="w", P_LineBase00="w", P_LineBase00a="w",
+                                      P_LineBase02="w", P_LineBase02a="w"),
+}
+# Brick-repeat textures are stretched with their pane unless the repeat grows too.
+BRICKS = {"AttractionResultClearCoin": ("P_Coins",), "QuizStart": ("P_BG",)}
+# Colour bars that wait off screen by their own width and slide in: a wider bar has to wait further out.
+_SIDE_BARS = tuple("P_ColorBar%s%02d" % (side, i) for side in "HF" for i in range(5))
+SLIDING_BARS = {"Result": _SIDE_BARS, "GetMotherSeed": _SIDE_BARS,
+                "AttractionResultHF": tuple("P_ColorBarH%02d" % i for i in list(range(10, 31)) + [42, 43])}
+# The directional wipes: (texture material that sweeps the edge across the screen, the picture it pushes).
+SIDE_WIPES = {"WipeToLeft": "P_WipeToLeft", "WipeToRight": "P_WipeToLeft"}
+UPRIGHT_WIPES = {"WipeToUp": "P_WipeToUp", "WipeToDown": "P_WipeToDown", "WipeWarp": "P_WipeToUp"}
 
 # Taller variants (4:3, 16:10): full-height backgrounds, captures, fades, wipes, patterns and 9-slice frames
 # that take the taller canvas's height. Each pane's height is multiplied by canvas_h / 1080; a pane held by
@@ -162,6 +190,7 @@ ANCHOR = {
 # Painted pictures and the patterns whose cells the stretch would visibly distort are in TALL_COVER instead.
 TALL_STRETCH = {
     "CmnOnUIBlurBg": ("P_Dot",),
+    "FlowerGetBlurBG": ("P_Ptn",),
     # the backdrop is the same check pattern in all states; only the state tint animates
     "ControlGuide": ("P_BG",),
     "FadeBlack": ("P_Fade",),
@@ -367,6 +396,100 @@ def widen_captures(layout, scale):
     for at, _, _, width in wide:
         struct.pack_into("<f", layout, at + 0x4C, width * scale)
     return {name for _, _, name, _ in wide}
+
+
+def materials(layout):
+    """{material name: offset} of the layout's mat1 section"""
+    for at, tag, _ in sections(layout):
+        if tag == b"mat1":
+            count = struct.unpack_from("<H", layout, at + 8)[0]
+            offsets = [at + struct.unpack_from("<I", layout, at + 12 + 4 * i)[0] for i in range(count)]
+            return {bytes(layout[o:o + 28]).split(b"\0")[0].decode("latin1"): o for o in offsets}
+    return {}
+
+
+def scale_texture(layout, material, field, factor):
+    """Multiplies one field (0 x, 1 y, 2 turn, 3 scale x, 4 scale y) of the material's first texture transform."""
+    flags = struct.unpack_from("<I", layout, material + 28)[0]
+    if flags >> 2 & 3:
+        at = material + 44 + 4 * (flags & 3) + 4 * field
+        struct.pack_into("<f", layout, at, struct.unpack_from("<f", layout, at)[0] * factor)
+
+
+def scale_float(layout, at, factor):
+    struct.pack_into("<f", layout, at, struct.unpack_from("<f", layout, at)[0] * factor)
+
+
+def reshape(name, layout, background, canvas, missing):
+    """The panes of a wide canvas that need more than the table's plain width change."""
+    pictures = {pane_name(layout, at): at for at, tag, _ in sections(layout) if tag == b"pic1"}
+    found = materials(layout)
+    wanted = set(SIDE_ROOM.get(name, ())) | set(BANDS.get(name, {})) | set(BRICKS.get(name, ()))
+    wanted |= set(SLIDING_BARS.get(name, ()))
+    if name in SIDE_WIPES:
+        wanted |= {SIDE_WIPES[name], "P_Capture"}
+    missing += ["%s/%s" % (name, p) for p in sorted(wanted - set(pictures))]
+    for pane in SIDE_ROOM.get(name, ()):
+        if pane in pictures:
+            at = pictures[pane] + 0x4C
+            struct.pack_into("<f", layout, at, struct.unpack_from("<f", layout, at)[0] + canvas - 1920.0)
+    for pane, axis in BANDS.get(name, {}).items():
+        if pane in pictures:
+            scale_float(layout, pictures[pane] + (0x4C if axis == "w" else 0x50), background)
+    for pane in BRICKS.get(name, ()):
+        if pane in pictures:
+            index = struct.unpack_from("<H", layout, pictures[pane] + 0x64)[0]
+            scale_texture(layout, list(found.values())[index], 3, background)
+    for pane in SLIDING_BARS.get(name, ()):
+        if pane in pictures:
+            scale_float(layout, pictures[pane] + 0x2C, background)
+    if name in SIDE_WIPES:
+        if "P_Capture" in pictures:
+            scale_float(layout, pictures["P_Capture"] + 0x2C, canvas / 1920.0)
+        if SIDE_WIPES[name] in found:
+            scale_texture(layout, found[SIDE_WIPES[name]], 1, canvas / 1920.0)
+
+
+def key_edits(name, background, canvas):
+    """{(pane or material, section, target): (factor, addend)} for the animations of a wide canvas."""
+    edits = {(p, b"FLPA", 0): (background, 0.0) for p in SLIDING_BARS.get(name, ())}
+    edits.update({(p, b"FLPA", 8): (1.0, canvas - 1920.0) for p in SIDE_ROOM.get(name, ())})
+    if name == "WorldName":
+        edits[("P_BG", b"FLPA", 8)] = (background, 0.0)   # (the band's width sweeps 0 to the screen's)
+    if name in SIDE_WIPES:
+        edits[("P_Capture", b"FLPA", 0)] = (canvas / 1920.0, 0.0)
+        edits[(SIDE_WIPES[name], b"FLTS", 1)] = (canvas / 1920.0, 0.0)
+    return edits
+
+
+def edit_keys(blob, edits):
+    """Applies key_edits to one bflan's Hermite curves (values and slopes)."""
+    pai = blob.find(b"pai1")
+    if pai < 0 or not edits:
+        return False
+    count = struct.unpack_from("<H", blob, pai + 14)[0]
+    table = struct.unpack_from("<I", blob, pai + 16)[0]
+    changed = False
+    for i in range(count):
+        entry = pai + struct.unpack_from("<I", blob, pai + table + 4 * i)[0]
+        pane = bytes(blob[entry:entry + 28]).split(b"\0")[0].decode("latin1")
+        for j in range(blob[entry + 28]):
+            tag = entry + struct.unpack_from("<I", blob, entry + 32 + 4 * j)[0]
+            if blob[entry + 29] == 2:
+                tag += 4
+            kind = bytes(blob[tag:tag + 4])
+            for k in range(blob[tag + 4]):
+                a = tag + struct.unpack_from("<I", blob, tag + 8 + 4 * k)[0]
+                edit = edits.get((pane, kind, blob[a + 1]))
+                if not edit or blob[a + 2] != 2:
+                    continue
+                keys = struct.unpack_from("<H", blob, a + 4)[0]
+                at = a + struct.unpack_from("<I", blob, a + 8)[0]
+                for q in range(keys):
+                    value, slope = struct.unpack_from("<ff", blob, at + q * 12 + 4)
+                    struct.pack_into("<ff", blob, at + q * 12 + 4, value * edit[0] + edit[1], slope * edit[0])
+                changed = True
+    return changed
 
 
 def widen_panes(name, layout, factor, missing, done=()):
@@ -600,6 +723,16 @@ def cover_world_map_objects(layout, factor):
             struct.pack_into("<f", layout, at + 0x2C, max(-limit, min(limit, x * factor)) / factor)
 
 
+def follow_world_map(layout, factor):
+    """Wide canvases: GrandWorldMap's outlines, arrow and world names move sideways with the widened map picture they
+    point at; the names (with their Wonder Seeds) keep their own width."""
+    for at, tag, _ in sections(layout):
+        if tag == b"pan1" and pane_name(layout, at) == "N_Objects":
+            scale_float(layout, at + 0x44, factor)
+        elif tag == b"prt1" and pane_name(layout, at).startswith("L_WorldName"):
+            scale_float(layout, at + 0x44, 1.0 / factor)
+
+
 def anchor_y(name, layout, shift, missing):
     """Each listed pane, with its children, under a new pane moved by +shift (top) or -shift (bottom)."""
     out = bytearray(layout)
@@ -643,7 +776,12 @@ def tall_scissors(layout, scale_y):
 # close to nothing. Scale that opening with the canvas (SizeX and SizeY by canvas/1920, keeping it round);
 # give the frame integer sides that put its closed outer edge at least WIPE_MARGIN canvases out from N_Pos,
 # so even an off-centre N_Pos never exposes the captured map beside the fractal frame.
+# The other round wipes close on the player (or a place on the map) the same way. Their frame reaches as far; only the
+# widest opening grows, so an opening held on the player keeps its size.
 WIPE_WINDOW = "W_Wipe"
+ROUND_WIPES = {"WipeCourseIn": (WIPE_WINDOW,), "Wipe": (WIPE_WINDOW,), "WipeMiss": (WIPE_WINDOW,),
+               "WipeBadgeChallenge": (WIPE_WINDOW,), "WipeParty": (WIPE_WINDOW,),
+               "WipePartyCouseIn": (WIPE_WINDOW,), "WipeWonder": ("W_Wipe_00", "W_Wipe_01", "W_Wipe_02")}
 WIPE_MARGIN = 1.25
 
 
@@ -655,13 +793,13 @@ def find_window(layout, name):
 
 
 def wipe_window_geometry(archive, name, canvas, height=None):
-    if name != "WipeCourseIn":
+    if name not in ROUND_WIPES:
         return None
     for entry, _, start, end in sarc_nodes(archive):
-        if entry != "blyt/WipeCourseIn.bflyt":
+        if entry != "blyt/%s.bflyt" % name:
             continue
         layout = archive[start:end]
-        at = find_window(layout, WIPE_WINDOW)
+        at = find_window(layout, ROUND_WIPES[name][0])   # (a layout's round windows are alike)
         if at is None:
             return None
         width, height_px = struct.unpack_from("<ff", layout, at + 0x4C)
@@ -680,20 +818,22 @@ def wipe_window_geometry(archive, name, canvas, height=None):
         offset_x = 2.0 * side - factor * (left + right)
         offset_y = 2.0 * side - factor * (top + bottom)
         return {"factor": factor, "side": side, "offset_x": offset_x, "offset_y": offset_y,
-                "width": width, "height": height_px}
+                "width": width, "height": height_px, "windows": ROUND_WIPES[name],
+                "whole": name == "WipeCourseIn"}
 
 
 def widen_wipe_window(old, layout, geom):
     if not geom:
         return
-    old_at, at = find_window(old, WIPE_WINDOW), find_window(layout, WIPE_WINDOW)
-    if old_at is None or at is None:
-        return
-    width, height = struct.unpack_from("<ff", old, old_at + 0x4C)
-    factor, side = geom["factor"], geom["side"]
-    struct.pack_into("<ff", layout, at + 0x4C,
-                     factor * width + geom["offset_x"], factor * height + geom["offset_y"])
-    struct.pack_into("<4H", layout, at + 0x5C, side, side, side, side)
+    for window in geom["windows"]:
+        old_at, at = find_window(old, window), find_window(layout, window)
+        if old_at is None or at is None:
+            continue
+        width, height = struct.unpack_from("<ff", old, old_at + 0x4C)
+        factor, side = geom["factor"], geom["side"]
+        struct.pack_into("<ff", layout, at + 0x4C,
+                         factor * width + geom["offset_x"], factor * height + geom["offset_y"])
+        struct.pack_into("<4H", layout, at + 0x5C, side, side, side, side)
 
 
 def widen_wipe_animation(blob, geom):
@@ -709,7 +849,7 @@ def widen_wipe_animation(blob, geom):
     changed = False
     for i in range(count):
         entry = pai + struct.unpack_from("<I", blob, pai + table + 4 * i)[0]
-        if bytes(blob[entry:entry + 28]).split(b"\0")[0] != WIPE_WINDOW.encode("latin1"):
+        if bytes(blob[entry:entry + 28]).split(b"\0")[0].decode("latin1") not in geom["windows"]:
             continue
         tags = blob[entry + 28]
         target_type = blob[entry + 29]
@@ -727,12 +867,15 @@ def widen_wipe_animation(blob, geom):
                     continue
                 keys = struct.unpack_from("<H", blob, a + 4)[0]
                 at = a + struct.unpack_from("<I", blob, a + 8)[0]
+                rest = geom["width"] if target == 8 else geom["height"]
+                widest = max(struct.unpack_from("<f", blob, at + q * 12 + 4)[0] for q in range(keys))
                 for q in range(keys):
                     value_off, slope_off = at + q * 12 + 4, at + q * 12 + 8
                     value = struct.unpack_from("<f", blob, value_off)[0]
                     slope = struct.unpack_from("<f", blob, slope_off)[0]
-                    struct.pack_into("<f", blob, value_off, value * factor + offsets[target])
-                    struct.pack_into("<f", blob, slope_off, slope * factor)
+                    grow = factor if geom["whole"] or value == widest else 1.0
+                    struct.pack_into("<f", blob, value_off, (value - rest) * grow + rest * factor + offsets[target])
+                    struct.pack_into("<f", blob, slope_off, slope * grow)
                 changed = True
     return changed
 
@@ -743,12 +886,14 @@ def patch_archive_tall(name, archive, aspect, missing):
     factor = canvas_h / 1080.0
     shift = (canvas_h - 1080.0) / 2.0
     wipe_geom = wipe_window_geometry(archive, name, canvas_w, canvas_h)
+    sweep = UPRIGHT_WIPES.get(name)
+    edits = {("P_Capture", b"FLPA", 1): (factor, 0.0), (sweep, b"FLTS", 1): (factor, 0.0)} if sweep else {}
     changed = {}
     for entry, _, start, end in sarc_nodes(archive):
-        if entry.startswith("anim/") and entry.endswith(".bflan") and wipe_geom:
+        if entry.startswith("anim/") and entry.endswith(".bflan") and (wipe_geom or edits):
             old = archive[start:end]
             blob = bytearray(old)
-            if widen_wipe_animation(blob, wipe_geom):
+            if (widen_wipe_animation(blob, wipe_geom) | edit_keys(blob, edits)):
                 changed[entry] = bytes(blob)
             continue
         if not entry.startswith("blyt/") or not entry.endswith(".bflyt"):
@@ -760,10 +905,16 @@ def patch_archive_tall(name, archive, aspect, missing):
         if entry == "blyt/%s.bflyt" % name:
             stretch_panes(name, layout, factor, shift, missing, captures)
             cover_panes(name, layout, factor, shift, missing, captures)
+            if sweep:
+                for at, tag, _ in sections(layout):
+                    if tag == b"pic1" and pane_name(layout, at) == "P_Capture":
+                        scale_float(layout, at + 0x30, factor)
+                if sweep in materials(layout):
+                    scale_texture(layout, materials(layout)[sweep], 1, factor)
             if name == "GrandWorldMap":
                 cover_world_map_objects(layout, factor)
             layout = anchor_y(name, layout, shift, missing)
-            if name == "WipeCourseIn":
+            if wipe_geom:
                 widen_wipe_window(old, layout, wipe_geom)
         layout = tall_scissors(layout, factor)
         if bytes(layout) != old:
@@ -776,12 +927,13 @@ def patch_archive(name, archive, aspect, background, missing):
         return patch_archive_tall(name, archive, aspect, missing)
     canvas = float(round(1080 * aspect))
     wipe_geom = wipe_window_geometry(archive, name, canvas)
+    edits = key_edits(name, background / (16 / 9), canvas)
     changed = {}
     for entry, _, start, end in sarc_nodes(archive):
-        if entry.startswith("anim/") and entry.endswith(".bflan") and wipe_geom:
+        if entry.startswith("anim/") and entry.endswith(".bflan") and (wipe_geom or edits):
             old = archive[start:end]
             blob = bytearray(old)
-            if widen_wipe_animation(blob, wipe_geom):
+            if (widen_wipe_animation(blob, wipe_geom) | edit_keys(blob, edits)):
                 changed[entry] = bytes(blob)
             continue
         if not entry.startswith("blyt/") or not entry.endswith(".bflyt"):
@@ -792,10 +944,13 @@ def patch_archive(name, archive, aspect, background, missing):
         captures = widen_captures(layout, canvas / 1920.0)
         if entry == "blyt/%s.bflyt" % name:
             widen_panes(name, layout, background / (16 / 9), missing, captures)
+            reshape(name, layout, background / (16 / 9), canvas, missing)
+            if name == "GrandWorldMap":
+                follow_world_map(layout, background / (16 / 9))
             if name == "Title":
                 widen_title(layout, (canvas - 1920.0) / 2, missing)
             layout = anchor(name, layout, (canvas - 1920.0) / 2, missing)
-            if name == "WipeCourseIn":
+            if wipe_geom:
                 widen_wipe_window(old, layout, wipe_geom)
         layout = widen_scissors(layout, canvas / 1920.0)
         if bytes(layout) != old:

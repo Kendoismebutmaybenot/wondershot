@@ -8,7 +8,8 @@
 ## Features
 
 - **[Online Campaign](#online-play) with rollback netcode**: two to four players on separate PCs play the campaign together with one shared camera. Your own character answers at once, at whatever frame rate each PC runs. Windows and Linux players can join each other, and guests' saves are never changed.
-- **High FPS** with an adjustable frame-rate cap. 240 FPS is tested; switch to 60 FPS if a level misbehaves.
+- **High FPS** with an adjustable frame-rate cap. Jumps, input windows, the camera and the game's timers keep their 60 FPS timing at higher frame rates. 240 FPS is tested; switch to 60 FPS if a level misbehaves.
+- **Full resolution**: the game's own dynamic resolution is off, so the 3D never drops below the resolution you choose.
 - **The game's own Local Wireless, online (experimental)**, for main campaign levels and Bellabel Park activities, with optional room codes. Choose private relay or a direct connection.
 - **Local multiplayer** for up to four players.
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
@@ -118,6 +119,7 @@ If minigames repeatedly show connection warnings above 60 FPS, try a 60 FPS cap.
 ## Credits
 
 - **[SuperWonders](https://github.com/vfjoo888/SuperWonders)** by vfjoo888: the Switch 1 high-FPS camera, keep-jump, and [Dolphin Kick counter fixes](https://github.com/vfjoo888/SuperWonders/commit/da6861d1b181f95135df37be2641d2e9539d37c1), adapted for Switch 2 Edition. SuperWonders, by vfjoo888 and BelmanteGu, is also the base for the **Moon Jump**, **Invincibility** and **99 Lives** cheats. Wondershot's HDR and [SMAA 1x](https://github.com/vfjoo888/SuperWonders/commit/9f13bc9dbd3631a3cee6dbcda0daab5ece9658ae) build on the Switch 1 implementation.
+- **[True Ultrawide & FPS](https://gamebanana.com/mods/757319)** by Jbuck7: a behavioural reference for the high-FPS timing and ultrawide corrections. Wondershot's own are written separately, and none of the mod's code or patches is included.
 - **[SMAA 1x Ultra](https://github.com/iryoku/smaa)** by Jorge Jimenez et al. supplies the reference blend-weight algorithm and lookup tables.
 - **[Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot)** by MagicBeanDev: the foundation for Wondershot's recompiler, runtime, and renderer. See the [original Longshot README](docs/LONGSHOT_README.md) and [third-party directory](third_party/) for the projects Longshot builds on.
 - **[RenoDX](https://github.com/clshortfuse/renodx):** inspiration for the HDR approach.

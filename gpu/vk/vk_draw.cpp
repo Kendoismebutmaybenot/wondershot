@@ -6177,6 +6177,14 @@ bool wonder_layout_box(const NvnState& s, const Program& p, WonderBox& b) {
         b.cy = b.y0 = b.y1 = t[7] / -t[5];
         return true;
     }
+    case 0xf71d3090df626f8aULL: {   // (a cached text shadow: its transform follows eight words of blur constants)
+        float t[8]{};
+        if (u.size < 0x20 + sizeof t || !ub_read(u.addr + 0x20, t, sizeof t)) return false;
+        constexpr float kText = 1.0079f;   // (the text programs' own scale)
+        b.cx = b.x0 = b.x1 = t[3] / kText;
+        b.cy = b.y0 = b.y1 = t[7] / (kText * 16.0f / 9.0f);
+        return true;
+    }
     default: break;
     }
     if (u.size < 0x220) return false;
@@ -6189,6 +6197,17 @@ bool wonder_layout_box(const NvnState& s, const Program& p, WonderBox& b) {
     return true;
 }
 
+// MkwVkHost.wonder_ui_placed for one draw: its layout quad, and the map its viewport (vx, vy, vw, vh, in a picture of
+// at's size) makes from layout units to fractions of the picture.
+static void wonder_report_placed(const NvnState& s, const Program& p, const Targets& at, float vx, float vy, float vw,
+                                 float vh) {
+    WonderBox box;
+    if (!wonder_layout_box(s, p, box) || !(box.x1 > box.x0)) return;
+    const float w = (float)at.width, h = (float)at.height;
+    host->wonder_ui_placed(box.cx, box.cy, box.x1 - box.x0, (vx + 0.5f * vw) / w, vw / (1920.0f * w), (vy + 0.5f * vh) / h,
+                           vh / (1080.0f * h));
+}
+
 // The card is one run from the picture frame to the map HUD. A crop/backing shader may
 // split that run into several passes to the same scene. Don't move the mask in its own target.
 struct WonderMapCard {
@@ -6198,6 +6217,47 @@ struct WonderMapCard {
     bool active = false;
 };
 TLS_OBJECT(wonder_map_card, WonderMapCard)
+
+// The kingdom map: its picture and the outlines on it fill the window, so each world name (its plate, text and Wonder
+// Seed, in that order) moves with the place it names. The plate opens a name; what comes before the first one (the
+// arrow) goes by its own place.
+struct WonderKingdomMap {
+    uint64_t frame = 0;
+    uint32_t target = 0;
+    bool named = false;
+    float x = 0, y = 0;   // (the name's plate, layout units)
+};
+TLS_OBJECT(wonder_kingdom_map, WonderKingdomMap)
+
+static bool wonder_kingdom_picture(const NvnState& s, const Program& p) {
+    if (code_key(p) != 0x443b1998ab8811c6ULL || !wonder_sampled_size(0, 1920, 1080)) return false;
+    float quad[2]{};
+    const auto& u = s.ubo[0][0];
+    return u.addr && u.size >= 0x220 && ub_read(u.addr + 0x210, quad, sizeof quad) && quad[0] == 1920.0f && quad[1] == 1080.0f;
+}
+
+static bool wonder_place_kingdom_map(const NvnState& s, const Program& p, uint64_t frame, uint32_t target, float w, float h,
+                                     float ui_scale, float& ui_x, float& ui_y, float& ui_left, float& ui_top) {
+    auto& map = wonder_kingdom_map();
+    const bool picture = wonder_kingdom_picture(s, p);
+    if (picture) map = {frame, target, false, 0.0f, 0.0f};
+    if (map.frame != frame || map.target != target) return false;
+    const bool outline = !map.named && (code_key(p) == 0xfc83575fd66091b9ULL || code_key(p) == 0xa023a0f885f649f0ULL);
+    if (picture || outline) {   // (two programs take turns as the outline blinks)
+        ui_x = ui_y = 1.0f, ui_left = ui_top = 0.0f;
+        return true;
+    }
+    WonderBox box;
+    if (!wonder_layout_box(s, p, box) || (box.x0 > 600.0f && box.y1 < -380.0f)) return false;   // (the Back prompt docks)
+    float m[8]{};
+    if (code_key(p) == 0x090a7e2988df84a8ULL && wonder_sampled_size(0, 48, 96) && ub_read(s.ubo[0][0].addr + 0x40, m, sizeof m))
+        map.named = true, map.x = m[3], map.y = m[7];
+    const float x = map.named ? map.x : box.cx, y = map.named ? map.y : box.cy;
+    ui_x = std::min(ui_scale, 1.0f), ui_y = std::min(1.0f / ui_scale, 1.0f);
+    ui_left = w * (1.0f - ui_x) * (0.5f + x / wonder_plan::kLayoutW);
+    ui_top = h * (1.0f - ui_y) * (0.5f - y / wonder_plan::kLayoutH);
+    return true;
+}
 
 // (private live-size spike) HOS_WONDER_DRAWLOG=<file>: on while the file's first byte is '1', read once a frame. The present also
 // logs the frame's passes then (vk_replay.cpp, with RX_VK_PASS_TRACE=1).
@@ -6265,31 +6325,46 @@ static void wonder_draw_log(const NvnState& s, const Targets& at, const Program&
 }
 
 // The map draws the counters as separate panes (unlike the course HUD). The first
-// 44x88 bar section at the canvas's left edge opens the group. Every bar segment,
-// icon and digit then uses one viewport. The course card and lower map prompts do not.
+// 44x88 bar section at the canvas's left edge opens the group, or a counter's icon: while
+// the group fades it slides in from above, and the bar is not drawn at first. Every bar
+// segment, icon and digit then uses one viewport. The course card and lower map prompts do not.
+static bool wonder_map_hud_opens(const float m[8]) {
+    const float x = m[3], y = m[7];
+    if (!(y > 474.0f && y < 530.0f)) return false;
+    if (wonder_sampled_size(0, 44, 88)) return x == -wonder_plan::kLayoutW * 0.5f;
+    if (std::abs(m[0] - 0.8f) > 0.001f || std::abs(m[5] - 0.8f) > 0.001f) return false;
+    if (wonder_sampled_size(0, 160, 160)) return std::abs(x + 892.0f) < 0.1f;   // Wonder Seeds
+    if (wonder_sampled_size(0, 80, 80)) return std::abs(x + 808.0f) < 0.1f || std::abs(x + 729.0f) < 0.1f;   // coins
+    if (wonder_sampled_size(0, 320, 320)) return std::abs(x + 632.4f) < 0.1f;   // lives
+    return wonder_sampled_size(0, 2, 2) && std::abs(x + 802.4f) < 0.1f;
+}
 bool wonder_map_hud(Pass& ps, const NvnState& s, const Program& p) {
     constexpr float kMapBarX = -wonder_plan::kLayoutW * 0.5f;
-    constexpr float kMapBarY = 475.0f;
     constexpr float kMapGroupRight = -580.0f;
-    constexpr float kMapGroupBottom = 360.0f, kMapGroupTop = 520.0f;   // (the panel and the two lock-count badges under it)
+    constexpr float kMapGroupBottom = 360.0f, kMapGroupTop = 530.0f;   // (the panel and the two lock-count badges under it)
     const auto& u = s.ubo[0][0];
     if (u.size >= 0x220 && (code_key(p) == 0x17eae0d5631a64d9ULL || code_key(p) == 0x76644328dc442686ULL ||
-                            code_key(p) == 0xd882b3cd96787bbaULL || code_key(p) == 0x46cbdd20fb67741aULL)) {
+                            code_key(p) == 0xd882b3cd96787bbaULL || code_key(p) == 0x46cbdd20fb67741aULL ||
+                            code_key(p) == 0xdb4df6bed55689e8ULL)) {   // (the lives icon while it fades)
         float m[8]{};
         if (!ub_read(u.addr + 0x40, m, sizeof m)) return false;
-        if (wonder_sampled_size(0, 44, 88) && m[3] == kMapBarX && m[7] == kMapBarY)
+        if (wonder_map_hud_opens(m))
             return ps.wonder_map_hud = true;
         return ps.wonder_map_hud && m[3] >= kMapBarX && m[3] <= kMapGroupRight &&
                m[7] >= kMapGroupBottom && m[7] <= kMapGroupTop;
     }
     // Glyph transforms here are pre-scaled by the font's basis; the measured
     // translations remain the same even for hidden (zero-scale) counters.
-    constexpr float kMapGlyphX = -600.0f, kMapGlyphYMin = 825.0f, kMapGlyphYMax = 860.0f;
-    if (ps.wonder_map_hud && u.size == 128 && (code_key(p) == 0x59d456a771f4bd6dULL || code_key(p) == 0xde55dda9ee11d53aULL ||
-                                               code_key(p) == 0xf5af8e0021111a48ULL || code_key(p) == 0x4ec3eb6f3380885fULL)) {
+    constexpr float kMapGlyphX = -600.0f, kMapGlyphYMin = 790.0f, kMapGlyphYMax = 915.0f;   // (831 at rest)
+    if (u.size == 128 && (code_key(p) == 0x59d456a771f4bd6dULL || code_key(p) == 0xde55dda9ee11d53aULL ||
+                          code_key(p) == 0xf5af8e0021111a48ULL || code_key(p) == 0x4ec3eb6f3380885fULL)) {
         float g[8]{};
         if (!ub_read(u.addr, g, sizeof g)) return false;
         const bool counters = g[3] <= kMapGlyphX && g[7] >= kMapGlyphYMin && g[7] <= kMapGlyphYMax;
+        // The Wonder Seed count is the group's first draw while its icon is still clear: it opens the group as well.
+        if (counters && std::abs(g[3] + 885.0f) < 0.6f && std::abs(g[0] - 0.804f) < 0.001f && std::abs(g[5] + 1.43f) < 0.01f)
+            ps.wonder_map_hud = true;
+        if (!ps.wonder_map_hud) return false;
         const bool lock_counts = std::abs(g[0]) > 0.5f && std::abs(g[5]) > 0.5f &&
                                  g[3] / g[0] > -930.0f && g[3] / g[0] < -760.0f &&
                                  g[7] / -g[5] > 380.0f && g[7] / -g[5] < 430.0f;
@@ -6447,7 +6522,14 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         ui_left = 0.0f;   // (its group is anchored at the wide canvas's left edge, as wide_ui's CourseIn panes are)
         ui_key += 7000.0f + 10.0f * intro_group;
     }
+    // (the bar's frosted glass reads the picture back between the group's draws: the pass after it goes on with the group)
+    static thread_local WonderPauseCursor map_group;
+    const bool map_target = ui_scale != 1.0f && !wide_fixed && at.n && at.color[0];
+    if (WonderBand menu; !mesh && (code_key(p) == 0xad0d9c6df3c43c99ULL || wonder_full_width_band(s, p, menu)))
+        ps.wonder_map_hud = false, map_group = {};   // (a menu's blurred or patterned backdrop: its title is not a counter)
+    if (map_target && map_group.target == at.color[0]->id && map_group.frame == texture_frame_no()) ps.wonder_map_hud = true;
     const bool map_hud = ui_scale != 1.0f && !wide_fixed && !top_left_hud && wonder_map_hud(ps, s, p);
+    if (map_target && ps.wonder_map_hud) map_group = {texture_frame_no(), at.color[0]->id, 0.0f};
     if (map_hud) {
         const auto plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
         ui_left = plan.map_hud_x;
@@ -6505,7 +6587,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     if (!mesh && ui_scale != 1.0f && !wide_fixed && !top_left_hud && !map_hud && !pause_layout && !ps.wonder_dock &&
         !ps.wonder_course_intro && wonder_native_ui_target(live_at)) {
         WonderBox prompt;
-        if (wonder_layout_box(s, p, prompt) && prompt.x0 > 600.0f && prompt.y1 < -380.0f) {
+        if (wonder_layout_box(s, p, prompt) && prompt.x0 > 540.0f && prompt.y1 < -380.0f) {
             const auto plan = wonder_plan::plan((float)live_at.width, (float)live_at.height);
             ui_left += plan.prompts_dx;
             ui_top += plan.footer_dy;
@@ -6560,6 +6642,13 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             }
         }
     }
+    if (!mesh && ui_scale != 1.0f && !wide_fixed && wonder_native_ui_target(live_at) && at.n && at.color[0]) {
+        const float w = (float)live_at.width, h = (float)live_at.height;
+        if (wonder_place_kingdom_map(s, p, texture_frame_no(), at.color[0]->id, w, h, ui_scale, ui_x, ui_y, ui_left, ui_top)) {
+            card_clip = false;
+            ui_key = 12000.0f + ui_x;
+        }
+    }
     // (private live-size spike: A4) The iris: four quadrants of 8 x 8 texels scaled to 1920 units each around its centre
     // (17eae0d5 sampling 8 x 8, model scale 240: the character select's and the course's), drawn in the layout. The layout's
     // viewport clipped them to the 16:9 canvas; their clip space now covers the whole window and each vertex keeps its place.
@@ -6593,6 +6682,10 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
     vy = vy * ui_y + ui_top;
     vw *= ui_x;
     vh *= ui_y;
+    // Every rule above moves a layout draw through this viewport: report where the quad went, so that a frosted plate
+    // samples the frame behind its own final place (host/wonder_time_wide.c). Changes nothing that is drawn.
+    if (live && ui_scale != 1.0f && !mesh && host->version >= 56 && host->wonder_ui_placed && wonder_native_ui_target(live_at))
+        wonder_report_placed(s, p, live_at, vx, vy, vw, vh);
     const bool expand_pause_clip = !widen && ui_shift < 0.0f && !top_left_hud && vx > 0.0f &&
                                    wonder_pause_clip_program(code_key(p));
     if (expand_pause_clip) {
@@ -7242,6 +7335,7 @@ void wonder_place_pause_controls(Pass& ps, const Targets& at) {
     const float controls_right = 0.5f * at.width - at.height * (368.0f / 1080.0f);
     const float padding = at.height * (16.0f / 1080.0f);
     ps.wonder_pause_left = std::min(0.0f, pane_right - controls_right - padding);
+    ps.wonder_hud_badge = false;   // the course HUD is behind the pause screen: its heart count belongs to the controls
     wonder_pause_cursor() = {texture_frame_no(), at.color[0] ? at.color[0]->id : 0, ps.wonder_pause_left};
 }
 } // namespace

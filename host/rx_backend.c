@@ -526,6 +526,7 @@ int nvn_output_preview_request(uint32_t width, uint32_t height);
 uint32_t hos_wonder_bandages(void);
 int64_t hos_vi_native_present_period_ns(void);
 int64_t hos_wonder_coop_shows_ago(void);
+void hos_wt_ui_placed(float cx, float cy, float width, float tx, float sx, float ty, float sy);
 
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
@@ -556,6 +557,7 @@ static const MkwVkHost vk_host = {
     host_wonder_aspect_set,   /* (version 52, Wondershot live aspect) */
     hos_vi_native_present_period_ns,   /* (version 53, clock budget of the current native present) */
     hos_wonder_coop_shows_ago,   /* (version 55, wonder_coop.c) */
+    hos_wt_ui_placed,   /* (version 56, Wondershot: Window-mode frosted plates, wonder_time_wide.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

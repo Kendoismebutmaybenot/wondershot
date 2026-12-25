@@ -2130,7 +2130,7 @@ static void wonder_aspect_commit(uint32_t w, uint32_t h, int window_mode) {
     }
     wonder_aspect_last_rewiden = rewiden;
     if (__atomic_load_n(&wonder_aspect_gen, __ATOMIC_RELAXED) != 0)   /* (a live change, not the boot call) */
-        hos_log("live: view widths %d of 6 rewiden (ratio %.4f -> %.4f, factor %.4f)",
+        hos_log("live: view widths %d of 8 rewiden (ratio %.4f -> %.4f, factor %.4f)",
                 rewiden, (double)was_ratio, (double)ratio, (double)hos_wonder_view_factor(ratio));
     else
         (void)rewiden;   /* (a build whose hos_log is compiled out, as the tests' fixture does) */
@@ -2756,8 +2756,8 @@ static int game_main(int argc, char **argv) {
                 (unsigned long long)(hos_image_end - IMAGE_BASE));
         return 1;
     }
-    void hos_rewind_begin(void), hos_vi_rewind_state(void), hos_crypto_rewind_state(void);
-    if (hos_coop_session() || getenv("HOS_COOP_LAB")) hos_rewind_begin(), hos_vi_rewind_state(), hos_crypto_rewind_state();   /* (wonder_rewind.c) */
+    void hos_rewind_begin(void), hos_vi_rewind_state(void), hos_crypto_rewind_state(void), hos_wonder_time_rewind_state(void), hos_wt_player_rewind_state(void);
+    if (hos_coop_session() || getenv("HOS_COOP_LAB")) hos_rewind_begin(), hos_vi_rewind_state(), hos_crypto_rewind_state(), hos_wonder_time_rewind_state(), hos_wt_player_rewind_state();   /* (wonder_rewind.c) */
     hos_mem_init(hos_image_end);
     uint32_t hos_output_size(int height);
     if (!strcmp(hos_main_build_id, "ec47e6f8846d2a7b6892e2682845c7255f7117ae")) {
@@ -3490,6 +3490,15 @@ void hos_wonder_scene_size(Ctx *c, int rounded) {
             memcpy(c->vreg[2], &h, 4);
         }
     }
+}
+
+/* After 0x800e8ae4: s2 is the frame's GPU budget, which the game's dynamic resolution controller compares the
+   measured GPU time with. Over it, it drops two effects, then lowers the 3D's scale. A budget no frame reaches keeps both
+   effects and the scale at 1; anything already lowered goes back up through the controller's own steps. */
+void hos_wonder_full_resolution(Ctx *c) {
+    const float budget = 1e6f;
+    a64_vset64(c->vreg[2], 0);
+    memcpy(c->vreg[2], &budget, 4);
 }
 
 void hos_wonder_aspect_window_rebuild(uint64_t want, int ok) {   /* (nvn_native.c: the picture rebuild's outcome) */

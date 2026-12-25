@@ -145,13 +145,15 @@ static inline float hos_wonder_view_factor(float ratio) {
 /* From the view constants of `was` (16:9: the shipped ones) to those of `ratio`: Window mode changes shape
    while the game runs. Returns how many changed. */
 static inline int hos_wonder_rewiden_view(uint8_t *image, size_t size, float was, float ratio) {
-    static const struct { size_t offset; uint32_t original; } sites[] = {
-        {0x2c72098, 0x41dc71c9},   /* 27.5556, the view's width */
-        {0x2c720f4, 0xc15c71c9},   /* -13.7778, its left edge from the middle */
-        {0x2c72234, 0x415c71c9},   /* 13.7778, its right edge */
-        {0x3aa0568, 0x41dc71c9},   /* the default view size, {27.5556, 15.5} twice */
-        {0x3aa0570, 0x41dc71c9},
-        {0x2c722f4, 0x41000002},   /* 8.000002, extra width per zoom step (4.5 * 16:9) */
+    static const struct { size_t offset; uint32_t original; float margin; } sites[] = {   /* value = (stock - margin) * factor + margin */
+        {0x2c72098, 0x41dc71c9, 0},   /* 27.5556, the view's width */
+        {0x2c720f4, 0xc15c71c9, 0},   /* -13.7778, its left edge from the middle */
+        {0x2c72234, 0x415c71c9, 0},   /* 13.7778, its right edge */
+        {0x3aa0568, 0x41dc71c9, 0},   /* the default view size, {27.5556, 15.5} twice */
+        {0x3aa0570, 0x41dc71c9, 0},
+        {0x2c722f4, 0x41000002, 0},   /* 8.000002, extra width per zoom step (4.5 * 16:9) */
+        {0x2c71d3c, 0xc18e38e5, -4.0f},   /* -(half width + 4): the zoom-out backdrop's left margin */
+        {0x2c71dec, 0x418e38e5, 4.0f},    /* half width + 4: its right margin */
     };
     const float from = hos_wonder_view_factor(was), factor = hos_wonder_view_factor(ratio);
     int widened = 0;
@@ -162,9 +164,10 @@ static inline int hos_wonder_rewiden_view(uint8_t *image, size_t size, float was
         if (size < sites[i].offset + sizeof found) continue;
         memcpy(&found, image + sites[i].offset, sizeof found);
         memcpy(&value, &sites[i].original, sizeof value);
-        const float held = value * from;
+        const float margin = sites[i].margin;
+        const float held = from == 1.0f ? value : (value - margin) * from + margin;
         if (memcmp(&found, &held, sizeof found)) continue;
-        value *= factor;
+        if (factor != 1.0f) value = (value - margin) * factor + margin;
         memcpy(image + sites[i].offset, &value, sizeof value);
         widened++;
     }
