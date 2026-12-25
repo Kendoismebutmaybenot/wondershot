@@ -1,9 +1,11 @@
 """GameBanana v11 client. All redirects pass the same checks as the initial URL."""
 import contextlib
+import errno
 import hashlib
 import html
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -13,7 +15,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from mod_archive import MAX_FILE, ModError, check
+from mod_archive import MAX_FILE, ModError, check, file_lock, regular
+from mod_http import open_file
 
 GAME = 18604
 SORTS = {"downloads": "MostDownloaded", "likes": "MostLiked", "new": "Newest", "updated": "Newest"}
@@ -73,6 +76,28 @@ class Redirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _strong_etag(value):
+    # Only a strong entity tag can authorize extending bytes from an earlier response.
+    return bool(value and len(value) <= 256 and re.fullmatch(r'"[!#-~]*"', value))
+
+
+def _regular_file(path):
+    if path.exists() or path.is_symlink():
+        regular(path)
+        check(path.is_file(), "Invalid download cache entry.")
+        return True
+    return False
+
+
+def _transfer_text(count, size, speed=0, title="Downloading"):
+    detail = f"{title}: {count / 1048576:.1f} / {size / 1048576:.1f} MiB"
+    if speed > 0 and count < size:
+        seconds = max(1, math.ceil((size-count) / speed))
+        rate = f"{speed / 1048576:.1f} MiB/s" if speed >= 1048576 else f"{speed / 1024:.1f} KiB/s"
+        detail += f" | {rate} | {seconds // 60}:{seconds % 60:02d} left"
+    return detail
+
+
 class Client:
     def __init__(self, cache, mods=()):
         self.cache = Path(cache).absolute() / "gamebanana"
@@ -120,17 +145,17 @@ class Client:
         if kind == "file":
             check(size and 0 < size <= MAX_FILE and re.fullmatch("[a-fA-F0-9]{32}", md5 or ""),
                   "Missing checksum or invalid download size.")
+            validate(url)
+            target = self.cache / (hashlib.sha256(url.encode()).hexdigest() + ".bin")
+            with file_lock(target, "This file is already downloading. Try again when it finishes."):
+                return self._file(url, target, size, md5.lower(), progress, validate)
         suffix = ".json" if kind == "api" else ".bin"
         if kind == "image":
             suffix = Path(urllib.parse.urlsplit(url).path).suffix.lower()
             check(suffix in (".jpg", ".jpeg", ".png", ".webp", ".gif"))
         target = self.cache / (hashlib.sha256(url.encode()).hexdigest() + suffix)
         if target.exists() and (kind == "image" or time.time() - target.stat().st_mtime < 600):   # (a picture never changes)
-            if kind != "file":
-                return target
-            with target.open("rb") as f:
-                if target.stat().st_size == size and hashlib.file_digest(f, "md5").hexdigest() == md5.lower():
-                    return target
+            return target
         opener = urllib.request.build_opener(Redirect(validate))
         for attempt in range(3):
             validate(url)
@@ -140,19 +165,14 @@ class Client:
                 with opener.open(request, timeout=TIMEOUT) as response, tempfile.NamedTemporaryFile(
                         dir=self.cache, delete=False) as out:
                     tmp = Path(out.name)
-                    digest, count = hashlib.md5(), 0
+                    count = 0
                     while chunk := response.read(128 << 10):
                         count += len(chunk)
                         check(count <= limit, "The download exceeded its size limit.")
                         out.write(chunk)
-                        digest.update(chunk)
-                        if progress:
-                            progress("download", count / size, "Downloading mod")
                     length = response.headers.get("Content-Length")
                     if (length and int(length) != count) or (size and count != size):
                         raise http.client.IncompleteRead(b"")
-                    if md5 and digest.hexdigest() != md5.lower():
-                        raise ModError("unsafe", "The download failed its checksum check.")
                 if kind == "api":
                     json.loads(tmp.read_bytes())
                 tmp.replace(target)
@@ -168,6 +188,140 @@ class Client:
             finally:
                 if tmp:
                     tmp.unlink(missing_ok=True)
+
+    def _file(self, url, target, size, md5, progress, validate):
+        def report(count, text):
+            if progress:
+                progress("download", count / size, text)
+
+        # Retained complete downloads are content-checked, not assumed fresh based on a clock.
+        if _regular_file(target) and target.stat().st_size == size:
+            with target.open("rb") as f:
+                if hashlib.file_digest(f, "md5").hexdigest() == md5:
+                    # An install prunes old cache entries before opening this file.
+                    target.touch()
+                    report(size, _transfer_text(size, size, title="Using verified download"))
+                    return target
+
+        # The OS lock held by fetch covers simultaneous Builders. These two private cache entries
+        # survive a killed/cancelled process, but never appear as installable files. prune() already
+        # expires gamebanana/tmp* after one day. Key by the expected contents as well as the URL.
+        base = "tmp-mod-" + target.stem + "-" + md5
+        part, meta = self.cache / (base + ".part"), self.cache / (base + ".etag")
+        def discard():
+            part.unlink(missing_ok=True)
+            meta.unlink(missing_ok=True)
+
+        def saved():
+            have_part = _regular_file(part)
+            have_meta = _regular_file(meta)
+            if have_part and have_meta and meta.stat().st_size <= 600 and 0 < part.stat().st_size <= size:
+                try:
+                    fields = meta.read_bytes().decode("ascii").splitlines()
+                    if len(fields) == 2 and re.fullmatch("[a-f0-9]{64}", fields[0]) and _strong_etag(fields[1]):
+                        return part.stat().st_size, *fields
+                except UnicodeError:
+                    pass
+            discard()
+            return 0, "", ""
+
+        opener = urllib.request.build_opener(Redirect(validate))
+        for attempt in range(3):
+            offset, old_url, old_tag = saved()
+            if offset == size:
+                with part.open("rb") as f:
+                    valid = hashlib.file_digest(f, "md5").hexdigest() == md5
+                if valid:
+                    part.replace(target)
+                    meta.unlink(missing_ok=True)
+                    report(size, _transfer_text(size, size, title="Download verified"))
+                    return target
+                discard()
+                offset = 0
+            headers = {"User-Agent": "Wondershot mod manager", "Accept-Encoding": "identity"}
+            if offset:
+                headers.update(Range=f"bytes={offset}-", **{"If-Range": old_tag})
+            report(offset, _transfer_text(offset, size, title="Resuming" if offset else "Connecting"))
+            try:
+                with open_file(url, headers, TIMEOUT, validate, opener) as response:
+                    final = response.geturl()
+                    validate(final)
+                    final_key = hashlib.sha256(final.encode()).hexdigest()
+                    tag = response.headers.get("ETag")
+                    check(response.headers.get("Content-Encoding", "identity").lower() == "identity",
+                          "The mod server returned an unexpected encoding.")
+                    if response.status == 206:
+                        # Revalidate identity, start AND end (including total). Never splice different mirrors.
+                        if not (offset and final_key == old_url and tag == old_tag and
+                                response.headers.get("Content-Range") == f"bytes {offset}-{size-1}/{size}"):
+                            discard()
+                            raise http.client.HTTPException("Invalid range response")
+                    elif response.status == 200 and not response.headers.get("Content-Range"):
+                        offset = 0  # Server ignored Range or content changed. Replace, don't append.
+                    else:
+                        discard()
+                        raise http.client.HTTPException("Unexpected download response")
+                    length = response.headers.get("Content-Length")
+                    if length is not None and (not length.isascii() or not length.isdigit() or len(length) > 19 or int(length) != size-offset):
+                        discard()
+                        raise http.client.HTTPException("Unexpected Content-Length")
+                    with part.open("r+b" if offset else "w+b") as out:
+                        if offset:
+                            digest = hashlib.file_digest(out, "md5")
+                            out.seek(offset)
+                        else:
+                            digest = hashlib.md5()
+                            # The partial was truncated before publishing a different identity. A killed write
+                            # can leave invalid metadata; saved() then safely starts over.
+                            if _strong_etag(tag):
+                                meta.write_text(final_key + "\n" + tag, encoding="ascii")
+                            else:
+                                meta.unlink(missing_ok=True)
+                        count = offset
+                        start = last = time.monotonic()
+                        protocol = getattr(response, "protocol", "HTTP/1.1")
+                        chunk_size = 64 << 10
+                        while data := response.read(chunk_size):
+                            count += len(data)
+                            check(count <= size, "The download exceeded its size limit.")
+                            out.write(data)
+                            digest.update(data)
+                            now = time.monotonic()
+                            elapsed = max(now-start, 0.000001)
+                            speed = (count-offset) / elapsed
+                            # Large buffers on fast links; smaller reads keep console/controller UI responsive
+                            # on slow links. JSON events, not network reads, run at most four times/second.
+                            chunk_size = min(256 << 10, max(16 << 10, int(speed * 0.1)))
+                            if now-last >= 0.25 and count < size:
+                                report(count, _transfer_text(count, size, speed) + f" | {protocol}")
+                                last = now
+                        if count != size:
+                            raise http.client.IncompleteRead(b"")
+                        check(digest.hexdigest() == md5, "The download failed its checksum check.")
+                part.replace(target)
+                meta.unlink(missing_ok=True)
+                report(size, _transfer_text(size, size, title="Download verified"))
+                return target
+            except ModError:
+                discard()
+                raise
+            except (OSError, http.client.HTTPException) as exc:
+                if isinstance(exc, urllib.error.HTTPError):
+                    exc.close()
+                    if exc.code == 404:
+                        discard()
+                        raise ModError("notfound", "GameBanana could not find this mod or file.") from exc
+                    if exc.code == 416:
+                        discard()
+                    elif 400 <= exc.code < 500 and exc.code != 408:
+                        raise ModError("network", f"GameBanana returned HTTP {exc.code}. Try again later.") from exc
+                elif getattr(exc, "errno", None) in (errno.ENOSPC, errno.EACCES, errno.EROFS, errno.EIO):
+                    raise
+                keep, _, _ = saved()
+                if attempt == 2:
+                    raise ModError("network", "GameBanana did not return a complete response. Try again.") from exc
+                report(keep, _transfer_text(keep, size, title="Connection interrupted; retrying"))
+                time.sleep(2**attempt)
 
     def api(self, path, **params):
         url = self.base + "/" + path

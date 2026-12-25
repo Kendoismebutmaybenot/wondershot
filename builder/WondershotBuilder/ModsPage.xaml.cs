@@ -987,7 +987,8 @@ public partial class ModsPage : UserControl
     void ShowProgress(Job now)
     {
         if (meter == null) return;
-        stageText!.Text = StageName(now.Stage);
+        var stage = StageName(now.Stage);
+        if (stageText!.Text != stage) stageText.Text = stage;
         progressText!.Text = now.Text;
         meter.Value = Math.Clamp(now.Fraction ?? 0, 0, 1);
         percentText!.Text = now.Fraction is { } f ? $"{Math.Floor(Math.Clamp(f, 0, 1) * 100 + 1e-9)}%" : "";
@@ -1021,7 +1022,7 @@ public partial class ModsPage : UserControl
                 var again = Make("Retry", "retryjob", () => Start(now), true, true);
                 primary = again;
                 Add(Box(Stack(Words(now.State == "cancelled" ? "Installing was stopped" : "The mod was not installed", 19, bold: true),
-                    Words(now.State == "cancelled" ? now.Stage == "install" ? "It was already being saved. Installed mods shows whether it is there." : "Nothing was changed." : error!.Message, margin: new Thickness(0, 8, 0, 14)),
+                    Words(now.State == "cancelled" ? now.Stage == "install" ? "It was already being saved. Installed mods shows whether it is there." : now.Stage == "download" ? "No mod was installed. Retry can resume the download if the server supports it." : "Nothing was changed." : error!.Message, margin: new Thickness(0, 8, 0, 14)),
                     Row(again, Make("Done", "done", CloseJob)))));
                 break;
         }

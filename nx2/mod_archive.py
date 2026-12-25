@@ -1,5 +1,6 @@
 """Validate a complete manifest before creating files. External readers only write to pipes."""
 import contextlib
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -8,6 +9,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import zipfile
 import zlib
 
@@ -30,6 +32,30 @@ class ModError(Exception):
 def check(ok, message="This archive contains unsafe paths or links."):
     if not ok:
         raise ModError("unsafe", message)
+
+
+@contextlib.contextmanager
+def file_lock(path, busy):
+    # The file can survive a killed process. The kernel releases its lock immediately.
+    key = hashlib.sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
+    with (Path(tempfile.gettempdir()) / ("wondershot-" + key + ".lock")).open("a+b") as f:
+        # The Builder asks for several things at once: wait for the others' turn.
+        end = time.monotonic() + float(os.environ.get("WONDERSHOT_LOCK_WAIT", 30))
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if time.monotonic() >= end:
+                    raise ModError("busy", busy) from exc
+                time.sleep(0.05)
+        yield
 
 
 def parts(name):

@@ -245,9 +245,12 @@ class ModsPage(QWidget):
                         callback(event)
                     elif event["event"] == "progress":
                         fraction = event.get("fraction")
-                        self.bar.setMaximum(0 if fraction is None else 100)
-                        self.bar.setValue(round(100 * (fraction or 0)))
-                        percent = "" if fraction is None else f" {fraction:.0%}"
+                        maximum = 0 if fraction is None else 100
+                        if self.bar.maximum() != maximum:
+                            self.bar.setMaximum(maximum)
+                        completed = int(100 * max(0, min(fraction or 0, 1)) + 1e-9)
+                        self.bar.setValue(completed)
+                        percent = "" if fraction is None else f" {completed}%"
                         self.message.setText(f"{event['stage'].title()}{percent} · {event['text']}")
                     else:
                         result = event

@@ -10,7 +10,7 @@ import tempfile
 import time
 
 import exefs_patches as host
-from mod_archive import ModError, check, extract, folder, manifest, parts, regular
+from mod_archive import ModError, check, extract, file_lock, folder, manifest, parts, regular
 from mod_gamebanana import stem
 
 ROOTS = ("romfs", "exefs", "cheats")
@@ -52,28 +52,8 @@ def atomic(path, data, before=None):
         tmp.unlink(missing_ok=True)
 
 
-@contextlib.contextmanager
 def lock(path):
-    # The file can survive a killed process. The kernel releases its lock immediately.
-    key = hashlib.sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
-    with (Path(tempfile.gettempdir()) / ("wondershot-" + key + ".lock")).open("a+b") as f:
-        # The Builder asks for several things at once: wait for the others' turn.
-        end = time.monotonic() + float(os.environ.get("WONDERSHOT_LOCK_WAIT", 30))
-        while True:
-            try:
-                if os.name == "nt":
-                    import msvcrt
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError as exc:
-                if time.monotonic() >= end:
-                    raise ModError("busy", BUSY) from exc
-                time.sleep(0.05)
-        yield
+    return file_lock(path, BUSY)
 
 
 def idle(install):
