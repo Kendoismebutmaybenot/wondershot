@@ -5,6 +5,9 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import tarfile
+import zipfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -57,6 +60,121 @@ class LauncherFixture(unittest.TestCase):
         binaries = ("wonder", "wonder_vk.so", "libSDL2-2.0.so.0") if wonder.LINUX else (wonder.EXE, wonder.VK)
         for name in (*binaries, "image.bin"):
             (out / name).touch()
+
+
+class ShippedManifestTests(unittest.TestCase):
+    """The root manifest is what the Windows Builder and Linux AppImage package."""
+
+    def setUp(self):
+        self.manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+
+    def test_settings_write_wondershot_ini_choices_and_defaults(self):
+        manifest = self.manifest
+        self.assertEqual(manifest["repo"], "Kendoismebutmaybenot/wondershot")
+        out = "{data}/Wondershot"
+        config, = [cfg for cfg in manifest["config"] if cfg["id"] == "main"]
+        self.assertEqual(config["format"], "ini")
+        self.assertEqual(config["file"][0]["path"], out + "/wonder_options.ini")
+
+        # These are the values the game reads, not frame rates in Hz or UI row numbers.
+        settings = {
+            "vsync": ("0", ("Auto", "On", "Off")),
+            "frame_rate_cap": ("0", ("60 FPS", "90 FPS", "120 FPS", "144 FPS",
+                                     "165 FPS", "240 FPS", "Uncapped")),
+            "wonder_fog": ("1", ("Off", "On")),
+            "wonder_bloom": ("1", ("Off", "On")),
+        }
+        for key, (default, labels) in settings.items():
+            with self.subTest(key=key):
+                row, = [r for r in manifest["settings"] if r["id"] == key]
+                self.assertEqual(row["defaults"], {key: default})
+                self.assertCountEqual([(choice["label"], choice["set"]) for choice in row["choices"]],
+                                      [(label, {key: str(index)}) for index, label in enumerate(labels)])
+
+    def test_mods_action_and_game_owned_discord(self):
+        manifest = self.manifest
+        self.assertIs(manifest["handles_discord_presence"], True)
+        action, = [a for a in manifest["actions"] if a["id"] == "mods"]
+        folders = manifest["folders"]
+        self.assertEqual(folders[action["open"]][0]["path"], folders["game"][0]["path"] + "/mods")
+
+    def test_runtime_requirements(self):
+        system = self.manifest["system"]
+        self.assertEqual(system["linux"]["glibc"], "2.35")
+        self.assertIn("Vulkan 1.3", system["minimum"]["gpu"])
+
+    def test_builders_package_the_root_manifest(self):
+        # Exercise the real archive writers without fetching or bundling either toolchain.
+        def load_script(path):
+            spec = importlib.util.spec_from_file_location(path.stem, path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        windows = load_script(ROOT / "scripts/wonder_builder_package.py")
+        linux = load_script(ROOT / "scripts/linux/wonder_appimage.py")
+        manifest = (ROOT / "recomplauncher.json").read_bytes()
+
+        class ToolchainStage(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            publish, folder = root / "publish", root / "WondershotBuilder"
+            publish.mkdir()
+            # Stop at the external toolchain step, after staging the Builder itself.
+            with patch.object(windows, "SOURCES", ()), patch.object(windows, "FILES", ()), \
+                    patch.object(windows.tools, "load", side_effect=ToolchainStage):
+                with self.assertRaises(ToolchainStage):
+                    windows.package(SimpleNamespace(out=folder, publish=publish))
+            archive = root / "windows.zip"
+            windows.make_zip(str(folder), str(archive))
+            with zipfile.ZipFile(archive) as z:
+                self.assertEqual(z.read(folder.name + "/recomplauncher.json"), manifest)
+
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w") as tar, \
+                    patch.object(linux, "verify", side_effect=ToolchainStage):
+                with self.assertRaises(ToolchainStage):
+                    linux.pack(tar, root, "test")
+            buffer.seek(0)
+            with tarfile.open(fileobj=buffer) as tar:
+                self.assertEqual(tar.extractfile("recomplauncher.json").read(), manifest)
+
+    def test_play_hands_off_to_the_game_on_both_platforms(self):
+        # Run the real CLI parser and playable() check with placeholders. Intercept only
+        # process handoff so this works without game data or either platform's executable.
+        start = self.manifest["start"]
+        self.assertEqual(start["opens"], "game")
+        self.assertEqual(start["args"][0], "--cli")
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp).resolve()
+            folder = self.manifest["folders"]["game"][0]["path"].replace("{data}", str(data))
+            out = Path(folder)
+            (out / "romfs").mkdir(parents=True)
+            for name in ("image.bin", "wonder.exe", "wonder_vk.dll", "wonder", "wonder_vk.so", "libSDL2-2.0.so.0"):
+                (out / name).touch()
+            args = [arg.replace("{data}", str(data)) for arg in start["args"][1:]]
+            for linux in (False, True):
+                exe = str(out / ("wonder" if linux else "wonder.exe"))
+                with self.subTest(linux=linux), patch.object(wonder, "LINUX", linux), \
+                        patch.object(wonder, "EXE", "wonder.exe"), patch.object(wonder, "VK", "wonder_vk.dll"), \
+                        patch("sys.argv", ["make_wonder.py", *args]), patch.object(wonder.os, "chdir") as chdir, \
+                        patch.object(wonder.os, "execve", side_effect=SystemExit(0)) as execve, \
+                        patch.object(wonder.subprocess, "call", return_value=0) as call:
+                    if linux:
+                        with self.assertRaises(SystemExit):
+                            wonder.main()
+                        chdir.assert_called_once_with(str(out))
+                        self.assertEqual(execve.call_args.args[:2], (exe, [exe]))
+                        self.assertEqual(execve.call_args.args[2]["RECOMPLAUNCHER"], "1")
+                        call.assert_not_called()
+                    else:
+                        self.assertEqual(wonder.main(), 0)
+                        self.assertEqual(call.call_args.args, ([exe],))
+                        self.assertEqual(call.call_args.kwargs["cwd"], str(out))
+                        self.assertEqual(call.call_args.kwargs["env"]["RECOMPLAUNCHER"], "1")
+                        execve.assert_not_called()
 
 
 class LauncherSetupTests(LauncherFixture):
