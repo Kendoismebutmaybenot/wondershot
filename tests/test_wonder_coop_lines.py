@@ -53,12 +53,14 @@ def main():
     start = menu.index("const char* coop_status()")
     status = re.findall(r'"((?:[^"\\]|\\.)+)"', menu[start:menu.index("bool coop_choosing()")])
     start = menu.index("std::string coop_input_about()")
-    about = re.findall(r'"((?:[^"\\]|\\.)+)"', menu[start:menu.index("template", start)])
-    assert len(status) > 12 and len(about) == 2
+    about = re.findall(r'"((?:[^"\\]|\\.)+)"', menu[start:menu.index("std::string coop_delay_about()")])
+    start = menu.index("std::string coop_delay_about()")
+    delay = re.findall(r'"((?:[^"\\]|\\.)+)"', menu[start:menu.index("const char* coop_delay_locked()", start)])
+    assert len(status) > 12 and len(about) == 3 and len(delay) == 2
     table = {}
     for a, b in re.findall(r'^    \{"((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\},$', (ROOT / "gpu/vk/menu_i18n.h").read_text(encoding="utf-8"), re.M):
         table.setdefault(a, []).append(b)
-    said = [(t, 3 if s in status else 2) for s in status + about for t in [s, *table.get(s, [])]]
+    said = [(t, 3 if s in status else 2) for s in status + about + delay for t in [s, *table.get(s, [])]]
     said += [("x" * 120, 3)]   # (one word longer than a row)
     with tempfile.TemporaryDirectory(prefix="coop-lines-") as temp:
         src, exe = Path(temp) / "t.cpp", Path(temp) / "t.exe"

@@ -829,6 +829,7 @@ static uint64_t read_at(Ctx *c, uint64_t id, int64_t off, uint64_t buf, uint64_t
         *oom = 1;
         return 0;
     }
+    hos_writing(GP(buf), (size_t)size);
     if (fh->morph) {
         if (off >= 0 && (uint64_t)off < fh->morph_size) {
             const size_t available = fh->morph_size - (size_t)off;

@@ -47,6 +47,7 @@ static void hos_log(const char *fmt, ...) { (void)fmt; }   /* (nn_libc.c logs it
 #define ENTRY_HOOK_SYM(sym) int entry_sym_##sym(Ctx *c)
 #define ENTRY_HOOK_SYM_FROM(sym, min) int entry_sym_##sym(Ctx *c)
 #define A64_POLL(c) ((void)(c))
+static inline void hos_writing(const void *p, size_t n) { (void)p, (void)n; }
 static inline void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? GP(a) : (void *)0; }
 '''
 

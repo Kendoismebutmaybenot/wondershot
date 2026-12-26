@@ -53,6 +53,21 @@ samples say, is not added: 4 of its 22 functions are in the list by their sample
 - Not yet: other areas (dungeons, the overworld's other places, fights), child Link in play, a play profile of the
   pieces, a build from scratch, and the build time and memory on fewer cores.
 
+## wonder_hot_funcs.txt: Wonder's hot list
+
+Wondershot's list, in the same form: `f_<guest address>` a line, no names and no code. `nx2/make_wonder.py` builds with it
+unless `A64_HOT_FUNCS` names another or `LONGSHOT_HOT_LIST=0` (none); it never uses `hot_funcs.txt`, which is another
+game's. The lift puts the listed functions in `code_hot.c` (the ones a patch edits stay in the numbered chunks:
+`nx2/guest_locals.py` `keep_out_of_hot`) and `nx2/split_hot.py` cuts it into the eight pieces built at `-O2`.
+
+Made by `scripts/wonder_hot_list.py` from all-thread samples (`HOS_SAMPLE_ALL`) of game version ec47e6f8 on Windows 11:
+a course with two players, twice (with and without drawing), and Bellabel Park while it loads. The functions covering 95 %
+of the game threads' own time in lifted code, taken by samples per byte of lifted C (4,196 functions), then their direct
+callees of 3 kB of C or less: 6,892 functions, 50 MB of C, of which the lift leaves 37 patched ones out. A list made from one
+course run covers about 80 % of another run of the same course, and about 75 % of the park load.
+
+Not sampled yet: the world map, a castle and a boss, a Wonder Effect, water, four players, and play in Bellabel Park itself.
+
 ## longshot_vk.profdata.xz: the renderer's
 
 The Vulkan back end's play profile (nx2/build.py `RX_VK_PGO`; docs/dev/developing.md, "Record the renderer's play profile"),

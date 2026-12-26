@@ -19,6 +19,8 @@ typedef int SRWLOCK;
 #define SRWLOCK_INIT 0
 #define AcquireSRWLockExclusive(l) (void)(l)
 #define ReleaseSRWLockExclusive(l) (void)(l)
+#define AcquireSRWLockShared(l) (void)(l)
+#define ReleaseSRWLockShared(l) (void)(l)
 typedef struct { uint64_t gpu, serial; } nvn_tex;
 typedef struct { uint8_t level; } nvn_view;
 typedef struct { float lod; } nvn_samp_par;
@@ -62,6 +64,19 @@ static void step(int many) {   /* a tick of the game */
 int main(void) {
     static struct { char slot[sizeof slot], have[sizeof have]; int alive[SERIALS]; } was[8];
     reg_pool(0, IDS), reg_pool(1, IDS);
+    /* own_copy: all of both arrays and nothing beside them; an array grown, the old one is no longer claimed */
+    for (int i = 0; i < 2; i++) {
+        const char *a = (const char *)reg_now[i], *end = a + IDS * sizeof(reg_was);
+        assert(hos_nvn_own_copy(a, 1) && hos_nvn_own_copy(end - 8, 8) && hos_nvn_own_copy(a, IDS * sizeof(reg_was)));
+        assert(!hos_nvn_own_copy(end - 7, 8) && !hos_nvn_own_copy(end, 1) && !hos_nvn_own_copy(a - 1, 1) && !hos_nvn_own_copy(a, SIZE_MAX));
+    }
+    {
+        int local = 0;
+        assert(!hos_nvn_own_copy(&local, sizeof local) && !hos_nvn_own_copy(NULL, 1));
+        const void *old = reg_now[0];
+        reg_pool(0, IDS * 1000);   /* (too big to stay where it was) */
+        assert(old != reg_now[0] && !hos_nvn_own_copy(old, 1) && hos_nvn_own_copy(reg_now[0] + IDS * 1000 - 1, sizeof(reg_was)));
+    }
     step(IDS * 40);   /* (every slot had something, which is what there is to go back to) */
     uint32_t tick = 100;
     for (int round = 0; round < 60; round++) {

@@ -290,6 +290,7 @@
 "Original"
 "Passes"
 "Pipelines"
+"Rollback (experimental)"
 "Ultra (16GB+)"
 "Volume"
 "Write-backs"
@@ -309,6 +310,7 @@
 "Original"
 "Passes"
 "Pipelines"
+"Rollback (experimental)"
 "Ultra (16GB+)"
 "Write-backs"
 
@@ -327,6 +329,7 @@
 "Original"
 "Passes"
 "Pipelines"
+"Rollback (experimental)"
 "Ultra (16GB+)"
 "Write-backs"
 
@@ -523,6 +526,7 @@
 "Online"
 "Original"
 "Pipelines"
+"Rollback (experimental)"
 "Ultra (16GB+)"
 "Volume"
 

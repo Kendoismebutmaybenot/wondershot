@@ -111,14 +111,16 @@ void host_mark_written(const void* p, uint64_t n) {
         __atomic_store_n(&marks[q], 1, __ATOMIC_RELEASE);
 }
 void host_free_pages(uint32_t* pages) { std::free(pages); }
+void host_mark_older(const void* p) { host_mark_written(p, 1); }
 struct Host {
     uint8_t* (*gpu_ptr)(uint64_t gpu, uint64_t* avail);
     int64_t (*collect_written)(uint32_t** pages);
     void (*free_pages)(uint32_t* pages);
     void (*mark_written)(const void* p, uint64_t n);
     int64_t (*collect_written_in)(const uint64_t (*ranges)[2], int n, uint32_t** pages);
+    void (*mark_older)(const void* p);
 };
-const Host host_fns{host_gpu_ptr, host_collect_written, host_free_pages, host_mark_written, host_collect_written_in};
+const Host host_fns{host_gpu_ptr, host_collect_written, host_free_pages, host_mark_written, host_collect_written_in, host_mark_older};
 const Host* host = &host_fns;
 // (stand-ins for the rest of vk_memory.cpp the two functions use)
 uint32_t gen_now = 1;
@@ -129,6 +131,12 @@ void stamp_page(uint64_t p, uint32_t g) {
 }
 const std::vector<std::pair<uint64_t, uint64_t>> captured{{8 << kPageShift, 16 << kPageShift}};   // (pages 8-15)
 const std::vector<std::pair<uint64_t, uint64_t>>& capture_ranges_merged() { return captured; }
+std::vector<std::pair<uint64_t, uint64_t>> scanned_ranges;
+bool scan_since_collect = false;
+std::vector<std::pair<uint32_t, uint64_t>> older_found;
+constexpr uint32_t kOlderMark = 1u << 31;
+std::mutex scanned_mu;
+std::vector<std::pair<uint64_t, std::vector<uint32_t>>> scanned_unqueued;
 void cap_view_bump() {}
 void shadow_written_collected(const uint32_t*, int64_t) {}
 uint32_t early_check_collect_begin() { return 0; }   // (RX_VK_LOG_EARLY_CHECK off)
@@ -152,7 +160,7 @@ void run(Enter e, const char* when) {
             CHECK(step_cv.wait_for(lk, std::chrono::seconds(20), [] { return step >= 1; }));
         }
         uint32_t* pages = nullptr;
-        const int64_t n = capture_scan(captured, &pages);
+        const int64_t n = capture_scan(captured, &pages, 1);
         if (n > 0) got.assign(pages, pages + n);
         if (pages) host_free_pages(pages);
         std::lock_guard lk(step_mu);

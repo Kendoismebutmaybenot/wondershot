@@ -247,12 +247,19 @@ static void ws_update(Ctx *c, uint64_t actor, uint32_t number, uint32_t slot, ui
     told[slot] = n;
 }
 
+/* (online co-op's previews, wonder_coop.c) how often a level's player, and a world map's, was updated */
+static uint32_t ws_level_updates, ws_map_updates;
+void hos_wonder_second_seen(uint32_t *level, uint32_t *map) {
+    *level = __atomic_load_n(&ws_level_updates, __ATOMIC_RELAXED), *map = __atomic_load_n(&ws_map_updates, __ATOMIC_RELAXED);
+}
+
 /* PlayerComponent::calc (f_802ecb20), each player's every update. A paused game keeps what was last seen */
 void hos_wonder_second_tick(Ctx *c, uint64_t player, uint64_t module, uint64_t manager_global) {
     if (!player || strcmp(hos_main_build_id, WONDER_CHEAT_BUILD_ID)) return;
     const uint64_t actor = recomp_load64(c, player + 0x10);
     const uint32_t number = (uint32_t)recomp_load32(c, player + 0xc8);
     if (number >= WS_PLAYERS || ws_component(c, actor, 0x24) != player) return;
+    __atomic_add_fetch(&ws_level_updates, 1, __ATOMIC_RELAXED);
     if (hos_wonder_online_now()) { ws_online(c, number, (uint32_t)recomp_load32(c, player + 0xd0), manager_global); return; }
     uint64_t models[WS_MODELS];
     const int n = ws_gather_forms(c, actor, module, models);
@@ -266,6 +273,7 @@ void hos_wonder_second_map_tick(Ctx *c, uint64_t control, uint64_t module, uint6
     const uint32_t number = (uint32_t)recomp_load32(c, control + 0xc8), character = (uint32_t)recomp_load32(c, control + 0xd0);
     if (number >= WS_PLAYERS || character > 12u || ws_component(c, actor, 0x25) != control ||
         !ws_class(c, control, 0x108, module + 0x802f00b0ULL)) return;
+    __atomic_add_fetch(&ws_map_updates, 1, __ATOMIC_RELAXED);
     if (hos_wonder_online_now()) { ws_online(c, number, character, manager_global); return; }
     uint64_t models[WS_MODELS];
     const int n = ws_gather_forms(c, actor, module, models);

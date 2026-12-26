@@ -27,13 +27,13 @@ def check_source():
                    "if (!flush_record(f, cmd)) continue;",
                    "f.t->last_value = std::max(f.t->last_value, rec_value);",
                    "f.only_untouched = true;",
-                   "!drawn_writeback::may_write(was.data(), was.size(), t.written_back_hash)",
+                   "!drawn_writeback::may_write(whole.data(), whole.size(), t.written_back_hash)",
                    "all &= drawn_writeback::swap_words(p, from + at, to + at, (size_t)k, went ? went + at : nullptr, only ? only + at : nullptr) == 0;",
-                   "same &= guest_swap(p.gpu, was.data() + (p.gpu - t.gpu), staged.data() + p.at, p.n, went.data() + p.at);",
-                   "guest_swap(p.gpu, staged.data() + p.at, was.data() + (p.gpu - t.gpu), p.n, nullptr, went.data() + p.at);",
-                   "f.written_hash = drawn_writeback::hash(again.data(), again.size());",
+                   "same = guest_swap(t.gpu, whole.data(), staged.data(), staged.size(), went.data()) && !memory_marked(t.gpu, t.guest_size);",
+                   "if (!same) guest_swap(t.gpu, staged.data(), whole.data(), staged.size(), nullptr, went.data());",
+                   "if (same) f.written_hash = drawn_writeback::hash(staged.data(), staged.size());",
                    "f.t->written_back_hash = f.written_hash;",
-                   "    frame_no++;\n    drawn_writeback_frame();",
+                   "    frame_no++;\n    {\n        WrittenBack back;\n        drawn_writeback_frame(back);\n    }",
                    "f.t->written_back_for = f.t->last_written;"):
         if needle not in src:
             raise SystemExit("vk_texture.cpp no longer has: " + needle)

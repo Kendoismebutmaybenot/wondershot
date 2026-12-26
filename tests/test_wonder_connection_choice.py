@@ -135,6 +135,7 @@ void hos_looks_mine(WonderLook *l) { (void)l; }
 void hos_looks_session(const WonderLook *l, int n) { (void)l, (void)n; }
 int wcn_on(void) { return 0; }
 void wcn_start(const WcLink *l, uint32_t i, int s, uint8_t p, int d, int g) { (void)l, (void)i, (void)s, (void)p, (void)d, (void)g; }
+void wcn_floor(int d) { (void)d; }
 unsigned wcs_pack(const char *f, uint8_t *o, unsigned n) { (void)f, (void)o, (void)n; return 0; }
 int wcs_unpack(const char *f, const uint8_t *b, unsigned n) { (void)f, (void)b, (void)n; return 0; }
 uint64_t wcs_sum(const char *f) { (void)f; return 0; }

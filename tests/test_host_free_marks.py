@@ -65,6 +65,7 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
 }
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
+static inline void hos_writing(const void *p, size_t n) { (void)p, (void)n; }
 @HELPERS@
 extern const uint64_t hos_image_base, hos_image_end;
 int hos_commit(uint64_t addr, uint64_t size);

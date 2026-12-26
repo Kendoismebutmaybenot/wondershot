@@ -106,6 +106,7 @@ uint64_t hos_sys_alloc(uint64_t size, uint64_t align) {
     }
     sys_next = a + size;
     UNLOCK();
+    hos_writing(GP(a), size);
     memset(GP(a), 0, size);
     HOS_WRITTEN(GP(a), size);
     return a;
@@ -407,6 +408,7 @@ HLE(_ZN2nn2os17SetMemoryHeapSizeEm) {
         return;
     }
     if (size < hos_heap_size) {
+        hos_writing(GP(HOS_HEAP_BASE + size), hos_heap_size - size);
         memset(GP(HOS_HEAP_BASE + size), 0, hos_heap_size - size);
         HOS_WRITTEN(GP(HOS_HEAP_BASE + size), hos_heap_size - size);
     }
@@ -571,6 +573,7 @@ HLE(_ZN2nn2os19AllocateMemoryPagesEmm) {
            ones zeroed; FreeMemoryPages decommits. */
         hos_commit(a, n);
     } else if (zero_all || end > (1ULL << 32) || end < a) {
+        hos_writing(GP(a), n);
         memset(GP(a), 0, n);
     } else {
         uint64_t runs[64][2];
@@ -591,9 +594,11 @@ HLE(_ZN2nn2os19AllocateMemoryPagesEmm) {
         }
         if (in_run && nruns < 64) runs[nruns++][1] = end;
         UNLOCK();
-        if (overflow) memset(GP(a), 0, n);
-        else
-            for (int i = 0; i < nruns; i++) memset(GP(runs[i][0]), 0, runs[i][1] - runs[i][0]);
+        if (overflow) nruns = 1, runs[0][0] = a, runs[0][1] = a + n;
+        for (int i = 0; i < nruns; i++) {
+            hos_writing(GP(runs[i][0]), runs[i][1] - runs[i][0]);
+            memset(GP(runs[i][0]), 0, runs[i][1] - runs[i][0]);
+        }
     }
     HOS_WRITTEN(GP(a), n);
     hos_output_page_change_end();

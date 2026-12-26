@@ -170,6 +170,7 @@ int nvn_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
         const uint64_t k = nvn_gpu_contiguous(gpu, n);
         uint8_t *d = k ? nvn_gpu_host(gpu) : NULL;
         if (!d) return 0;
+        hos_writing(d, (size_t)k);
         memcpy(d, s, k);
         HOS_WRITTEN(d, (size_t)k);
         s += k, gpu += k, n -= k;
@@ -782,6 +783,27 @@ static void reg_rewind(uint32_t tick, int back) {   /* (as hos_nvn_rewind) */
     }
     reg_noted = to;
 }
+/* (vk_api.h own_copy) Whether [p, p+n) is inside the registrations kept here, which reg_rewind hands the renderer: our own
+   memory, so it need not ask the system whether it can read them (VirtualQuery walks the whole array's pages each time, 1.6 ms
+   of a go back). HOS_DESC_FAST=0: not said, and the renderer asks, as before */
+int hos_nvn_own_copy(const void *p, size_t n) {
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("HOS_DESC_FAST");
+        off = e && !strcmp(e, "0");
+    }
+    if (off) return 0;
+    const uintptr_t q = (uintptr_t)p;
+    int ours = 0;
+    AcquireSRWLockShared(&reg_lock);   /* (reg_pool frees an array under it) */
+    for (int i = 0; i < 2 && !ours; i++) {
+        const uintptr_t a = (uintptr_t)reg_now[i];
+        const size_t size = (size_t)reg_count[i] * sizeof(reg_was);
+        ours = a && q >= a && q - a <= size && n <= size - (q - a);
+    }
+    ReleaseSRWLockShared(&reg_lock);
+    return ours;
+}
 
 /* ---- descriptor pools ---- */
 NV(nvnTexturePoolInitialize) {
@@ -1014,13 +1036,28 @@ static int wonder_range_cmp(const void *a, const void *b) {
     const struct wonder_arena_live *x = a, *y = b;
     return x->lo < y->lo ? -1 : x->lo > y->lo;
 }
+/* HOS_ARENA_SORTED=0: the list in the order it came, sorted anew for every union, as before. Otherwise it is kept in order of
+   the ranges' starts as textures come and go, and a union is one pass over it (the sorting took 0.7 ms a tick). The union is
+   the same: ranges with one start may stand in any order */
+static int wonder_arena_sorted(void) {   /* (wonder_arena_lock held) */
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("HOS_ARENA_SORTED");
+        on = !e || strcmp(e, "0");
+    }
+    return on;
+}
 /* The union of the live textures' arena byte ranges (the same measure as the peak), not the aliased sum: two textures
    may overlap in the pool and the sum can exceed the arena's capacity. Caller holds wonder_arena_lock. */
 static uint64_t wonder_arena_union_locked(void) {
-    static struct wonder_arena_live sorted[WONDER_ARENA_LIVE];
+    static struct wonder_arena_live copy[WONDER_ARENA_LIVE];
     const int n = wonder_arena_live_n;
-    memcpy(sorted, wonder_arena_live, (size_t)n * sizeof *sorted);
-    qsort(sorted, (size_t)n, sizeof *sorted, wonder_range_cmp);
+    const struct wonder_arena_live *sorted = wonder_arena_live;
+    if (!wonder_arena_sorted()) {
+        memcpy(copy, wonder_arena_live, (size_t)n * sizeof *copy);
+        qsort(copy, (size_t)n, sizeof *copy, wonder_range_cmp);
+        sorted = copy;
+    }
     uint64_t total = 0, at = 0;
     for (int i = 0; i < n; i++) {
         const uint64_t a = sorted[i].lo > at ? sorted[i].lo : at;
@@ -1032,7 +1069,9 @@ static void wonder_arena_use_del_locked(const nvn_tex *o) {
     for (int i = 0; i < wonder_arena_live_n; i++)
         if (wonder_arena_live[i].t == o) {
             wonder_arena_live_sum -= wonder_arena_live[i].hi - wonder_arena_live[i].lo;
-            wonder_arena_live[i] = wonder_arena_live[--wonder_arena_live_n];
+            wonder_arena_live_n--;
+            if (wonder_arena_sorted()) memmove(&wonder_arena_live[i], &wonder_arena_live[i + 1], (size_t)(wonder_arena_live_n - i) * sizeof *wonder_arena_live);
+            else wonder_arena_live[i] = wonder_arena_live[wonder_arena_live_n];
             return;
         }
 }
@@ -1053,7 +1092,17 @@ static void wonder_arena_use_add(const nvn_tex *o) {
     AcquireSRWLockExclusive(&wonder_arena_lock);
     wonder_arena_use_del_locked(o);
     if (wonder_arena_live_n < WONDER_ARENA_LIVE) {
-        wonder_arena_live[wonder_arena_live_n++] = (struct wonder_arena_live){o, lo, hi};
+        int at = wonder_arena_live_n;
+        if (wonder_arena_sorted()) {
+            for (int from = 0; from < at;) {   /* (after the last that starts no later) */
+                const int mid = (from + at) / 2;
+                if (wonder_arena_live[mid].lo <= lo) from = mid + 1;
+                else at = mid;
+            }
+            memmove(&wonder_arena_live[at + 1], &wonder_arena_live[at], (size_t)(wonder_arena_live_n - at) * sizeof *wonder_arena_live);
+        }
+        wonder_arena_live[at] = (struct wonder_arena_live){o, lo, hi};
+        wonder_arena_live_n++;
         wonder_arena_live_sum += hi - lo;
     } else if (!wonder_arena_live_over++) hos_log("live: scene arena: more than %d live textures, the rest not counted", WONDER_ARENA_LIVE);
     if (wonder_arena_live_sum > wonder_arena_peak) {   /* (the union is at most the sum: worked out only when it could be a new peak) */
@@ -1335,6 +1384,7 @@ static void texels(Ctx *c, int write, int strided) {
     else {
         /* (the texels land in a buffer of the game's choosing, which may be memory the GPU reads later, a pool it
            uploads from: marked written after the copy, as any host write of guest memory the renderer may hold) */
+        if (data) hos_writing(data, (size_t)extent);
         rx_nvn_read_texels(t, level, layer0, r, data, row, img);
         if (data) HOS_WRITTEN(data, (size_t)extent);
     }

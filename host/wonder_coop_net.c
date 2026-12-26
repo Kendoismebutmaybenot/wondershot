@@ -16,6 +16,20 @@ enum { WAIT_NS = 16666667, QUIET_NS = 30000000, GONE_NS = 1000000000 };
 #define FIRST_AFTER (90LL * GONE_NS)   /* (before the first tick it may still be starting) */
 void hos_vi_frame_later(int64_t ns);   /* (nn_vi.c) */
 static SRWLOCK lock = SRWLOCK_INIT;
+/* held over a reading of the controller and its way into the stream, so readings from two threads arrive in the order they were
+   made; the reading is not safe from two at once either. Taken before `lock`, never the other way round */
+static SRWLOCK reading = SRWLOCK_INIT;
+static void (*poll_local)(WcInput *in);
+static int polling;
+static int steadying;                  /* (with early input; HOS_COOP_STICK=0: not) */
+static WcSticks sticks;                /* (under `reading`) */
+/* this PC's player's controller, as it goes into the stream (with `reading`) */
+static void read_own(void (*local)(WcInput *in), WcInput *mine) {
+    local(mine);
+    if (steadying) wc_steady(&sticks, mine);
+}
+static WcCounts counts;
+static FILE *trace;
 static WcSync stream;
 static WcLink wire;
 static int state, reason, waits_for = -1, leaving;
@@ -23,6 +37,7 @@ static int64_t heard[WC_PLAYERS], wrote, started;
 static uint8_t met;                    /* the players heard since the start */
 
 static uint32_t found = WC_NEVER;      /* the first wrong tick, until it is run again */
+static int floor_said;                 /* (Auto) the delay the log last named */
 static uint32_t wrong_now(void) {
     const uint32_t t = stream.guesses ? wc_wrong(&stream) : WC_NEVER;
     return t < found ? found = t : found;
@@ -34,12 +49,13 @@ static void finish(int why) {
             why == WCN_ENDED_LEFT ? "left" : why == WCN_ENDED_HOST_GONE ? "the host is gone" : why == WCN_ENDED_DROPPED ? "dropped" : "out of step");
 }
 static struct { int late, always, now; uint32_t went; void (*frame)(WcFrame *f, uint32_t tick); } alone;
+static void send_to(int to, const void *data, unsigned n) { wire.send(to, data, n), counts.sent++, counts.sent_bytes += n; }
 static void write_all(int64_t now) {
     if (alone.frame) return;
     uint8_t out[WC_PACKET_MAX];
     for (int i = 0; i < WC_PLAYERS; i++) {
         const unsigned n = wc_write(&stream, i, out, sizeof out);
-        if (n) wire.send(i, out, n);
+        if (n) send_to(i, out, n);
     }
     wrote = now;
 }
@@ -47,14 +63,22 @@ static int read_all(int64_t now) {   /* (locked) */
     uint8_t in[WC_PACKET_MAX + 1];
     int from, n, got = 0;
     for (int i = 1; alone.frame && i < WC_PLAYERS; i++)
-        while ((stream.members >> i & 1) && stream.have[i] + (uint32_t)(alone.now || stream.certain ? !stream.certain : alone.late) <= stream.next) {
+        /* (with no guesses every input is waited for: held back as well, the game would stand still for good) */
+        while ((stream.members >> i & 1) && stream.have[i] + (uint32_t)(stream.certain || !stream.guesses ? 0 : alone.now ? 1 : alone.late) <= stream.next) {
             WcFrame f;
             alone.frame(&f, stream.have[i]);
             stream.log[i][stream.have[i]++ % WC_HISTORY] = f.in[i];
         }
     if (alone.frame) return 0;
     for (int k = 0; k < 256 && (n = wire.receive(in, sizeof in, &from)) >= 0; k++) {
+        counts.got++, counts.got_bytes += (unsigned)n;
         if (from < 0 || from >= WC_PLAYERS || !wc_read(&stream, from, in, (unsigned)n)) continue;
+        if (n == WC_EARLY_SIZE && in[1] == 'E') {
+            counts.hints_taken++;
+            if (trace) fprintf(trace, "h %lld %d %u\n", (long long)now, from, (unsigned)stream.hint[from].tick);
+            got = 1;
+            continue;   /* (no sign of life: who sends nothing else holds the others up, and is gone after a while) */
+        }
         heard[from] = now, met |= (uint8_t)(1u << from), got = 1;
     }
     return got;
@@ -76,7 +100,8 @@ static void look(int64_t now) {   /* (locked) who is gone */
 static DWORD WINAPI pump(LPVOID arg) {
     (void)arg;
     for (;;) {
-        Sleep(2);
+        if (stream.early) hos_sleep_ns(1000000);
+        else Sleep(2);
         AcquireSRWLockExclusive(&lock);
         const int64_t now = hos_now_ns();
         read_all(now);
@@ -88,6 +113,77 @@ static DWORD WINAPI pump(LPVOID arg) {
     }
 }
 
+/* At most so many hints a tick, so far apart: a stick going round must not flood */
+enum { HINTS = 4, HINT_APART = 2000000, READ_SLOW = 50000 };
+static DWORD WINAPI poller(LPVOID arg) {
+    (void)arg;
+    int64_t nap = 1000000, cost = 0, sent_at = 0;
+    uint32_t tick_of = WC_NEVER;
+    int sends = 0, changed = 0, said = 0;
+    for (;;) {
+        hos_sleep_ns(nap);
+        WcInput mine;
+        AcquireSRWLockExclusive(&reading);
+        const int64_t began = hos_now_ns();
+        read_own(poll_local, &mine);
+        const int64_t now = hos_now_ns();
+        AcquireSRWLockExclusive(&lock);
+        changed |= wc_poll(&stream, &mine);
+        const int over = state == WCN_OVER;
+        if (stream.have[stream.slot] != tick_of) tick_of = stream.have[stream.slot], sends = 0;
+        if (!over && changed && sends < HINTS && now - sent_at >= HINT_APART) {   /* (one held back goes when it may) */
+            uint8_t out[WC_EARLY_SIZE];
+            for (int i = 0; i < WC_PLAYERS; i++) {
+                const unsigned n = wc_write_early(&stream, i, out, sizeof out);
+                if (n) send_to(i, out, n), counts.hints_sent++;
+            }
+            changed = 0, sends++, sent_at = now;
+        }
+        ReleaseSRWLockExclusive(&lock);
+        ReleaseSRWLockExclusive(&reading);
+        if (over) return 0;
+        /* (a controller that takes long to read is read less often: at most a twentieth of a processor) */
+        cost += (now - began - cost) / 32;
+        nap = cost > READ_SLOW ? cost * 20 : 1000000;
+        if (nap > 8000000) nap = 8000000;
+        if (cost > READ_SLOW && !said) said = 1, hos_log("wonder-coop: reading the controller takes %.0f us: read every %.1f ms", cost / 1e3, nap / 1e6);
+    }
+}
+int wcn_early(void (*poll)(WcInput *in)) {
+    const char *off = getenv("HOS_COOP_EARLY");
+    AcquireSRWLockExclusive(&lock);
+    const int on = !(off && !strcmp(off, "0")) && state != WCN_OFF && !alone.frame && stream.guesses;
+    const char *shaky = getenv("HOS_COOP_STICK");
+    if (on) stream.early = 1, poll_local = poll, steadying = !(shaky && !strcmp(shaky, "0"));
+    ReleaseSRWLockExclusive(&lock);
+    if (on) hos_log("wonder-coop: early input is on%s", steadying ? ", the left stick held steady" : "");
+    return on;
+}
+int wcn_preview(WcFrame *out) {
+    AcquireSRWLockExclusive(&lock);
+    const int differs = state != WCN_OVER && stream.early && stream.at == stream.next && wc_preview(&stream, out);
+    ReleaseSRWLockExclusive(&lock);
+    return differs;
+}
+int wcn_label(void) {
+    AcquireSRWLockShared(&lock);
+    const int t = (int)stream.have[stream.slot];
+    ReleaseSRWLockShared(&lock);
+    return t;
+}
+void wcn_counts(WcCounts *out) {
+    AcquireSRWLockShared(&reading);
+    AcquireSRWLockShared(&lock);
+    *out = counts;
+    out->sticks_kept = sticks.kept, out->sticks_taken = sticks.taken, out->stick_edges = sticks.edges;
+    ReleaseSRWLockShared(&lock);
+    ReleaseSRWLockShared(&reading);
+}
+void wcn_trace(FILE *f) {
+    AcquireSRWLockExclusive(&lock);
+    trace = f;
+    ReleaseSRWLockExclusive(&lock);
+}
 void wcn_start(const WcLink *l, uint32_t session, int slot, uint8_t members, int delay, int guesses) {
     AcquireSRWLockExclusive(&lock);
     wire = *l;
@@ -95,10 +191,34 @@ void wcn_start(const WcLink *l, uint32_t session, int slot, uint8_t members, int
     stream.guesses = guesses < 0 ? 0 : guesses > WC_GUESSES_MAX ? WC_GUESSES_MAX : guesses;
     state = WCN_STARTING, reason = 0, waits_for = -1, leaving = 0, met = 0, started = hos_now_ns(), wrote = 0;
     memset(heard, 0, sizeof heard), found = WC_NEVER;
+    poll_local = NULL, polling = 0, memset(&counts, 0, sizeof counts);
+    steadying = 0, memset(&sticks, 0, sizeof sticks);
     ReleaseSRWLockExclusive(&lock);
     HANDLE t = CreateThread(NULL, 0, pump, NULL, 0, NULL);
     if (t) CloseHandle(t);
     hos_log("wonder-coop: session %08x: player %d, players %#x", (unsigned)session, slot + 1, members);
+}
+void wcn_floor(int delay) {
+    AcquireSRWLockExclusive(&lock);
+    if (delay == WC_DELAY_AUTO) wc_auto(&stream);
+    else wc_floor(&stream, delay);
+    const int floor = stream.floor;
+    floor_said = floor;
+    ReleaseSRWLockExclusive(&lock);
+    hos_log("wonder-coop: input delay %s%d (%d ms)", delay == WC_DELAY_AUTO ? "auto, now " : "", floor, floor * 1000 / 60);
+}
+void wcn_redo(int redo) {
+    AcquireSRWLockExclusive(&lock);
+    stream.redo = redo < 0 ? 0 : redo > WC_GUESSES ? WC_GUESSES : redo;
+    ReleaseSRWLockExclusive(&lock);
+}
+int wcn_delay_spent(void) {
+    AcquireSRWLockShared(&lock);
+    int spent = 1;
+    for (int i = 0; stream.automatic && i < WC_PLAYERS; i++)
+        if (i != stream.slot && wc_active(&stream, i) && stream.peer[i].guesses && stream.peer[i].delay < WC_AUTO_MOST) spent = 0;
+    ReleaseSRWLockShared(&lock);
+    return spent;
 }
 int wcn_guess(int guesses) {
     AcquireSRWLockExclusive(&lock);
@@ -167,10 +287,17 @@ int wcn_frame(void (*local)(WcInput *in), WcFrame *out, int certain) {
     const int64_t began = hos_now_ns();
     int64_t counted = began;
     int waiting = 0;
-    local(&mine);
+    if (poll_local && !polling) {   /* (from the first tick on: the game's own reads of the controller are over by then) */
+        HANDLE t = CreateThread(NULL, 0, poller, NULL, 0, NULL);
+        polling = 1;
+        if (t) CloseHandle(t);
+    }
+    AcquireSRWLockExclusive(&reading);
+    read_own(local, &mine);
     AcquireSRWLockExclusive(&lock);
     wc_certain(&stream, certain);
     wc_input(&stream, &mine);
+    ReleaseSRWLockExclusive(&reading);
     read_all(began);
     write_all(began);
     for (;;) {
@@ -187,9 +314,11 @@ int wcn_frame(void (*local)(WcInput *in), WcFrame *out, int certain) {
             WcFrame none;
             counted = now;
             ReleaseSRWLockExclusive(&lock);
-            local(&mine);
+            AcquireSRWLockExclusive(&reading);
+            read_own(local, &mine);
             AcquireSRWLockExclusive(&lock);
             wc_input(&stream, &mine);
+            ReleaseSRWLockExclusive(&reading);
             if (wc_short(&stream) >= 0) wc_tick(&stream, &none);
             write_all(now);
         }
@@ -202,6 +331,12 @@ int wcn_frame(void (*local)(WcInput *in), WcFrame *out, int certain) {
     wc_tick(&stream, out);
     state = WCN_PLAYING, waits_for = -1;
     const int64_t now = hos_now_ns();
+    if (stream.automatic && stream.floor != floor_said) {
+        floor_said = stream.floor;
+        hos_log("wonder-coop: tick %u: input delay %d now: the others go %d deep for it at no delay, and can run %d again", (unsigned)stream.next,
+                floor_said, stream.depth, stream.depth_redo);
+        if (trace) fprintf(trace, "a %lld %u %d %d %d\n", (long long)now, (unsigned)stream.next, floor_said, stream.depth, stream.depth_redo);
+    }
     report(now, waiting ? now - began : 0);
     const int ahead = wc_ahead(&stream);
     int alone_waits = !stream.guesses;
@@ -300,5 +435,7 @@ int wcn_lab(const char *spec, int guesses) {
     lab_random = 7919u * (uint32_t)(lab_slot + 1), lab_began = hos_now_ns();
     static const WcLink udp_link = {lab_send, lab_receive, NULL};
     wcn_start(&udp_link, 0x4c414221, lab_slot, (uint8_t)((1u << players) - 1), guesses ? 0 : 2, guesses);
+    const char *delay = getenv("HOS_COOP_DELAY");
+    wcn_floor(!delay ? 0 : !strcmp(delay, "auto") ? WC_DELAY_AUTO : atoi(delay));
     return lab_slot;
 }

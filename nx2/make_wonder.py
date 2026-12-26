@@ -782,6 +782,22 @@ def tool_env(tools, work, exefs, romfs):
     return env
 
 
+# (Wonder's own hot list, made by scripts/wonder_hot_list.py: never assets/profiles/hot_funcs.txt, another game's)
+HOT_LIST = os.path.join("assets", "profiles", "wonder_hot_funcs.txt")
+
+
+def hot_list(environ, root=ROOT):
+    """The list the lift is given (A64_HOT_FUNCS): "" for none with LONGSHOT_HOT_LIST=0, the file an explicit A64_HOT_FUNCS
+    names, else the committed list where the tree has one. Read where it is: a changed one changes the lifted C, so the
+    compile builds what changed"""
+    if environ.get("LONGSHOT_HOT_LIST", "").strip() == "0":
+        return ""
+    if "A64_HOT_FUNCS" in environ:
+        return environ["A64_HOT_FUNCS"]
+    path = os.path.join(root, HOT_LIST)
+    return path if os.path.isfile(path) else ""
+
+
 def nup_addon_title(game):
     """The --title that picks the add-on 010015100B515001 the builder uses (the newest), or None when the .nup has none"""
     n = nup_tools()
@@ -1126,6 +1142,9 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, *,
     env["LONGSHOT_FSR"] = "1" if fsr4 else "0"
     if sdk:
         env["LONGSHOT_NGX_SDK"] = sdk
+    env["A64_HOT_FUNCS"] = hot_list(os.environ)
+    env["A64_HOT_CHUNK"] = "1"   # (the listed functions in code_hot.c, which split_hot.py cuts into the pieces built at -O2)
+    print("the hot list: %s" % (env["A64_HOT_FUNCS"] or "none"), flush=True)
     os.makedirs(work, exist_ok=True)
 
     # the translation of the game's code
@@ -1138,6 +1157,8 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, *,
             progress("lift", steps[0] / LIFT_STEPS)
 
     run(PY + [os.path.join(HERE, "lift.py"), "--exefs", exefs, "--work", work, "--standalone", "--write"], env=env, on_line=lift_line)
+    if os.path.isfile(os.path.join(work, "sa", "gen", "code_hot.c")):
+        run(PY + [os.path.join(HERE, "split_hot.py"), os.path.join(work, "sa", "gen")], env=env)
     progress("lift", 1.0)
 
     # the compile

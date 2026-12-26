@@ -433,9 +433,12 @@ static void mem_service(void) {
 }
 
 /* ---- the controller's read (nn_hid.c read_input, the game's thread) ---- */
+/* (Wondershot) a thread that reads the controller beside the game's: the guest's memory is not its to touch */
+static _Thread_local int inputs_only;
+void hos_control_inputs_only(void) { inputs_only = 1; }
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) {
     if (!hos_control_on) return 0;
-    if (G.mem_level) mem_service();
+    if (G.mem_level && !inputs_only) mem_service();
     const int64_t frame = G.game->frame();
     int exclusive = 0;
     ctl_lock(&G.mu);

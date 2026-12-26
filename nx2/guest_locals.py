@@ -17,6 +17,11 @@ the keep_* functions lift.py asks before the functions are written change these 
     the entry from the function's head, over the place where the locals are loaded.
   - keep_not_ran(): only the functions nx2/ran_funcs.txt names (play was seen to run them) may have locals; the rest
     join no_local and are written as without this change (A64_LOCAL_FUNCS=all: every function may).
+    A build with a hot list (Wonder's) gives the listed functions locals too: ran_funcs.txt is another game's. The
+    co-op rewind then matters. It puts a waiting thread's context and guest stack back, not its host C stack, and after
+    a call the kit reads only x0-x18 and x30 again: a local x19-x29 or SP would keep the value of the ticks just undone.
+    So there (Lifter.reload_saved) those are read again after every call too; the context holds them at every call
+    (what changed is written back before it).
   - keep_spliced(): a function with C spliced after one of its instructions (Lifter.after: widescreen, the field of
     view, the shadow cascades, DLSS jitter) joins no_local when it may access integer registers or flags. Explicitly
     marked vector-only hooks leave those locals intact.
@@ -88,23 +93,23 @@ def ran_functions():
         return {int(w[2:], 16) for line in f for w in line.split()[:1] if w.startswith("f_")}
 
 
-def keep_not_ran(lifter, ran=None):
+def keep_not_ran(lifter, ran=None, also=()):
     """the functions no play session was seen to run keep the context: into lifter.no_local. Returns how many, or None
     when every function may have locals. Locals cost compile time in every function and pay only where the code runs;
     ~58% of the lifted C's estimated compile is for functions the list does not hold. Such a function is written as
     main writes it (registers and flags in the context), so one the list misses that does run is as fast as before
-    this change, never slower. ran: a set of entries (ran_functions() when not given)"""
+    this change, never slower. ran: a set of entries (ran_functions() when not given). also: names (f_%08x) of functions
+    that may have locals besides those, the build's hot list: ran_funcs.txt is another game's"""
     ran = ran_functions() if ran is None else ran
     if ran is None:
         return None
-    cold = {e for e in lifter.funcs if e not in ran and e not in lifter.plt}
+    cold = {e for e in lifter.funcs if e not in ran and e not in lifter.plt and lifter.fname(e) not in also}
     lifter.no_local |= cold
     return len(cold)
 
 
-def keep_mentioned(lifter, addresses):
-    """the functions that hold one of `addresses` (an entry, or an instruction's address) keep the context: into
-    lifter.no_local. Returns how many (nx2/oot_patches.py's mentioned_addresses: the places its edits are pinned to)"""
+def holding(lifter, addresses):
+    """the functions that hold one of `addresses` (an entry, or an instruction's address)"""
     import bisect
     entries = sorted(lifter.funcs)
     found = set()
@@ -115,6 +120,24 @@ def keep_mentioned(lifter, addresses):
             found.add(e)
         else:   # (not in the function that starts before it: code shared with another, or no code at all)
             found.update(x for x, (body, _) in lifter.funcs.items() if a in body)
+    return found
+
+
+def keep_out_of_hot(lifter, addresses):
+    """the functions that hold one of `addresses` stay in the numbered chunks, whatever the hot list says. The patches edit the
+    written C after the lift: some want several functions' places in one file (the co-op job graph), and a hot function's text
+    differs from theirs (its FP helper calls, a64_lift.hot_text). Returns how many listed functions that keeps out"""
+    base = a64_lift.hot_functions
+    listed = base()
+    out = listed & {lifter.fname(e) for e in holding(lifter, addresses)}
+    a64_lift.hot_functions = lambda: listed - out
+    return len(out)
+
+
+def keep_mentioned(lifter, addresses):
+    """the functions that hold one of `addresses` (an entry, or an instruction's address) keep the context: into
+    lifter.no_local. Returns how many (nx2/oot_patches.py's mentioned_addresses: the places its edits are pinned to)"""
+    found = holding(lifter, addresses)
     lifter.no_local |= found
     return len(found)
 
@@ -148,6 +171,18 @@ def check_patched(gen):
 
 _keep = [False]   # (the function being emitted keeps its context: emit_function below sets it for localize_regs)
 _kept = [0]       # (functions the patches would change, kept in the context by localize_regs since emit_function last read it)
+_reload = [False]   # (Lifter.reload_saved: after a call, x19-x29 and SP are read from the context again as well)
+AFTER_CALL = re.compile("\x01B\\d+\x01")   # (the kit's SYNC_BACK mark)
+RELOAD_HERE = "\x02"
+DECLARED = re.compile(r"\bx(\d+)_ = c->x\[\1\]")
+
+
+def reload_saved(text, local, dirty, localize):
+    """localize(text, local, dirty), and every local of x19-x29 and SP read again after each call, after the registers
+    the kit reads there"""
+    out = localize(AFTER_CALL.sub(lambda m: m.group(0) + RELOAD_HERE, text), local, dirty)
+    regs = sorted({int(n) for n in DECLARED.findall(out) if 19 <= int(n) <= 29 or int(n) == 31})
+    return out.replace(RELOAD_HERE, "".join("x%d_ = c->x[%d]; " % (n, n) for n in regs))
 _installed = False
 
 
@@ -180,10 +215,13 @@ def install(touched=None):
             if touched(plain):   # (a patch finds its place here: it stays as the patch expects it)
                 _kept[0] += 1
                 return plain
+        if _reload[0] and local:
+            return reload_saved(text, local, dirty, base_localize)
         return base_localize(text, local, dirty)
 
     def emit_function(self, e, texts):
         _keep[0] = e in self.no_local
+        _reload[0] = getattr(self, "reload_saved", False)
         _kept[0] = 0
         try:
             return base_emit(self, e, texts)

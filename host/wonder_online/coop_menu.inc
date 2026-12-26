@@ -81,7 +81,16 @@ template <int N> void coop_player_row(menu::PageBuilder& page, const char* key, 
 bool coop_always() { return true; }
 std::string coop_says() { return i18n::tr(coop_status()); }
 std::string coop_input_about() {
-    return i18n::tr(coop_view().waits ? "Lighter, with a small delay at times. Most PCs can use Instant." : "No input delay. If your PC slows down, try Standard.");
+    return i18n::tr(coop_view().waits ? "Best for most PCs, with a small delay at times."
+                    : coop_view().delay ? "Adds no delay beyond the room's. If your PC slows down, try Standard."
+                    : "No input delay. If your PC slows down, try Standard.");
+}
+std::string coop_delay_about() {
+    return i18n::tr(coop_view().delay == COOP_DELAY_AUTO ? "Each PC adds only the delay the others need." : "Each step adds 17 ms for all, and shortens corrections.");
+}
+const char* coop_delay_locked() {   // (the room's setting is its host's)
+    if (coop_busy()) return coop_busy();
+    return coop_in_lobby() && !coop_view().is_host ? "Only the host can change this." : nullptr;
 }
 /// Headings (pcs_says): their text is their label, over as many rows as it needs
 template <std::string (*Text)(), int N, bool (*Shown)()> void coop_heading(menu::PageBuilder& page, const char* key, const char* label) {
@@ -141,9 +150,18 @@ MENU_MODULE(wonder_online_coop) {
     coop_heading<coop_input_about, 1, coop_input_shown>(page, "coop_says_5", "Input response");
     menu::Setting input;
     input.key = "coop_input", input.label = "Input response", input.kind = menu::Kind::Action;
-    input.help = "Instant: no input delay. Best for most PCs. Standard: lighter, with a small delay at times. Use it if your PC slows down in a session. Each player can choose their own.";
+    input.help = "Standard: best for most PCs, with a small delay at times. Rollback (experimental): less delay, but it can stutter and needs a fast PC. Each player can choose their own.";
     input.shown = coop_input_shown;
-    input.text = [](int) { return std::string(i18n::tr(coop_view().waits ? "Standard" : "Instant")); };
+    input.text = [](int) { return std::string(i18n::tr(coop_view().waits ? "Standard" : "Rollback (experimental)")); };
     input.on_activate = [] { coop_ask(COOP_UI_INPUT); };
     page.row(std::move(input));
+    coop_heading<coop_delay_about, 0, coop_input_shown>(page, "coop_says_6", "Input delay");
+    coop_heading<coop_delay_about, 1, coop_input_shown>(page, "coop_says_7", "Input delay");
+    menu::Setting delay;
+    delay.key = "coop_delay", delay.label = "Input delay", delay.kind = menu::Kind::Action;
+    delay.help = "Auto gives your controller only as much delay as the other PCs need to correct in time, and changes it as you play. A number is the same for all: each step adds 17 ms.";
+    delay.shown = coop_input_shown, delay.locked = coop_delay_locked;
+    delay.text = [](int) { return coop_view().delay == COOP_DELAY_AUTO ? std::string(i18n::tr("Auto")) : std::to_string(coop_view().delay); };
+    delay.on_activate = [] { coop_ask(COOP_UI_DELAY); };
+    page.row(std::move(delay));
 }

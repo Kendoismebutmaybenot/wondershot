@@ -2265,6 +2265,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
         h->version < 50 ? offsetof(MkwVkHost, nfc_choose_folder) :
         h->version < 52 ? offsetof(MkwVkHost, wonder_aspect_set) :
         h->version < 56 ? offsetof(MkwVkHost, wonder_ui_placed) :
+        h->version < 58 ? offsetof(MkwVkHost, own_copy) :
         sizeof(MkwVkHost);
     std::memcpy(&host_storage, h, std::min(sizeof(host_storage), copy_size));
     host = &host_storage;

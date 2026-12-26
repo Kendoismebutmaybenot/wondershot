@@ -213,6 +213,7 @@ static int hos_hle_stats = 1;
 static inline void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c) { h->calls++; fn(c); }
 void written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) written((p), (n))
+static inline void hos_writing(const void *p, size_t n) { (void)p, (void)n; }
 static inline void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? GP(a) : (void *)0; }
 '''
 

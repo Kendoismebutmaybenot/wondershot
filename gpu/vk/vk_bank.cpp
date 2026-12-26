@@ -136,6 +136,8 @@ const void* descriptor_ok(const void* p, size_t n) {
     if (!p) return nullptr;
     const uintptr_t q = (uintptr_t)p, base = (uintptr_t)host->guest_base();
     if (q >= base && q + n <= base + host->guest_size()) return p;
+    // (a registration a go back hands over from the host's own array: host/nvn_native.c hos_nvn_own_copy)
+    if (host->version >= 58 && host->own_copy && host->own_copy(p, n)) return p;
     // (the host's own copies: registrations made before the renderer started, kept by host/rx_backend.c. A registration's
     // pointer is a host pointer, never a GPU address: asked as one (host->gpu_ptr), a heap address between 16 MB and 512 GB,
     // as Windows gives them, names guest memory, and the registration would be copied from there, all zero: blocky halos)

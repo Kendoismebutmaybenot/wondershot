@@ -137,7 +137,7 @@ def main():
     a = p.parse_args()
     source = (ROOT / "gpu" / "vk" / "vk_memory.cpp").read_text(encoding="utf-8")
     collect = block(source, "void memory_collect_written(")
-    if "RangeWalk in_capture{capture_ranges_merged()}" not in collect or "upper_bound" in collect:
+    if "RangeWalk in_capture{ranges}" not in collect or "upper_bound" in collect:
         raise SystemExit("memory_collect_written: the captured ranges are not walked with RangeWalk")
     make = block(source, "std::unique_ptr<Capture> capture_make() {")
     if "RangeWalk in_texr{texr}" not in make or "in_texr.in(" not in make or "upper_bound(texr" in make:

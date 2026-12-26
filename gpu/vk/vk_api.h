@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 57
+#define MKWVK_API_VERSION 59
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -485,6 +485,17 @@ typedef struct MkwVkHost {
     /* Version 57 (Wondershot): what the game's own text boxes draw Thai with (PC Settings in the game's menus): 2 the game's own
        font, it runs in Thai; 1 our letters in the button icons' font (nx2/wonder_prompt_font.py THAI); 0 nothing has them */
     int (*native_thai)(void);
+    /* Version 58 (Wondershot): whether [p, p+n) is a registration the host keeps itself (host/nvn_native.c, a go back's), readable
+       without asking the system (vk_bank.cpp descriptor_ok) */
+    int (*own_copy)(const void *p, size_t n);
+    /* Version 59 (longshot): the soft write watch's mark of guest page `page` (the guest address >> 12), read and left as it is:
+       its bits, 1 a store's since the marks were last taken (a collection, a capture's scan), 2 mark_older's; 0 not marked,
+       -1 not known (no watch in this build). Any thread */
+    int (*page_written)(uint64_t page);
+    /* The page p is on marked for the next capture or collection to take, as mark_written does, but as one that may have been
+       written before what the GPU has drawn there since: a mark set again, or the renderer's own write. A store after it makes
+       it a store's mark. The collections give a page with no store's mark with bit 31 set. Any thread */
+    void (*mark_older)(const void *p);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

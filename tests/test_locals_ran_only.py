@@ -31,6 +31,9 @@ class _Lifter:
         self.plt = {e: (0, 0) for e in plt}
         self.no_local = set()
 
+    def fname(self, e):
+        return "f_%x" % e
+
 
 class RanOnly(unittest.TestCase):
     def setUp(self):
@@ -51,6 +54,9 @@ class RanOnly(unittest.TestCase):
         lifter.no_local.add(0x1000)   # (a spliced function, say: stays)
         self.assertEqual(self.guest.keep_not_ran(lifter, {0x1000, 0x2000}), 1)
         self.assertEqual(lifter.no_local, {0x1000, 0x3000})
+        lifter.no_local = set()
+        self.guest.keep_not_ran(lifter, {0x1000}, also={"f_2000"})   # (the hot list's have them all the same)
+        self.assertEqual(lifter.no_local, {0x3000})
 
     def test_all(self):
         os.environ["A64_LOCAL_FUNCS"] = "all"
@@ -81,7 +87,7 @@ class RanOnly(unittest.TestCase):
 
     def test_the_lift_asks_before_it_writes(self):
         lift = (ROOT / "nx2" / "lift.py").read_text(encoding="utf-8")
-        ask = lift.index("local_regs.keep_not_ran(L)")
+        ask = lift.index("local_regs.keep_not_ran(L")
         guard = lift.rindex("if a64_lift.local_regs() or a64_lift.local_flags():", 0, ask)
         self.assertLess(ask - guard, 900, "keep_not_ran is asked under the locals' own condition")
         self.assertLess(lift.index("discover.discover(L"), ask, "after the functions are known")

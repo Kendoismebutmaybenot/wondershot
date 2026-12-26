@@ -93,6 +93,7 @@ void hos_mark_written(const void *p, size_t n);
 
 static void host_log(const char *line) { hos_log("%s", line); }
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
+#include "wonder_rewind.h"
 int hos_gpu_guest_ranges(uint64_t (*out)[2], int max);
 /* The soft write watch's marks (rt/a64.h A64_MARK, hos_mark_written) over the GPU-visible ranges, read and cleared:
    the Vulkan back end's own collection (gpu/render's rx_collect_written works only with the WebGPU renderer started).
@@ -297,8 +298,9 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
             const uint8_t mark = __atomic_load_n(&a64_dirty[p], __ATOMIC_RELAXED) ? __atomic_exchange_n(&a64_dirty[p], 0, __ATOMIC_ACQUIRE) : 0;
             if (mark) {
                 if (n == cap) out = realloc(out, (cap *= 2) * sizeof *out);
-                out[n++] = (uint32_t)p;
-                if (rewinds && mark == 1) hos_rewind_marks[p] = 1;   /* (wonder_rewind.c looks too; 2: it has, HOS_MARK_SEEN) */
+                /* (bit 31: no store's mark, host_mark_older's alone) */
+                out[n++] = (uint32_t)p | (mark == HOS_MARK_OLDER ? 1u << 31 : 0);
+                if (rewinds && mark != HOS_MARK_SEEN) hos_rewind_marks[p] = 1;   /* (wonder_rewind.c looks too; SEEN: it has) */
             }
             p++;
 #if HOS_MARKS_VECTOR
@@ -330,6 +332,41 @@ static int64_t host_collect(uint32_t **pages) {
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges, (void)n; *pages = 0; return 0; }
 #endif
 static void host_free_pages(uint32_t *pages) { free(pages); }
+#if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
+/* (longshot) [p, p + n) marked for the renderer alone: pages with no mark get HOS_MARK_SEEN, which the rewind takes as kept
+   (wonder_rewind.c written()) and the renderer as a write (rx_backend.c). For memory whose bytes the rewind need not copy but the
+   renderer must not take for unused: a thread's stack */
+void hos_mark_seen(const void *p, size_t n) {
+    const uintptr_t a = (uintptr_t)p - (uintptr_t)A64_MEM;
+    if (!n || (uintptr_t)p < (uintptr_t)A64_MEM || a >= HOS_GUEST_SPACE) return;
+    for (uintptr_t q = a >> 12; q <= (a + n - 1) >> 12 && q < A64_DIRTY_PAGES; q++) {
+        uint8_t none = 0;
+        __atomic_compare_exchange_n(&a64_dirty[q], &none, HOS_MARK_SEEN, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    }
+}
+#endif
+/* (version 59) one page's mark, read and left as it is: bit 0 a store's (or one the rewind has seen and the renderer not),
+   bit 1 host_mark_older's; -1 not known */
+static int host_page_written(uint64_t page) {
+#if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
+    if (page >= A64_DIRTY_PAGES || page >= (hos_guest_size() + 4095) >> 12) return -1;
+    const uint8_t m = __atomic_load_n(&a64_dirty[page], __ATOMIC_ACQUIRE);
+    return (m & (1 | HOS_MARK_SEEN) ? 1 : 0) | (m & HOS_MARK_OLDER ? 2 : 0);
+#else
+    (void)page;
+    return -1;
+#endif
+}
+/* The page p is on marked beside what a store marked it: taken by a collection as any mark, and gone with the next store
+   there (they all put 1) */
+static void host_mark_older(const void *p) {
+#if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
+    const uint64_t page = (uint64_t)((uintptr_t)p - (uintptr_t)A64_MEM) >> 12;
+    if ((uintptr_t)p >= (uintptr_t)A64_MEM && page < A64_DIRTY_PAGES) __atomic_fetch_or(&a64_dirty[page], HOS_MARK_OLDER, __ATOMIC_RELEASE);
+#else
+    (void)p;
+#endif
+}
 static void host_mark_written(const void *p, uint64_t n) {
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
     hos_mark_written(p, (size_t)n);
@@ -413,6 +450,7 @@ static int64_t host_romfs_file(const char *path, void *buf, int64_t cap) {   /* 
 }
 int hos_lang_installed(int index);   /* nn_applet.c */
 int hos_native_thai(void);           /* nn_applet.c */
+int hos_nvn_own_copy(const void *p, size_t n);   /* nvn_native.c */
 const char *hos_options_file(void);   /* options_path.c */
 
 #ifdef _WIN32
@@ -560,6 +598,8 @@ static const MkwVkHost vk_host = {
     hos_wonder_coop_shows_ago,   /* (version 55, wonder_coop.c) */
     hos_wt_ui_placed,   /* (version 56, Wondershot: Window-mode frosted plates, wonder_time_wide.c) */
     hos_native_thai,    /* (version 57: nn_applet.c) */
+    hos_nvn_own_copy,   /* (version 58, Wondershot: nvn_native.c) */
+    host_page_written, host_mark_older,   /* (version 59, longshot) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

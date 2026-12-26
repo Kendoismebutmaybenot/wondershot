@@ -139,25 +139,35 @@ static void copy_all(void) {
     ncopies = 0;
 }
 
+/* (the system's part and the image; the heap; the regions the game asked for, from the window's end down) */
+static void look_at(uint64_t part[3][2]) {
+    const uint64_t of[3][2] = {{HOS_SYSTEM_BASE >> 12, (hos_image_end + 0xffff) >> 12}, {HOS_HEAP_BASE >> 12, (HOS_HEAP_BASE + hos_heap_size + 0xffff) >> 12},
+                               {hos_region_lowest() >> 12, HOS_GUEST_SPACE >> 12}};
+    for (int r = 0; r < 3; r++) {   /* (whole blocks of 64 pages) */
+        const uint64_t end = of[r][1] < A64_DIRTY_PAGES ? of[r][1] : A64_DIRTY_PAGES;
+        part[r][0] = of[r][0] & ~63ull, part[r][1] = (end + 63) & ~63ull;
+    }
+}
+static int written(uint64_t q) { return (a64_dirty[q] && a64_dirty[q] != HOS_MARK_SEEN) || hos_rewind_marks[q]; }
+static void find(uint32_t q, int region) {
+    if (nfound == capfound) {
+        capfound = capfound ? capfound * 2 : 16384;
+        found = hos_xrealloc(found, capfound * sizeof *found, "rewind: pages");
+    }
+    found[nfound++] = q, nregion += region;
+}
 /* the pages written since the last look (the threads stand still), in `found` */
 static void look(void) {
-    /* (the system's part and the image; the heap; the regions the game asked for, from the window's end down) */
-    const uint64_t part[3][2] = {{HOS_SYSTEM_BASE >> 12, (hos_image_end + 0xffff) >> 12}, {HOS_HEAP_BASE >> 12, (HOS_HEAP_BASE + hos_heap_size + 0xffff) >> 12},
-                                 {hos_region_lowest() >> 12, HOS_GUEST_SPACE >> 12}};
+    uint64_t part[3][2];
+    look_at(part);
     nfound = nregion = 0;
-    for (int r = 0; r < 3; r++) for (uint64_t p = part[r][0] & ~63ull, end = part[r][1] < A64_DIRTY_PAGES ? part[r][1] : A64_DIRTY_PAGES; p < end; p += 64) {
+    for (int r = 0; r < 3; r++) for (uint64_t p = part[r][0]; p < part[r][1]; p += 64) {
         uint64_t a[8], b[8], any = 0;
         memcpy(a, &a64_dirty[p], 64), memcpy(b, &hos_rewind_marks[p], 64);
         for (int i = 0; i < 8; i++) any |= a[i] | b[i];
         if (!any) continue;
-        for (uint64_t q = p; q < p + 64; q++) {
-            if ((!a64_dirty[q] || a64_dirty[q] == HOS_MARK_SEEN) && !hos_rewind_marks[q]) continue;
-            if (nfound == capfound) {
-                capfound = capfound ? capfound * 2 : 16384;
-                found = hos_xrealloc(found, capfound * sizeof *found, "rewind: pages");
-            }
-            found[nfound++] = (uint32_t)q, nregion += r == 2;
-        }
+        for (uint64_t q = p; q < p + 64; q++)
+            if (written(q)) find((uint32_t)q, r == 2);
     }
 }
 /* The GPU's keep their mark for the renderer, which clears it, but as SEEN: some it has no more use for and never looks at, and
@@ -238,14 +248,24 @@ int hos_rewind_back(uint32_t tick) {
     if (!hos_threads_back(tick, 0) || !hos_obj_undo_to(tick)) return 0;
     AcquireSRWLockExclusive(&marks_lock);
     look();
-    /* the ticks after it: their pages too, whether written again or not */
+    /* Later versions also need undoing. Producers can still mark a page after look(), so use only this scan's membership. */
+    static uint8_t listed[(A64_DIRTY_PAGES + 7) / 8];
+    for (size_t i = 0; i < nfound; i++) listed[found[i] >> 3] |= 1u << (found[i] & 7);
+    uint64_t part[3][2];
+    look_at(part);
     for (int k = 0; k < TICKS; k++) {
         if (!kept[k].valid || kept[k].tick <= tick) continue;
-        for (uint32_t i = 0; i < kept[k].n; i++) hos_rewind_marks[ver(kept[k].v[i])->page] = 1;
+        for (uint32_t i = 0; i < kept[k].n; i++) {
+            const uint32_t p = ver(kept[k].v[i])->page;
+            const unsigned bit = 1u << (p & 7);
+            if (listed[p >> 3] & bit) continue;
+            for (int r = 0; r < 3; r++)
+                if (p >= part[r][0] && p < part[r][1]) { listed[p >> 3] |= bit; find(p, r == 2); break; }
+        }
     }
-    look();
     for (size_t i = 0; i < nfound; i++) {
         const uint32_t p = found[i];
+        listed[p >> 3] = 0;
         uint32_t v = newest[p];
         while (v && ver(v)->tick > tick) { const uint32_t o = ver(v)->older; version_free(v); v = o; }
         newest[p] = v;

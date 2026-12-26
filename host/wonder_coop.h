@@ -16,5 +16,6 @@ int hos_wonder_coop_pad(uint32_t id, int back, uint64_t *number, uint64_t *butto
 int hos_wonder_coop_clock(uint64_t caller, uint64_t *value);
 int hos_wonder_coop_loaded(void);    /* this tick began with every load done (the lifted f_8014a760) */
 int hos_wonder_coop_try_waits(struct HosThread *owner);
+void hos_wonder_coop_lent(const char *why);   /* a turn was lent to the held threads (hos_thread.c) */
 void hos_wonder_coop_note(const char *what, const char *text);   /* a line in HOS_COOP_TRACE's file */
 #endif

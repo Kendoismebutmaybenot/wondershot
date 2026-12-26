@@ -15,8 +15,8 @@ registers (measured on a lifted-shaped loop, clang 24, -O1 and -O2; nx2/rtgen.py
 - a call handed the context (a64_poll(c)) may change any of it, so every loop body reloaded and stored its registers;
 - a call handed nothing cannot touch the noescape context, but at the loop header it still blocked the promotion: C
   cannot say the call returns (LLVM's willreturn), so the body's stores after it were not guaranteed to execute;
-- at the back-edge, after the body's stores, with the call handed nothing: the registers and the invariant loads
-  stay in host registers across the loop (4 loads an iteration gone in the sample; the two stores stay).
+- at the back-edge, after the body's stores, with the call handed nothing: the registers stay in host registers
+  across the loop. Guest memory is read again each turn (the macro's signal fence: another thread may write it).
 So the poll goes before each backward goto. One poll an iteration either way. a64_poll_cur reads no registers, so
 polls work with A64_LOCAL_REGS too. The emulator-hosted DLL build keeps a64_poll(c), whose host's poll takes the
 context (A64_POLL_CTX, build.py).

@@ -335,9 +335,28 @@ def _compile_libraries(out, source, compiler, jobs):
     _build_runtime(configure, compile_runtime, cmake_source_args(build, source, check_compiler=True), environment, build)
 
 
-def redirect_socket(objects, compiler, out):
-    """Redirect only Wonder's one private discovery initializer call, in a local copy."""
-    matches = [path for path in objects if Path(path).name == 'code_019.o']
+def discovery_chunk(gen):
+    """The lifted chunk that holds Wonder's private discovery initializer call: 'code_019', or another where the functions
+    before it are written longer or shorter. Only that chunk's call may be redirected, so it must hold no other."""
+    found = []
+    for path in sorted(Path(gen).glob('code_*.c')):
+        text = path.read_bytes()
+        if b'\nvoid f_81997d40(Ctx *' not in text:
+            continue
+        # (its declaration of the initializer ends in `);`, its definition in `) {`)
+        if any(line.startswith(b'void f_81997d40(') and line.rstrip().endswith(b'{') for line in text.splitlines()):
+            found.append((path.stem, text.count(b' f_83e23480(c);'), b'\nvoid f_83e23480(Ctx *__restrict' in text))
+    if len(found) != 1:
+        raise ValueError('Wonder discovery initializer object is missing or ambiguous')
+    name, calls, defined = found[0]
+    if calls != 1 or defined:
+        raise ValueError('The supported Wonder discovery initializer reference changed')
+    return name
+
+
+def redirect_socket(objects, compiler, out, chunk):
+    """Redirect only Wonder's one private discovery initializer call, in a local copy. chunk: discovery_chunk's answer"""
+    matches = [path for path in objects if Path(path).name == chunk + '.o']
     if len(matches) != 1:
         raise ValueError('Wonder discovery initializer object is missing or ambiguous')
     source = Path(matches[0])

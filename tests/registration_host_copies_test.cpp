@@ -25,11 +25,15 @@ static uint8_t* gpu_ptr(uint64_t va, uint64_t* avail) {   // (hos_gpu_ptr, the n
     *avail = va < guest_size() ? guest_size() - g : VPAGE - g % VPAGE;
     return guest_base() + g;
 }
+static const void* own_at;   // (the host's own copy, in the case that has one)
+static int own_copy(const void* p, size_t) { return p == own_at; }
 static const struct Host {
+    uint32_t version;
     uint8_t* (*guest_base)();
     uint64_t (*guest_size)();
     uint8_t* (*gpu_ptr)(uint64_t, uint64_t*);
-} host_table{guest_base, guest_size, gpu_ptr}, *host = &host_table;
+    int (*own_copy)(const void*, size_t);
+} host_table{58, guest_base, guest_size, gpu_ptr, own_copy}, *host = &host_table;
 
 // ---- the process's own memory, as VirtualQuery tells it
 enum : uint32_t {
@@ -98,6 +102,11 @@ int main(int argc, char** argv) {
         CHECK(descriptor_ok(at(heap_low), n) == nullptr);
         commit(0x9870000, 0x20000, PAGE_NOACCESS);
         CHECK(descriptor_ok(at(heap_low), n) == nullptr);
+    } else if (name == "own-copy") {   // the host's own array is not asked about; what it does not claim still is
+        own_at = at(0x7f1234567000ull);
+        CHECK(descriptor_ok(own_at, n) == own_at);
+        CHECK(descriptor_ok(at(0x7f1234568000ull), n) == nullptr);
+        CHECK(refusals == 1);
     } else if (name == "short") {   // the region ends inside the registration
         commit(0x9870000, 0x4000, PAGE_READWRITE);
         CHECK(descriptor_ok(at(0x9874000 - n), n) == at(0x9874000 - n));

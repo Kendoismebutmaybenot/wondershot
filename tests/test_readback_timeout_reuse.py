@@ -166,8 +166,10 @@ std::deque<Dead> dead;
 /* READBACK */
 /* FLUSH */
 // (the write-back's halves: a copy recorded, and the texels put into memory once the copy completed)
+enum class FlushFor { Eviction, Read };
+struct WrittenBack {};
 bool flush_record(Flush& f, VkCommandBuffer = VK_NULL_HANDLE) { f.buf = &a_buffer; return f.ok = true; }
-bool flush_finish(Flush& f, bool gpu_ok) {
+bool flush_finish(Flush& f, bool gpu_ok, FlushFor, WrittenBack&) {
     if (f.ok && gpu_ok) written.insert(f.t);
     f.buf = VK_NULL_HANDLE;
     return f.ok && gpu_ok;
@@ -305,7 +307,7 @@ def main():
     fixture = (FIXTURE.replace("/* DEAD */", block(source, "struct Dead {") + ";")
                .replace("/* READBACK */", readback)
                .replace("/* FLUSH */", block(source, "struct Flush {") + ";")
-               .replace("/* FLUSH_TEXTURES */", block(source, "void flush_textures(std::vector<Flush>& fs)"))
+               .replace("/* FLUSH_TEXTURES */", block(source, "void flush_textures(std::vector<Flush>& fs, FlushFor why, WrittenBack& back)"))
                .replace("/* EVICT_STRUCT */", evict_struct)
                .replace("/* EVICT_TAIL */", tail))
     with tempfile.TemporaryDirectory(prefix="longshot-readback-timeout-") as temp:

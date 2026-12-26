@@ -19,7 +19,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 CASES = ["guest", "copy-in-guest-address-range", "copy-at-virtual-pool-address", "copy-above-the-window", "nothing-there",
-         "not-readable", "short"]
+         "not-readable", "short", "own-copy"]
 
 
 def block(source, marker):

@@ -108,6 +108,7 @@ int hos_mem_region(uint64_t addr, uint64_t size);      /* (hos_mem.c) the contro
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
 void hos_mark_written(const void *p, size_t n);   /* (hos_mem.c: guest memory written by host code, native soft watch) */
 #define HOS_WRITTEN(p, n) hos_mark_written((p), (n))
+void hos_mark_seen(const void *p, size_t n);      /* (rx_backend.c: the renderer's mark alone) */
 #elif defined(A64_WRITE_TRACK)
 void web_mark_written(const void *p, size_t n);   /* (hos/web/win32.c: guest memory written by host code) */
 #define HOS_WRITTEN(p, n) web_mark_written((p), (n))
@@ -126,6 +127,21 @@ extern uint64_t hos_space_end;   /* web: the guest window ends where the host's 
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     return a < (uint64_t)HOS_SPACE_END && n <= (uint64_t)HOS_SPACE_END - a ? GP(a) : (void *)0;
 }
+/* (longshot) Before a write of more than a page: its pages marked now as well. The mark after it comes late, a file's read or a
+   decompression milliseconds after its first bytes, and until then the renderer's write-back of an evicted texture took the
+   memory for its own (gpu/vk/vk_memory.cpp memory_publish). Never instead of HOS_WRITTEN after the write: a capture may take
+   this mark with the old bytes. tests/test_write_marks_rewind.py lists the writes
+   that can be that long. (Longshot #4499, commit 36be0a4c) */
+static inline void hos_writing(const void *p, size_t n) {
+#if !defined(__EMSCRIPTEN__)
+    (void)p;   /* (unused where HOS_WRITTEN is nothing) */
+    if (n <= 4096) return;
+    HOS_WRITTEN(p, n);
+    __atomic_thread_fence(__ATOMIC_RELEASE);   /* (no byte of the write seen before its mark) */
+#else
+    (void)p, (void)n;
+#endif
+}
 /* (longshot) Host code's bulk writes of guest memory: n bytes at guest address a filled with a value, or copied from
    host memory. The write, then the mark of its pages (HOS_WRITTEN), in that order: the renderer's capture takes a mark
    and then copies the page, so a mark set before the bytes could be taken with the old bytes, and nothing would say
@@ -137,11 +153,13 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
    The caller has checked the range (hos_guest_range). */
 static inline void hos_guest_fill(uint64_t a, int value, uint64_t n) {
     void *const p = GP(a);
+    hos_writing(p, (size_t)n);
     memset(p, value, (size_t)n);
     HOS_WRITTEN(p, (size_t)n);
 }
 static inline void hos_guest_copy(uint64_t a, const void *src, uint64_t n) {
     void *const p = GP(a);
+    hos_writing(p, (size_t)n);
     memcpy(p, src, (size_t)n);
     HOS_WRITTEN(p, (size_t)n);
 }
@@ -259,6 +277,9 @@ void hos_threads_hold(int how);   /* 0: nothing held, 1: held, 2: they run (thei
 void hos_threads_idle_log(void);
 void hos_threads_wakes(char *out, size_t cap);
 int64_t hos_threads_settle(int (*which)(const char *name), int64_t limit_ns, const char **busy);
+/* 1: for the calling thread's settles, a held thread that has work but may not begin it (hos_threads_hold(1)) counts as well: it
+   can only go on once the caller does */
+void hos_threads_parked_still(int on);
 void hos_vcore_back(void);
 void hos_vcore_checkpoint(void);
 /* HOS_CHAIN=<path> (hos_chain.c, diagnostic): blocks, wake-ups, sleeps and presents of the guest threads for

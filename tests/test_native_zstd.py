@@ -87,6 +87,7 @@ extern uint8_t *zs_mem;
 #define G32(a) (*(uint32_t *)GP(a))
 void zs_mark(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) zs_mark((p), (n))
+static inline void hos_writing(const void *p, size_t n) { (void)p, (void)n; }   /* (said before the write; HOS_WRITTEN after it) */
 int hos_vcore_away(void);
 void hos_vcore_back(void);
 void hos_log(const char *fmt, ...);
@@ -626,7 +627,7 @@ def frames_checks(exe, tmp, quick=False):
                                         ("bad magic", b"\x29" + compress(small)[1:], len(small), 0, E_PREFIX),
                                         ("bytes after the frame", compress(small) + b"\x28\xb5", len(small), 0, E_SRCSIZE)):
         calls, mem = run(exe, tmp, [whole(frame, room, dd)], pre=pre)
-        h, changed, unmarked, x0 = calls[0][0], calls[0][1], calls[0][2], calls[0][5]
+        h, unmarked, x0 = calls[0][0], calls[0][2], calls[0][5]
         chk(h == 1 and zerr(x0) == want, "whole %s: handled %d, error %d, wanted %d" % (name, h, zerr(x0), want))
         chk(unmarked == 0, "whole %s: %d page(s) unmarked" % (name, unmarked))
         handoff = int(max(room, len(frame)) >= 128 << 10)

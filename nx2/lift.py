@@ -210,14 +210,27 @@ def main():
         import oot_jitter   # (the temporal upscalers' camera jitter, DLSS's and FSR 3.1's: none unless one runs, host/rx_backend.c)
         oot_jitter.install(L, img)
     discover.discover(L, img_dir, chunks.file_jobs(), max_insns=a.max_func)
+    # (Wonder: the patched functions stay out of the hot file. f_81997d40: nx2/wonder_online.py redirect_socket rewrites its
+    # call in the object of the chunk it is lifted into)
+    hot = set()   # (Wonder's hot functions: they may have locals, nx2/guest_locals.py)
+    if a.standalone and next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), "") == wonder_actor_timing.BUILD_ID:
+        kept_out = local_regs.keep_out_of_hot(L, patched_addresses() | {0x81997d40})
+        if kept_out:
+            print("hot list: %d patched functions stay in the numbered chunks" % kept_out)
+        hot = a64_lift.hot_functions()
+        L.reload_saved = bool(hot)   # (the co-op rewind: nx2/guest_locals.py)
     if a64_lift.local_regs() or a64_lift.local_flags():   # (C spliced after an instruction reads and writes the context)
         print("locals: %d functions with spliced code kept in the context" % local_regs.keep_spliced(L))
         print("locals: %d functions entered above their first block kept in the context" % local_regs.keep_entered_below(L))
         print("locals: %d functions that hold an address the patches name kept in the context" % (
             local_regs.keep_mentioned(L, patched_addresses())))
-        cold = local_regs.keep_not_ran(L)   # (locals only where play runs the code: nx2/ran_funcs.txt, A64_LOCAL_FUNCS)
+        cold = local_regs.keep_not_ran(L, also=hot)   # (locals only where play runs the code: nx2/ran_funcs.txt, A64_LOCAL_FUNCS)
         print("locals: every function may have them (A64_LOCAL_FUNCS=all, or no nx2/ran_funcs.txt)" if cold is None else
               "locals: %d functions no play session ran kept in the context (nx2/ran_funcs.txt)" % cold)
+        if hot:
+            names = {L.fname(e): e for e in L.funcs}
+            given = sum(1 for n in hot if n in names and names[n] not in L.no_local)
+            print("locals: %d of %d hot functions may have them" % (given, len(hot)))
     print("discovered %d functions (%.0fs)" % (len(L.funcs), time.time() - t0))
     last[0] = time.time()
 

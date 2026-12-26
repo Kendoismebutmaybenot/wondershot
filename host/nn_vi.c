@@ -380,6 +380,8 @@ static int wonder_load_native_hold(void) {
     return fps_now > 240 && (wonder_map_spawn_hold() || wonder_course_load_hold());
 }
 static int door_gateway_in_course;
+/* (online co-op's previews, wonder_coop.c) the scene last opened is a course */
+int hos_wonder_course_scene(void) { return __atomic_load_n(&door_gateway_in_course, __ATOMIC_RELAXED); }
 void hos_wonder_rotation_reset(void);   /* (below: issue #55 AssistantRotation sound latch) */
 void hos_wonder_scene_open(const char *p) {
     if (!p) return;

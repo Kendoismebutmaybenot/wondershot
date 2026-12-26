@@ -14,6 +14,7 @@ void hos_control_start(const char *version);
 /* nn_hid.c, each read of the controller: the bridge's presses added to buttons and stick. 1 while one of them asked for
    the player's own devices to be left out (exclusive) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]);
+void hos_control_inputs_only(void);
 /* hos_thread.c, each log line: for the clients that subscribed to log lines */
 void hos_control_log(const char *line);
 extern volatile int hos_control_on;

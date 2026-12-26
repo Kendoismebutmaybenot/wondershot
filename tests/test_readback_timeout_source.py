@@ -119,8 +119,10 @@ std::atomic<uint64_t> dead_pooled_n{0};
 void pool_put(Dead& d) { pooled.insert(d.image); }
 /* READBACK */
 /* FLUSH */
+enum class FlushFor { Eviction, Read };
+struct WrittenBack {};
 bool flush_record(Flush& f, VkCommandBuffer = VK_NULL_HANDLE) { f.buf = &a_buffer; return f.ok = true; }
-bool flush_finish(Flush& f, bool gpu_ok) { f.buf = VK_NULL_HANDLE; return f.ok && gpu_ok; }
+bool flush_finish(Flush& f, bool gpu_ok, FlushFor, WrittenBack&) { f.buf = VK_NULL_HANDLE; return f.ok && gpu_ok; }
 /* FLUSH_TEXTURES */
 /* DESTROY_LATER */
 void dead_list(uint64_t completed) {
@@ -138,7 +140,8 @@ int main(int argc, char** argv) {
     rec_value = 10;   // (the present's recording)
     std::vector<Flush> batch;
     batch.push_back(Flush{&t, t.gpu, t.gpu + t.guest_size});
-    flush_textures(batch);
+    WrittenBack back;
+    flush_textures(batch, FlushFor::Eviction, back);
     if (batch[0].ok) { std::printf("FAIL: the stub's precondition: the write-back's wait did not time out\n"); return 1; }
     const uint64_t gen = destroy_gen;
     destroy_later(t, completed);   // (the eviction, as texture_frame does after the write-backs)
@@ -193,7 +196,7 @@ def main():
     fixture = (FIXTURE.replace("/* DEAD */", block(source, "struct Dead {") + ";")
                .replace("/* READBACK */", between(source, "// (a command buffer of its own for the read-backs", wait) + wait)
                .replace("/* FLUSH */", block(source, "struct Flush {") + ";")
-               .replace("/* FLUSH_TEXTURES */", block(source, "void flush_textures(std::vector<Flush>& fs)"))
+               .replace("/* FLUSH_TEXTURES */", block(source, "void flush_textures(std::vector<Flush>& fs, FlushFor why, WrittenBack& back)"))
                .replace("/* DESTROY_LATER */", block(source, "void destroy_later(Texture& tex, uint64_t completed)"))
                .replace("/* DEAD_LOOP */", block(frame, "    for (auto it = dead.begin(); it != dead.end();)")))
     with tempfile.TemporaryDirectory(prefix="longshot-readback-source-") as temp:

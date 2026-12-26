@@ -29,6 +29,7 @@ static struct {
     int on, slot, players;
     uint8_t key[16], meet[16], token[COOP_SEATS][16];   /* (a guest has only its own token) */
     uint64_t own;                                       /* host: what its save held as the session began */
+    int delay;                                          /* the room's input delay, ticks */
 } session;
 static char session_save[1100];
 
@@ -43,15 +44,15 @@ static int from_hex(const char *s, uint8_t *b, int n) {
 }
 static void coop_path(char *out, size_t cap, const char *name) { snprintf(out, cap, "%s/coop/%s", hos_user_dir ? hos_user_dir : "user", name); }
 
-/* Instant or Standard input, this PC's own choice: <user>/coop/standard.txt is there for Standard. The others need not choose
+/* Standard or Rollback input, this PC's own choice: <user>/coop/rollback.txt is there for Rollback. The others need not choose
    the same (wonder_coop_sync.c) */
 static volatile int waits_known = -1;
 static int waits_here(void) {
     if (waits_known < 0) {
         char path[1100];
-        coop_path(path, sizeof path, "standard.txt");
+        coop_path(path, sizeof path, "rollback.txt");
         FILE *f = fopen(path, "r");
-        waits_known = f != NULL;
+        waits_known = f == NULL;
         if (f) fclose(f);
     }
     return waits_known;
@@ -60,12 +61,41 @@ static void waits_set(int on) {
     char path[1100];
     snprintf(path, sizeof path, "%s/coop", hos_user_dir ? hos_user_dir : "user");
     CreateDirectoryA(path, NULL);
-    coop_path(path, sizeof path, "standard.txt");
-    FILE *f = on ? fopen(path, "w") : NULL;
-    if (f) fputs("Online Campaign waits for the other players' controls (Standard input)\n", f), fclose(f);
-    else if (!on) remove(path);
+    coop_path(path, sizeof path, "rollback.txt");
+    FILE *f = on ? NULL : fopen(path, "w");
+    if (f) fputs("Online Campaign goes on before the other players' controls are here (Rollback)\n", f), fclose(f);
+    else if (on) remove(path);
     else hos_log("wonder-coop: the input choice could not be kept");
     waits_known = on;
+}
+
+/* The input delay of rooms this PC hosts: Auto (WC_DELAY_AUTO: each PC sets its own player's, wc_auto) or 0 to WC_FLOOR_MAX
+   ticks for all: <user>/coop/delay.txt, `auto` or a digit. A guest takes the host's. Auto until the player chooses */
+enum { DELAY_USUAL = WC_DELAY_AUTO };
+_Static_assert((int)COOP_DELAY_AUTO == (int)WC_DELAY_AUTO, "the room and the stream name Auto alike");
+static int delay_valid(int v) { return v == WC_DELAY_AUTO || (v >= 0 && v <= WC_FLOOR_MAX); }
+static volatile int delay_known = -1;
+static int delay_here(void) {
+    if (delay_known < 0) {
+        char path[1100];
+        coop_path(path, sizeof path, "delay.txt");
+        FILE *f = fopen(path, "r");
+        int v = DELAY_USUAL;
+        if (f && (fscanf(f, "%d", &v) != 1 || v < 0 || v > WC_FLOOR_MAX)) v = DELAY_USUAL;   /* (`auto` is no number either) */
+        if (f) fclose(f);
+        delay_known = v;
+    }
+    return delay_known;
+}
+static void delay_set(int v) {
+    char path[1100];
+    snprintf(path, sizeof path, "%s/coop", hos_user_dir ? hos_user_dir : "user");
+    CreateDirectoryA(path, NULL);
+    coop_path(path, sizeof path, "delay.txt");
+    FILE *f = fopen(path, "w");
+    if (f) fprintf(f, v == WC_DELAY_AUTO ? "auto\n" : "%d\n", v), fclose(f);
+    else hos_log("wonder-coop: the input delay could not be kept");
+    delay_known = v;
 }
 
 /* <user>/coop/start.txt, written as the lobby starts a session. Read once, before the game's first thread */
@@ -85,6 +115,7 @@ static void session_look(void) {
             else if (sscanf(line, "player %d of %d", &session.slot, &session.players) == 2) have |= 2;
             else if (sscanf(line, "key %32[0-9a-f]", hex) == 1 && strlen(hex) == 32 && from_hex(hex, session.key, 16)) have |= 4;
             else if (sscanf(line, "meet %32[0-9a-f]", hex) == 1 && strlen(hex) == 32 && from_hex(hex, session.meet, 16)) have |= 8;
+            else if (sscanf(line, "delay %d", &n) == 1) session.delay = delay_valid(n) ? n : 0;
             else if (sscanf(line, "token %d %32[0-9a-f]", &n, hex) == 2 && n >= 0 && n < COOP_SEATS && strlen(hex) == 32) from_hex(hex, session.token[n], 16);
         }
         if (f) fclose(f), remove(path);
@@ -136,7 +167,7 @@ static int random_bytes(void *out, unsigned n) {
 
 /* ---- rooms: the service's NetworkInfo, as nn_wonder_ldn.c fills it */
 enum { INFO = 0x480, HOST_NODE = 0x68, AD_AT = 0x26a, PORT_LOBBY = 0xc0e0, PORT_TICKS = 0xc0e1, PORT_MEET = 0xc0e2,
-       KIND_PUBLIC = 1, KIND_PRIVATE = 2, KIND_SESSION = 3, PROTOCOL = 2 };
+       KIND_PUBLIC = 1, KIND_PRIVATE = 2, KIND_SESSION = 3, PROTOCOL = 3 };
 static const uint8_t COOP_ID[8] = {'W', 'S', 'C', 'O', 'O', 'P', 0, 1};
 static void secret(uint8_t out[68], const void *data, unsigned n) {   /* (a SecurityConfig: what the service admits by) */
     memset(out, 0, 68);
@@ -212,6 +243,8 @@ static int seats_of[COOP_SEATS];   /* (the node on each seat as the session star
 static int begun;                  /* guest: a BEGIN was taken */
 static uint32_t begin_sum;
 static int begin_slot, begin_players;
+static int begin_delay;   /* the input delay the session starts with */
+static int room_delay;    /* a guest: the host's, from its roster */
 static uint8_t begin_token[16];
 static int64_t start_at;
 static uint32_t mine;               /* (who this PC is in the lobby's room; another number is Local Wireless' room, which took its place) */
@@ -296,7 +329,7 @@ static void joined(int node, const char *code) {
     view.phase = COOP_LOBBY, view.is_host = 0, view.is_public = 0, view.me = node, view.players = 0;
     snprintf(view.code, sizeof view.code, "%s", code);
     ReleaseSRWLockExclusive(&lock);
-    guest[0].heard = hos_now_ns();
+    guest[0].heard = hos_now_ns(), room_delay = 0;
 }
 static void join_code(const char *text) {
     char code[COOP_CODE + 1] = {0};
@@ -344,7 +377,7 @@ static int session_write(int slot, int players, const uint8_t key[16], const uin
     coop_path(path, sizeof path, "start.txt");
     FILE *f = fopen(path, "w");
     if (!f) return 0;
-    fprintf(f, "when %lld\nplayer %d of %d\n", (long long)time(NULL), slot, players);
+    fprintf(f, "when %lld\nplayer %d of %d\ndelay %d\n", (long long)time(NULL), slot, players, begin_delay);
     to_hex(key, 16, hex), fprintf(f, "key %s\n", hex);
     to_hex(meet, 16, hex), fprintf(f, "meet %s\n", hex);
     for (int i = 0; i < COOP_SEATS; i++) {
@@ -370,7 +403,7 @@ static void host_start(void) {
         guest[node].ready = 0, seats_of[n++] = node;
     }
     if (n < 2) return;
-    begin_players = n, start_at = hos_now_ns(), begin_sum = sum32(blob, blob_size);
+    begin_players = n, start_at = hos_now_ns(), begin_sum = sum32(blob, blob_size), begin_delay = delay_here();
     say(COOP_STARTING, COOP_SAYS_NOTHING);
 }
 static void host_step(int64_t now) {
@@ -389,7 +422,7 @@ static void host_step(int64_t now) {
     ReleaseSRWLockExclusive(&lock);
     if (now - sent > 400000000LL) {
         uint8_t m[2 + COOP_SEATS * 34] = {0};
-        sent = now, m[0] = (uint8_t)n;
+        sent = now, m[0] = (uint8_t)n, m[1] = (uint8_t)(view.phase == COOP_STARTING ? begin_delay : delay_here());
         for (int i = 0; i < n; i++) m[2 + i * 34] = (uint8_t)(1 + view.player[i].same_version), memcpy(m + 3 + i * 34, view.player[i].name, 33);
         tell(0xff, MSG_ROSTER, m, sizeof m);
     }
@@ -404,8 +437,8 @@ static void host_step(int64_t now) {
             for (int i = 1; i < begin_players; i++) {
                 uint8_t m[60];
                 memcpy(m, new_key, 16), memcpy(m + 16, new_meet, 16), memcpy(m + 32, guest[seats_of[i]].token, 16);
-                put32(m + 48, blob_size), put32(m + 52, begin_sum), m[56] = (uint8_t)i, m[57] = (uint8_t)begin_players;
-                if (!guest[seats_of[i]].ready) tell(seats_of[i], MSG_BEGIN, m, 58);
+                put32(m + 48, blob_size), put32(m + 52, begin_sum), m[56] = (uint8_t)i, m[57] = (uint8_t)begin_players, m[58] = (uint8_t)begin_delay;
+                if (!guest[seats_of[i]].ready) tell(seats_of[i], MSG_BEGIN, m, 59);
             }
         }
         return;
@@ -472,17 +505,18 @@ static void take(int from, const uint8_t *m, unsigned n, int64_t now) {
     if (kind == MSG_ROSTER && n >= 2 + COOP_SEATS * 34) {
         AcquireSRWLockExclusive(&lock);
         view.players = m[0] > COOP_SEATS ? COOP_SEATS : m[0];
+        room_delay = delay_valid(m[1]) ? m[1] : WC_FLOOR_MAX;
         for (int i = 0; i < COOP_SEATS; i++) {
             const uint8_t *p = m + 2 + i * 34;
             view.player[i].here = p[0] != 0, view.player[i].same_version = p[0] == 2;
             clean_name(view.player[i].name, p + 1);
         }
         ReleaseSRWLockExclusive(&lock);
-    } else if (kind == MSG_BEGIN && n >= 58 && !begun) {
+    } else if (kind == MSG_BEGIN && n >= 59 && !begun) {
         const uint32_t size = get32(m + 48);
-        if (!size || size > sizeof blob || m[56] < 1 || m[57] > COOP_SEATS || m[56] >= m[57]) return;
+        if (!size || size > sizeof blob || m[56] < 1 || m[57] > COOP_SEATS || m[56] >= m[57] || !delay_valid(m[58])) return;
         memcpy(new_key, m, 16), memcpy(new_meet, m + 16, 16), memcpy(begin_token, m + 32, 16);
-        blob_size = size, begin_sum = get32(m + 52), begin_slot = m[56], begin_players = m[57];
+        blob_size = size, begin_sum = get32(m + 52), begin_slot = m[56], begin_players = m[57], begin_delay = m[58];
         memset(got_chunk, 0, sizeof got_chunk), begun = 1;
         say(COOP_STARTING, COOP_SAYS_NOTHING);
     } else if (kind == MSG_CHUNK && begun == 1 && n > 4) {
@@ -517,6 +551,7 @@ static DWORD WINAPI lobby(LPVOID arg) {
             if (idle) wonder_profile_set_privacy(action == COOP_UI_RELAY), ask_connection = 0;
         } else if (action == COOP_UI_CONNECTION) ask_connection = idle;
         else if (action == COOP_UI_INPUT) waits_set(!waits_here());
+        else if (action == COOP_UI_DELAY) { if (idle || (view.is_host && view.phase == COOP_LOBBY)) delay_set(delay_here() == WC_DELAY_AUTO ? 0 : delay_here() < WC_FLOOR_MAX ? delay_here() + 1 : WC_DELAY_AUTO); }
         else if (action == COOP_UI_LEAVE) { forget_start(); leave(COOP_SAYS_NOTHING); }
         else if (action == COOP_UI_START && view.is_host && view.phase == COOP_LOBBY) host_start();
         else if (action && idle && !wonder_profile_enabled() && !wonder_profile_set_enabled(1)) say(-1, COOP_SAYS_OFF);
@@ -641,8 +676,9 @@ void hos_coop_session_begin(void) {
     view.phase = COOP_SESSION;
     ReleaseSRWLockExclusive(&lock);
     const int guesses = hos_rewind_on && !waits_here() ? WC_GUESSES : 0;
-    hos_log("wonder-coop: %s input", guesses ? "instant" : "standard");
+    hos_log("wonder-coop: %s input", guesses ? "rollback" : "standard");
     wcn_start(&link, id, session.slot, (uint8_t)((1u << session.players) - 1), guesses ? 0 : 3, guesses);
+    wcn_floor(session.delay);
 }
 void hos_coop_saved(void) {
     if (!hos_coop_session() || session.slot) return;   /* (a guest's own save is never written) */
@@ -693,7 +729,7 @@ int wonder_coop_ui(int action, void *data, unsigned size) {
     }
     int ok = 0;
     if (action == COOP_UI_VIEW && size == sizeof view)
-        view.choosing = view.phase == COOP_IDLE && (ask_connection || !wonder_profile_chosen()), view.direct = !wonder_profile_privacy(), view.waits = waits_here(), memcpy(data, &view, sizeof view), ok = 1;
+        view.choosing = view.phase == COOP_IDLE && (ask_connection || !wonder_profile_chosen()), view.direct = !wonder_profile_privacy(), view.waits = waits_here(), view.delay = view.phase >= COOP_LOBBY && !view.is_host ? room_delay : delay_here(), memcpy(data, &view, sizeof view), ok = 1;
     else if (action > COOP_UI_VIEW && action < COOP_UI_N && !session.on) {
         asked.action = action, asked.number = data && size == sizeof(int) ? *(const int *)data : 0, asked.text[0] = 0;
         if (action == COOP_UI_JOIN && data) snprintf(asked.text, sizeof asked.text, "%.*s", (int)(size < 31 ? size : 31), (const char *)data);

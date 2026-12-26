@@ -1880,11 +1880,15 @@ def main():
     split_flag = chunk_split_flag(part_mb) if part_mb else ""
     jobs, cut = [], False
     with_online = a.standalone and standalone.online_enabled()
+    discovery = None
+    if LINUX and with_online:
+        import wonder_online
+        discovery = wonder_online.discovery_chunk(gen) + ".c"
     for s in srcs:
         name = os.path.basename(s)
         obj = os.path.join(obj_dir, name[:-2] + ".o")
         sfl = source_flags(s, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl)
-        if LINUX and with_online and name == "code_019.c":
+        if name == discovery:
             # Only this chunk calls the private discovery initializer. Leave its definition intact.
             sfl = sfl + ["-Df_83e23480=hos_wonder_discovery_socket_init"]
         selected = part_mb and name.startswith("code_") and not name.startswith("code_hot") and os.path.dirname(s) == gen \
@@ -2344,7 +2348,7 @@ def main():
         except wonder_online.OnlineBuildError as error:
             print(f"@@error {error}", flush=True)
             return 1
-        objs = wonder_online.redirect_socket(objs, cc, out)
+        objs = wonder_online.redirect_socket(objs, cc, out, wonder_online.discovery_chunk(gen))
     rsp = os.path.join(out, "objs.rsp")
     open(rsp, "w", encoding="utf-8").write("\n".join('"%s"' % o.replace("\\", "/") for o in objs))
     if a.standalone and not vk_only and LINUX:

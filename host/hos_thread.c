@@ -45,6 +45,8 @@ struct HosThread {
     HANDLE handle;
     int started;
     int serial;   /* one of the frame's serial threads (hos_thread_serial), set with the name */
+    /* (Wondershot, named_so) how often it was renamed, and what each question of a name last answered and at which of these */
+    volatile uint32_t renamed, named_as[8];
     /* the kernel side (hos_svc.c): this thread's Horizon handle and the event it blocks on */
     uint32_t kernel_handle;
     HANDLE wake;
@@ -667,12 +669,52 @@ static void side_park(void) {
     ReleaseSRWLockExclusive(&side_lock);
     if (away) hos_vcore_back();
 }
+/* all_idle's questions (which) look at the name alone. Each thread is asked once under each name and keeps the answer: a
+   settle looks over every thread thousands of times a tick, and comparing names was half of its 1 ms. The answer is kept with
+   the count of renamings it was given at, so one given while the name was being written is asked again. HOS_SETTLE_FAST=0:
+   asked every time, as before */
+static int (*volatile asked[8])(const char *);
+static int settle_fast(void) {
+    static int on = -1;
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *e = getenv("HOS_SETTLE_FAST");
+        v = !e || strcmp(e, "0");
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+static int ask_at(int (*which)(const char *name)) {   /* (-1: no room, or switched off) */
+    for (int i = 0; settle_fast() && i < 8; i++) {
+        int (*was)(const char *) = __atomic_load_n(&asked[i], __ATOMIC_SEQ_CST);
+        if (!was && __atomic_compare_exchange_n(&asked[i], &was, which, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return i;
+        if (was == which) return i;   /* (was: what another put there just now, too) */
+    }
+    return -1;
+}
+static int named_so(HosThread *t, int (*which)(const char *name), int at) {
+    if (at < 0) return which(t->name);
+    const uint32_t now = (__atomic_load_n(&t->renamed, __ATOMIC_ACQUIRE) + 1) << 1;
+    uint32_t is = __atomic_load_n(&t->named_as[at], __ATOMIC_RELAXED);
+    if ((is & ~1u) != now) {
+        is = now | !!which(t->name);
+        __atomic_store_n(&t->named_as[at], is, __ATOMIC_RELAXED);
+    }
+    return (int)(is & 1);
+}
+/* (hos.h, hos_threads_parked_still) a held thread that was given work while the tick ran waits in hold_park, and touches nothing */
+static _Thread_local int parked_still;
+static int stands(HosThread *t) {
+    return parked_still && __atomic_load_n(&t->parked, __ATOMIC_SEQ_CST) && __atomic_load_n(&hold, __ATOMIC_SEQ_CST) == HOLD_ON;
+}
+void hos_threads_parked_still(int on) { parked_still = on; }
 static int all_idle(int (*which)(const char *name), int polling, const char **busy) {
     const LONG64 moves = __atomic_load_n(&idle_moves, __ATOMIC_SEQ_CST);
     const char *who = NULL;
+    const int at = ask_at(which);
     AcquireSRWLockShared(&threads_lock);
     for (int i = 0; i < nthreads && !who; i++)
-        if (threads[i] != cur && which(threads[i]->name) && !idle_now(threads[i], polling)) who = threads[i]->name;
+        if (threads[i] != cur && named_so(threads[i], which, at) && !stands(threads[i]) && !idle_now(threads[i], polling)) who = threads[i]->name;
     ReleaseSRWLockShared(&threads_lock);
     if (who) *busy = who;
     return !who && moves == __atomic_load_n(&idle_moves, __ATOMIC_SEQ_CST);
@@ -761,6 +803,7 @@ static void turn_let(void) {
     if (away) hos_vcore_back();
 }
 static int64_t settle_for(int (*which)(const char *name), int64_t limit_ns, int64_t polls_ns, const char **busy);
+static int nap(void);
 void hos_threads_hold_away(int on) { __atomic_store_n(&hold_away, on, __ATOMIC_SEQ_CST); }
 void hos_threads_hold(int on) {
     AcquireSRWLockExclusive(&hold_lock);
@@ -848,6 +891,7 @@ static void hold_park(HosThread *t) {
         ReleaseSRWLockShared(&threads_lock);
         snprintf(why, sizeof why, "%.40s %s %.40s %#llx main %s %#llx", t->name, stuck ? "stuck" : "late", stuck || !busy ? "" : busy, (unsigned long long)blr, by ? by : "?", (unsigned long long)lr);
         hos_wonder_coop_note("lent", why);
+        hos_wonder_coop_lent(why);
         if (late && !stuck) hos_log("wonder-coop: a frame held the loads for 20 s: %s", why);
         __atomic_store_n(&hold, HOLD_LENT, __ATOMIC_SEQ_CST);
         WakeAllConditionVariable(&hold_cv);
@@ -916,6 +960,21 @@ void hos_threads_idle_log(void) {
     ReleaseSRWLockShared(&threads_lock);
 }
 int64_t hos_threads_settle(int (*which)(const char *name), int64_t limit_ns, const char **busy) { return settle_for(which, limit_ns, limit_ns, busy); }
+/* A quarter of a millisecond on a high-resolution timer of this thread's own, 0: there is none. Nothing is counted: no core
+   given up, no wait noted */
+static int nap(void) {
+    static _Thread_local HANDLE timer;
+    static _Thread_local int tried;
+    if (!tried) {
+        tried = 1;
+        timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    }
+    LARGE_INTEGER due;
+    due.QuadPart = -2500;   /* relative, 100 ns units */
+    if (!timer || !SetWaitableTimerEx(timer, &due, 0, NULL, NULL, NULL, 0)) return 0;
+    WaitForSingleObject(timer, INFINITE);
+    return 1;
+}
 /* (polls_ns: from then on, one that only sleeps and looks again counts as idle) */
 static int64_t settle_for(int (*which)(const char *name), int64_t limit_ns, int64_t polls_ns, const char **busy) {
     const int64_t from = hos_now_ns();
@@ -925,9 +984,13 @@ static int64_t settle_for(int (*which)(const char *name), int64_t limit_ns, int6
         if (all_idle(which, took > polls_ns, busy)) break;
         took = hos_now_ns() - from;
         if (took > limit_ns) { took = -1; break; }
-        if (look < 200) YieldProcessor();
+        /* (a look is some forty times shorter with the names' answers kept: the first 200 alone would give the core away far
+           sooner than they did, so half a millisecond of them) */
+        if (look < 200 || (took < 500000 && settle_fast())) YieldProcessor();
         else if (took < 2000000) SwitchToThread();
-        else Sleep(1);
+        /* (in a session a tick waits for this, and Sleep(1) oversleeps it by a millisecond or more. The caller's core is given
+           up above already: the timer alone) */
+        else if (!hos_wonder_coop_on() || !nap()) Sleep(1);
     }
     if (away) hos_vcore_back();
     return took;
@@ -1011,6 +1074,17 @@ static DWORD WINAPI thread_main(void *p) {
     return 0;
 }
 
+/* (longshot) A thread's or fiber's stack, as the game hands it over: its pages marked for the renderer. The stores through SP
+   mark nothing (builder/crates/passes/src/marks.rs), so the renderer's write-back of an evicted texture that had this memory
+   before would take it for unused and put texels over a sleeping thread's frames (gpu/vk/vk_memory.cpp memory_publish) */
+static void stack_given(uint64_t stack, uint64_t size) {
+#if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
+    if (stack && size && hos_guest_range(stack, size)) hos_mark_seen(GP(stack), (size_t)size);
+#else
+    (void)stack, (void)size;
+#endif
+}
+
 HosThread *hos_thread_create(uint64_t guest_tt, uint64_t entry, uint64_t arg, uint64_t stack, uint64_t stack_size,
                              int priority, int core) {
     HosThread *t = (HosThread *)calloc(1, sizeof *t);
@@ -1019,6 +1093,7 @@ HosThread *hos_thread_create(uint64_t guest_tt, uint64_t entry, uint64_t arg, ui
     t->arg = arg;
     t->stack = stack;
     t->stack_size = stack_size;
+    stack_given(stack, stack_size);
     t->priority = priority;
     t->ideal_core = core;
     t->id = InterlockedIncrement64(&next_id);
@@ -1152,6 +1227,7 @@ int64_t hos_spin_ns(void) {
 void hos_thread_set_name(HosThread *t, const char *name) {
     t->hold_class = 0;
     snprintf(t->name, sizeof t->name, "%s", name);
+    __atomic_add_fetch(&t->renamed, 1, __ATOMIC_RELEASE);   /* (after the name: named_so) */
     __atomic_store_n(&t->serial, serial_name(t->name), __ATOMIC_RELAXED);   /* (atomic: SetThreadName may name another thread) */
 #ifdef TRACY_ENABLE
     if (t == cur) HT_THREAD_NAME(t->name);   /* (another thread's: Tracy shows the system's name, set below) */
@@ -2196,6 +2272,7 @@ HLE(_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi) {
     }
     memset(&f->ctx, 0, sizeof f->ctx);
     f->fn = ARG(1), f->arg = ARG(2), f->stack = ARG(3), f->size = ARG(4);
+    stack_given(f->stack, f->size);
     f->started = f->done = 0;
     f->host = CreateFiberEx(64 << 10, 64 << 20, FIBER_FLAG_FLOAT_SWITCH, fiber_main, f);
     if (!f->host) hos_fatal(c, "CreateFiberEx failed (%lu)", GetLastError());
@@ -2802,6 +2879,9 @@ int hos_threads_back(uint32_t tick, int stacks) {
         InterlockedExchange(&hold_openings, k->openings);
         return 1;
     }
-    for (int i = 0; i < k->n; i++) memcpy(A64_PTR(k->th[i].ctx.x[31]), k->stacks + k->th[i].stack_from, k->th[i].stack_size);
+    for (int i = 0; i < k->n; i++) {
+        memcpy(A64_PTR(k->th[i].ctx.x[31]), k->stacks + k->th[i].stack_from, k->th[i].stack_size);
+        stack_given(k->th[i].ctx.x[31], k->th[i].stack_size);   /* (put back after the pages: marked again, as when handed over) */
+    }
     return 1;
 }

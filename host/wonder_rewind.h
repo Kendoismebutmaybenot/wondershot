@@ -7,6 +7,7 @@ struct Ctx;
 /* (hos.h) hos_rewind_on: the game's memory is followed: from before its first store, or never */
 extern uint8_t hos_rewind_marks[];    /* pages the renderer took the mark of: written all the same (rx_backend.c) */
 enum { HOS_MARK_SEEN = 2 };           /* (a page's mark, a64_dirty: kept here since it was written, but not by the renderer) */
+enum { HOS_MARK_OLDER = 4 };          /* (set beside a mark: the renderer's own, rx_backend.c host_mark_older. A store puts 1) */
 void hos_rewind_begin(void);          /* before the game starts */
 /* Every one of the game's threads stands still and none holds a lock. keep: this is `tick`; 0: too much is new to follow in
    one go, ask again at the next. back: to a kept one; 0: not possible, nothing changed */

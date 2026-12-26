@@ -25,6 +25,7 @@ COOP_STUB int hos_wonder_coop_has(unsigned id) { (void)id; return 0; }
 COOP_STUB int hos_wonder_coop_players(void) { return 0; }
 COOP_STUB int hos_wonder_coop_pressed(int button) { (void)button; return 1; }
 COOP_STUB int hos_wonder_coop_try_waits(const volatile void *owner) { (void)owner; return 0; }
+COOP_STUB void hos_wonder_coop_lent(const char *why) { (void)why; }
 COOP_STUB void hos_wonder_coop_note(const char *what, const char *text) { (void)what, (void)text; }
 void hos_looks_online(int active);
 void hos_looks_online(int active) { (void)active; }   /* (host/wonder_looks.c) */

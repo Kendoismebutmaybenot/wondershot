@@ -23,13 +23,18 @@ POLL_DECL = r"""
    any of it.) The poll sits before the backward goto, after the body's stores: at the loop header, a call C cannot mark
    as returning (LLVM's willreturn) left the stores after it not guaranteed to execute, and nothing was promoted.
    a64_poll_cur finds the thread's context itself (host/mkw_glue.c, hos_ctx). A64_POLL_CTX keeps the old form for the
-   emulator-hosted DLL (nx2/rt/eden_shim.c), whose host's poll takes the context. */
+   emulator-hosted DLL (nx2/rt/eden_shim.c), whose host's poll takes the context.
+   The signal fence: a wait loop that reads plain memory another thread writes must read it again each turn, and without it
+   -O2 may hoist that loop-invariant load out of the loop, rereading only after a poll that was taken: the loop never ends
+   (tests/test_poll_hoist.py). It is a compiler barrier only; the guest registers in the noescape context stay promoted. */
 void a64_poll(Ctx *A64_NOESC c);
 void a64_poll_cur(void);
 #if defined(A64_POLLING) && defined(A64_POLL_CTX)
-#define A64_POLL(c) do { if (__builtin_expect(__atomic_load_n(&(c)->poll, __ATOMIC_RELAXED) != 0, 0)) a64_poll(c); } while (0)
+#define A64_POLL(c) do { __atomic_signal_fence(__ATOMIC_SEQ_CST); \
+    if (__builtin_expect(__atomic_load_n(&(c)->poll, __ATOMIC_RELAXED) != 0, 0)) a64_poll(c); } while (0)
 #elif defined(A64_POLLING)
-#define A64_POLL(c) do { if (__builtin_expect(__atomic_load_n(&(c)->poll, __ATOMIC_RELAXED) != 0, 0)) { \
+#define A64_POLL(c) do { __atomic_signal_fence(__ATOMIC_SEQ_CST); \
+    if (__builtin_expect(__atomic_load_n(&(c)->poll, __ATOMIC_RELAXED) != 0, 0)) { \
     __atomic_store_n(&(c)->poll, 0, __ATOMIC_RELAXED); a64_poll_cur(); } } while (0)
 #else
 #define A64_POLL(c) ((void)0)
