@@ -3,6 +3,18 @@
   "format": 1,
   "repo": "Kendoismebutmaybenot/wondershot",
   "name": "Wondershot",
+  "handles_discord_presence": true,
+  "system": {
+    "linux": {
+      "glibc": "2.35",
+      "minimum": {
+        "os": "x86-64 Linux desktop with glibc 2.35 or newer"
+      }
+    },
+    "minimum": {
+      "gpu": "A graphics card with a Vulkan driver"
+    }
+  },
   "inputs": [
     {
       "id": "game",
@@ -38,7 +50,8 @@
     "env": {
       "LONGSHOT_SHADER_STORE": "{data}/cache/shaders",
       "LONGSHOT_NFC_DIR": "{data}/Wondershot/user/nfc"
-    }
+    },
+    "opens": "game"
   },
   "prepare": {
     "program": [
@@ -156,6 +169,126 @@
       "defaults": {
         "controller_in_background": "0"
       }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "vsync": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vsync": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "vsync": "0"
+      }
+    },
+    {
+      "id": "frame_rate_cap",
+      "label": "Frame rate cap",
+      "choices": [
+        {
+          "label": "60 FPS",
+          "set": {
+            "frame_rate_cap": "0"
+          }
+        },
+        {
+          "label": "90 FPS",
+          "set": {
+            "frame_rate_cap": "1"
+          }
+        },
+        {
+          "label": "120 FPS",
+          "set": {
+            "frame_rate_cap": "2"
+          }
+        },
+        {
+          "label": "144 FPS",
+          "set": {
+            "frame_rate_cap": "3"
+          }
+        },
+        {
+          "label": "165 FPS",
+          "set": {
+            "frame_rate_cap": "4"
+          }
+        },
+        {
+          "label": "240 FPS",
+          "set": {
+            "frame_rate_cap": "5"
+          }
+        },
+        {
+          "label": "Uncapped",
+          "set": {
+            "frame_rate_cap": "6"
+          }
+        }
+      ],
+      "defaults": {
+        "frame_rate_cap": "0"
+      }
+    },
+    {
+      "id": "wonder_fog",
+      "label": "Fog",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "wonder_fog": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "wonder_fog": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "wonder_fog": "1"
+      }
+    },
+    {
+      "id": "wonder_bloom",
+      "label": "Bloom",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "wonder_bloom": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "wonder_bloom": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "wonder_bloom": "1"
+      }
     }
   ],
   "saves": [
@@ -176,6 +309,11 @@
       {
         "path": "{data}/Wondershot/logs"
       }
+    ],
+    "mods": [
+      {
+        "path": "{data}/Wondershot/mods"
+      }
     ]
   },
   "actions": [
@@ -188,6 +326,11 @@
       "id": "game",
       "label": "Open game folder",
       "open": "game"
+    },
+    {
+      "id": "mods",
+      "label": "Open mods folder",
+      "open": "mods"
     }
   ]
 }
