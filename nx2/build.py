@@ -1883,7 +1883,9 @@ def main():
     discovery = None
     if LINUX and with_online:
         import wonder_online
-        discovery = wonder_online.discovery_chunk(gen) + ".c"
+        # (a dry run with no game lifted, the release checks', has no chunk to look in)
+        if not a.dry_run or any(os.path.basename(s).startswith("code_") for s in srcs):
+            discovery = wonder_online.discovery_chunk(gen) + ".c"
     for s in srcs:
         name = os.path.basename(s)
         obj = os.path.join(obj_dir, name[:-2] + ".o")
