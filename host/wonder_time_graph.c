@@ -1,7 +1,8 @@
 /* Behaviour graphs (AINB). A Sequential (f_8004ae90) and a Repeat in its one-a-frame mode (f_8079ba40) go at most one child per
    update, so a loop of instant children (the graphs' frame counters) runs fps / 60 times too fast. Above 60 fps they step only on
    the updates that complete a 60 Hz frame. Until then the finished child is not run again, as after the step, so its write is
-   neither repeated nor lost. At ratio 1 every update has a tick and nothing changes. At 30 fps they still step once per update. */
+   neither repeated nor lost. A send followed by a reply check is not held (after_send). At ratio 1 every update has a tick and
+   nothing changes. At 30 fps they still step once per update. */
 #include "hos.h"
 #include "wonder_time.h"
 #include <math.h>
@@ -512,18 +513,26 @@ static uint32_t classify(Graph *g, uint32_t index) {
    it lies, so a graph loaded where another was is read again. */
 static _Atomic uint64_t verdicts[4096];
 
-static uint32_t node_verdict(Ctx *c, uint64_t node) {
+/* the graph a node object is part of, and its index there; 0 when the file is not one this reads */
+static int graph_of(Ctx *c, uint64_t node, Graph *g, uint32_t *index) {
     const uint64_t context = recomp_load64(c, node + 8);
     if (!context) return 0;
     const uint64_t resource = recomp_load64(c, context + 0x10);
     if (!resource) return 0;
-    Graph g = {.c = c, .file = recomp_load64(c, resource + 0x10), .records = recomp_load64(c, resource + 0x48)};
-    const uint32_t index = recomp_load16(c, node + 0x1c);
-    if (!g.file || u32(&g, g.file) != 0x20424941u /* "AIB " */ || u32(&g, g.file + 4) != 0x408) return 0;
-    g.nodes = u32(&g, g.file + 0x10);
-    const uint32_t commands = u32(&g, g.file + 0xc);
-    if (index >= g.nodes || commands > 4096 || g.records != g.file + 0x74 + 0x18 * (uint64_t)commands) return 0;
-    g.pool = g.file + u32(&g, g.file + 0x24);
+    *g = (Graph){.c = c, .file = recomp_load64(c, resource + 0x10), .records = recomp_load64(c, resource + 0x48)};
+    *index = recomp_load16(c, node + 0x1c);
+    if (!g->file || u32(g, g->file) != 0x20424941u /* "AIB " */ || u32(g, g->file + 4) != 0x408) return 0;
+    g->nodes = u32(g, g->file + 0x10);
+    const uint32_t commands = u32(g, g->file + 0xc);
+    if (*index >= g->nodes || commands > 4096 || g->records != g->file + 0x74 + 0x18 * (uint64_t)commands) return 0;
+    g->pool = g->file + u32(g, g->file + 0x24);
+    return 1;
+}
+
+static uint32_t node_verdict(Ctx *c, uint64_t node) {
+    Graph g;
+    uint32_t index;
+    if (!graph_of(c, node, &g, &index)) return 0;
     const uint64_t record = record_of(&g, index);
     uint64_t tag = recomp_load64(c, record + 0x2c) ^ recomp_load64(c, record + 0x34) * 0x9e3779b97f4a7c15ull;
     tag = (tag ^ record ^ (uint64_t)u32(&g, record + 0x14) << 32) * 0xff51afd7ed558ccdull;
@@ -537,6 +546,69 @@ static uint32_t node_verdict(Ctx *c, uint64_t node) {
     return verdict;
 }
 
+/* AINB 0x408: ten (count, start) pairs followed by offsets grouped by plug type.
+   Type 2 runs children, type 0 connects the condition read by a selector or BoolToSuccess. */
+static uint64_t graph_plugs(Graph *g, uint32_t index) {
+    return g->file + u32(g, record_of(g, index) + 0x14) + 24 * P_TYPES;
+}
+
+static uint32_t plug_target(Graph *g, uint64_t plugs, unsigned type, unsigned i) {
+    if (type == 2) i += u8(g, plugs) + u8(g, plugs + 2);
+    return u32(g, g->file + u32(g, plugs + 20 + 4 * (uint64_t)i));
+}
+
+/* Only inspect actions entered together. A send buried in a branch or an earlier
+   Sequential step says nothing about the transition currently being made. */
+static int message_step(Graph *g, uint32_t index, int reply) {
+    if (index >= g->nodes) return 0;
+    const uint64_t plugs = graph_plugs(g, index);
+    const int parallel = u16(g, record_of(g, index)) == 3;
+    const unsigned n = parallel ? u8(g, plugs + 4) : 1;
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t action = parallel ? plug_target(g, plugs, 2, i) : index;
+        if (action >= g->nodes) continue;
+        if (reply) {
+            const uint64_t inputs = graph_plugs(g, action);
+            if (u8(g, inputs) != 1) continue;
+            action = plug_target(g, inputs, 0, 0);
+            if (action >= g->nodes) continue;
+        }
+        char name[96];
+        text(g, g->pool, u32(g, record_of(g, action) + 8), name, sizeof name);
+        if (reply ? (!strcmp(name, "IsReceiveMessage") || !strcmp(name, "BossLarryIsReadyExitPedestal"))
+                  : (strstr(name, "SendMessage") || strstr(name, "SendMsg"))) return 1;
+    }
+    return 0;
+}
+
+/* Larry broadcasts to six pincer blocks, then starts a fresh six-reply count.
+   The blocks in turn send and check for a message. Holding either transition
+   until a whole tick can miss replies between updates. Keep the game's next-
+   update handoff for these pairs, without accelerating loops or ordinary waits. */
+static int after_send(Ctx *c, uint64_t node, uint64_t child) {
+    Graph g;
+    uint32_t index, finished;
+    if (!graph_of(c, node, &g, &index) || u16(&g, record_of(&g, index)) != 2) return 0;
+    const uint64_t block = g.file + u32(&g, record_of(&g, index) + 0x14);
+    const uint32_t first = u32(&g, block + 8 * P_BOOL), count = u32(&g, block + 8 * P_BOOL + 4);
+    for (uint32_t i = 0; i < count && i < 32; i++) {
+        const uint64_t p = g.file + u32(&g, g.file + u32(&g, g.file + 0x2c) + 4 * P_BOOL) + property_size[P_BOOL] * (uint64_t)(first + i);
+        char name[64];
+        text(&g, g.pool, u32(&g, p), name, sizeof name);
+        if (!strcmp(name, "IsLoop") && u32(&g, p + 8)) return 0;
+    }
+    if (recomp_load64(c, child + 8) != recomp_load64(c, node + 8)) return 0;
+    finished = recomp_load16(c, child + 0x1c);
+    if (!message_step(&g, finished, 0)) return 0;
+    const uint64_t plugs = graph_plugs(&g, index);
+    const unsigned n = u8(&g, plugs + 4);
+    for (unsigned i = 1; i < n; i++) {
+        if (plug_target(&g, plugs, 2, i - 1) == finished)
+            return message_step(&g, plug_target(&g, plugs, 2, i), 1);
+    }
+    return 0;
+}
+
 /* from a held step to the node runner's call for that child, on the same thread */
 static __thread uint64_t held_child;
 
@@ -546,6 +618,7 @@ void hos_wt_graph_step(Ctx *c) {
     if (c->z || hos_wonder_ticks()) return;
     /* flags bit 28: a finished child reruns its parent in the same update (f_8004ad90); holding it would spin */
     if (recomp_load32(c, c->x[19] + 0x18) & (1u << 28)) return;
+    if (after_send(c, c->x[19], c->x[20])) return;
     c->z = 1;
     held_child = c->x[20];
 }
