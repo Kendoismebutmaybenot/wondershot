@@ -53,7 +53,7 @@ DLSS starts with Preset M. When NVIDIA reports an override, the model row shows 
 
 ### Intel XeSS Super Resolution on Windows
 
-In the standalone Builder, open **Build Tools** and check **Intel XeSS Super Resolution**; in RecompLauncher, check the same option in **Easy Setup**. Review the [Intel XeSS licence](https://github.com/intel/xess/blob/de0fb9c1c510661c571164e1418ceca8101dab69/LICENSE.txt) and build or rebuild. This downloads Intel's verified Windows runtime and both notices, not a frame-generation component. The option is off by default and the game can still be built offline without it. Then choose **Intel XeSS** under **Graphics → Upscaling** on a compatible GPU. The Windows DLL is not a native Linux provider. For the requirements for a separately supplied native library, see [XeSS on Linux](docs/user/xess-linux.md).
+In the standalone Builder, open **Build Tools** and check **Intel XeSS Super Resolution**; in RecompLauncher, check the same option in **Easy Setup**. Review the [Intel XeSS licence](https://github.com/intel/xess/blob/de0fb9c1c510661c571164e1418ceca8101dab69/LICENSE.txt) and build or rebuild. This downloads Intel's verified Windows runtime and both notices, not a frame-generation component. The option is off by default and the game can still be built offline without it. Then choose **Intel XeSS** under **Graphics → Upscaling** on a compatible GPU. The Windows DLL is not a native Linux provider. For the requirements for a separately supplied native library, see [XeSS on Linux](https://github.com/Kendoismebutmaybenot/wondershot/blob/main/docs/user/xess-linux.md).
 
 ### AMD FSR upscaling
 

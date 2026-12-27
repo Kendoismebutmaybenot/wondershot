@@ -34,7 +34,7 @@ If FUSE is unavailable, use `--appimage-extract-and-run` to start the desktop in
 
 **AMD FSR 3.1** is built in. On a supported Vulkan GPU, choose it under **Graphics → Upscaling** in **PC Settings** or the **Insert / F1** menu. It does not need a download. For optional **AMD FSR 4**, check **AMD FSR 4 Super Resolution** under **Build Tools**, or **AMD FSR 4 upscaling** in **Easy Setup**, then build. A Builder packaged with the community provider verifies and installs it automatically. See [Wondershot's upscaling guide](../../README.md#amd-fsr-upscaling).
 
-**Intel XeSS** needs a compatible native libxess.so supplied separately. The native Linux Builder and Easy Setup do not download Intel's Windows DLL. See [XeSS on Linux](../../docs/user/xess-linux.md).
+**Intel XeSS** needs a compatible native libxess.so supplied separately. The native Linux Builder and Easy Setup do not download Intel's Windows DLL. See [XeSS on Linux](https://github.com/Kendoismebutmaybenot/wondershot/blob/main/docs/user/xess-linux.md).
 
 ## Experimental online play and HDR
 
