@@ -248,7 +248,7 @@ void wcn_check(uint32_t tick, uint32_t sum) {
     AcquireSRWLockExclusive(&lock);
     wc_check(&stream, tick, sum);
     if (stream.desync_slot >= 0 && state != WCN_OVER) {   /* (what each sees from here on is not the same game) */
-        hos_log("wonder-coop: out of step with player %d at tick %u", stream.desync_slot + 1, (unsigned)stream.desync_tick);
+        hos_log("wonder-coop: out of step with player %d at tick %u (local %08x, remote %08x; confirmed before %u, next %u)", stream.desync_slot + 1, (unsigned)stream.desync_tick, (unsigned)stream.desync_local, (unsigned)stream.desync_remote, (unsigned)stream.sure, (unsigned)stream.next);
         finish(WCN_ENDED_DESYNC);
     }
     ReleaseSRWLockExclusive(&lock);
@@ -271,7 +271,7 @@ uint32_t wcn_look(uint32_t *sure, int waits) {
     read_all(hos_now_ns());
     uint32_t wrong = wrong_now();
     if (alone.always && wrong == WC_NEVER && stream.at == stream.next && stream.next != alone.went && stream.next > 300 && stream.next > stream.loads + (uint32_t)alone.late + 1) wrong = found = stream.at = (alone.went = stream.next) - (uint32_t)alone.late;
-    if (sure) *sure = state == WCN_OVER || !stream.guesses ? WC_NEVER : stream.sure;
+    if (sure) *sure = !stream.guesses && state != WCN_OVER ? WC_NEVER : stream.sure;   /* a disconnect does not confirm the pending predictions */
     ReleaseSRWLockExclusive(&lock);
     return wrong;
 }

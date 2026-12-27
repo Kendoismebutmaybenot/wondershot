@@ -111,6 +111,7 @@ typedef struct {
 } Voice;
 
 static CRITICAL_SECTION lock;
+static SRWLOCK init_lock = SRWLOCK_INIT;
 static int lock_ready;
 static Voice voices[MAX_VOICES];
 static Mix mixes[MAX_MIXES];
@@ -122,7 +123,11 @@ static int lim_enabled;
 static int8_t sink_in[8];
 
 static void au_lock(void) {
-    if (!lock_ready) { InitializeCriticalSection(&lock); lock_ready = 1; }
+    if (!__atomic_load_n(&lock_ready, __ATOMIC_ACQUIRE)) {
+        AcquireSRWLockExclusive(&init_lock);
+        if (!lock_ready) { InitializeCriticalSection(&lock); __atomic_store_n(&lock_ready, 1, __ATOMIC_RELEASE); }
+        ReleaseSRWLockExclusive(&init_lock);
+    }
     EnterCriticalSection(&lock);
 }
 static void au_unlock(void) { LeaveCriticalSection(&lock); }
@@ -1761,6 +1766,8 @@ static void stream_mix(int16_t *pcm, int channels) {
     }
 }
 
+#include "wonder_coop_pcm.h"
+
 /* ---- by the game's ticks (Wondershot) ------------------------------------------------------------------------------
    An online campaign session runs the same game on every PC (host/wonder_coop.c), and the game goes by its sound: blocks move
    to the music's beat, and a scene waits for a jingle's end. So there the frames are mixed by the ticks, 800 samples each, and
@@ -1773,7 +1780,7 @@ static int64_t tick_put, tick_got;   /* (with the lock held) */
 static int tick_channels, tick_dry = 1;
 static double tick_part, tick_level = TICK_AIM;
 static volatile int by_ticks;
-static volatile int64_t last_tick_ns;
+static int64_t last_tick_ns;   /* accessed atomically by the sound device and simulation */
 static int64_t last_update_frame;
 
 /* How fast the ring is played, by how full it has been: as it comes for a third around the aim, so no pitch wavers */
@@ -1817,23 +1824,42 @@ static void mix_told(void) {
 /* (wonder_coop.c) A tick is about to start: from here on this PC's clock mixes nothing. What it mixed before the first is
    another number on every PC */
 void hos_audio_by_ticks(void) {
-    last_tick_ns = hos_now_ns();
-    if (by_ticks) return;
+    __atomic_store_n(&last_tick_ns, hos_now_ns(), __ATOMIC_RELEASE);
+    if (__atomic_load_n(&by_ticks, __ATOMIC_ACQUIRE)) return;
     au_lock();
-    by_ticks = 1, elapsed_frames = 0, last_update_frame = 0;
+    __atomic_store_n(&by_ticks, 1, __ATOMIC_RELEASE);
+    elapsed_frames = 0, last_update_frame = 0;
     au_unlock();
 }
-/* (wonder_coop.c, between two ticks; the mixer's thread for a frame that waits for a sound) 0: the renderer does not run */
-int hos_audio_tick_frame(int heard) {
-    static int16_t pcm[FRAME * OUT_MAX_CH];
-    if (!renderer_running) return 0;
+static WcPcm session_pcm;      /* simulation thread only; intentionally not part of the guest rewind snapshot */
+static void queue_committed(const int16_t *pcm, unsigned frames, unsigned channels) {
+    if (channels != (unsigned)tick_channels) return;   /* device has changed layout */
+    for (unsigned f = 0; f < frames; f++)
+        memcpy(tick_ring[tick_put++ % TICK_RING], pcm + f * channels, channels * sizeof *pcm);
+}
+void hos_audio_coop_begin(uint32_t tick) { wc_pcm_begin(&session_pcm, tick); }
+void hos_audio_coop_end(uint32_t tick) { wc_pcm_end(&session_pcm, tick); }
+void hos_audio_coop_back(uint32_t wrong) { wc_pcm_back(&session_pcm, wrong); }
+void hos_audio_coop_confirm(uint32_t sure) {
+    if (session_pcm.next >= sure || !session_pcm.slots[session_pcm.next % WC_PCM_SLOTS].complete) return;
+    au_lock();
+    wc_pcm_confirm(&session_pcm, sure, queue_committed);
+    au_unlock();
+}
+/* The game still gets every mixer event when its simulation is replayed. The rescue pump may
+   wake a guest thread stuck waiting for a sound, but must never add extra device samples. */
+int hos_audio_tick_frame(uint32_t tick, int rescue) {
+    int16_t pcm[FRAME * OUT_MAX_CH];
+    au_lock();
+    if (!renderer_running || (rescue && hos_now_ns() - __atomic_load_n(&last_tick_ns, __ATOMIC_ACQUIRE) <= 50000000)) {
+        au_unlock();
+        return 0;
+    }
     const int channels = out_channels;
     mix_frame(pcm, channels);
-    au_lock();
-    if (heard && channels == tick_channels)
-        for (int f = 0; f < FRAME; f++) memcpy(tick_ring[tick_put++ % TICK_RING], pcm + f * channels, (size_t)channels * sizeof *pcm);   /* (a tick that is run again was heard the first time) */
-    au_unlock();
+    if (!rescue) wc_pcm_add(&session_pcm, tick, pcm, FRAME, (unsigned)channels);
     mix_told();
+    au_unlock();
     return 1;
 }
 int hos_threads_frame_waits(void);   /* (hos_thread.c) */
@@ -1869,8 +1895,8 @@ static DWORD WINAPI renderer_main(void *p) {
         if (!renderer_running) continue;
         output_route_update();
         /* (a frame of the game that waits for its sound threads, and they for the next of these) */
-        waits = by_ticks && hos_now_ns() - last_tick_ns > 50000000 && hos_threads_frame_waits() ? waits + 1 : 0;
-        if (waits > 5) hos_audio_tick_frame(1);
+        waits = __atomic_load_n(&by_ticks, __ATOMIC_ACQUIRE) && hos_now_ns() - __atomic_load_n(&last_tick_ns, __ATOMIC_ACQUIRE) > 50000000 && hos_threads_frame_waits() ? waits + 1 : 0;
+        if (waits > 5) hos_audio_tick_frame(0, 1);
         au_lock();
         if (by_ticks) tick_play(pcm, out_channels);
         else mix_frame(pcm, out_channels), mix_told();

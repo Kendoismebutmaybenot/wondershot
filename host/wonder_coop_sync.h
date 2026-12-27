@@ -57,7 +57,7 @@ typedef struct WcSync {
     uint32_t at;                    /* the tick to run again next (`next`: none) */
     int guesses;                    /* the most ticks run beyond the inputs that are here (0: none) */
     int certain;                    /* the next tick runs only with all of its inputs (wc_certain) */
-    uint32_t loads;                 /* the last tick that was so, + 1 */
+    uint32_t loads;                 /* the last tick that was so (first production tick is 1) */
     int raised;                     /* how much our delay is up for that */
     int late[WC_PLAYERS];           /* the delay they would have needed with no guesses, while there were any */
     WcFrame ran[WC_HISTORY];        /* what each tick was run with */
@@ -93,6 +93,7 @@ typedef struct WcSync {
     uint32_t window, changed;
     uint32_t desync_tick;           /* the first tick whose state differed from desync_slot's (desync_slot -1: none) */
     int desync_slot;
+    uint32_t desync_local, desync_remote;  /* checksums at the first confirmed mismatch; diagnostics only */
     uint32_t waits;                 /* for the log */
 } WcSync;
 

@@ -295,8 +295,9 @@ static int loads_and_workers(const char *name) { return loads(name) || !strncmp(
 void hos_audio_by_ticks(void);
 void hos_threads_aside(int (*which)(const char *name), int shut);
 void hos_threads_aside_home(void);
-int hos_audio_tick_frame(int heard);
-static uint32_t heard;                   /* the next tick whose sound is played: one that is run again was heard */
+int hos_audio_tick_frame(uint32_t tick, int rescue);
+void hos_audio_coop_begin(uint32_t tick), hos_audio_coop_end(uint32_t tick);
+void hos_audio_coop_back(uint32_t wrong), hos_audio_coop_confirm(uint32_t sure);
 /* A timed-out worker has not handed its state back. Give it another chance before ending the session. */
 static int64_t wait_workers(int (*which)(const char *), int64_t limit) {
     const char *busy = NULL;
@@ -323,11 +324,12 @@ static void settle(void) {
     hos_threads_late(0);
     hos_threads_hold(2);
     hos_audio_by_ticks();
+    hos_audio_coop_begin(tick);
     settled = 0;
     settled_for();
     /* (nn_audio.c) the tick's 800 samples, in frames of 240; the sound's threads are done with one before the next */
-    for (uint32_t n = (uint32_t)((tick + 1ULL) * 10 / 3 - tick * 10ULL / 3); n && settled >= 0 && hos_audio_tick_frame(heard == tick); n--) settled_for();
-    if (settled >= 0 && heard == tick) heard++;
+    for (uint32_t n = (uint32_t)((tick + 1ULL) * 10 / 3 - tick * 10ULL / 3); n && settled >= 0 && hos_audio_tick_frame(tick, 0); n--) settled_for();
+    if (settled >= 0) hos_audio_coop_end(tick);
 }
 static void settle_late(void) {
     hos_threads_late(1);
@@ -473,7 +475,11 @@ static void due_step(int64_t now, int64_t later, int64_t gone, int still) {
 /* end of the clock (tests/test_wonder_coop_clock.py runs it) */
 static int over;                         /* the session: from then on this PC plays by itself */
 static uint32_t sure;                    /* every tick below ran with what was really pressed */
-static uint32_t look_for(int waits) { return wcn_on() && !over ? wcn_look(&sure, waits) : (sure = WC_NEVER); }
+static uint32_t look_for(int waits) {
+    const uint32_t wrong = wcn_on() && !over ? wcn_look(&sure, waits) : (sure = WC_NEVER);
+    if (!over) hos_audio_coop_confirm(wrong < sure ? wrong : sure);
+    return wrong;
+}
 static uint32_t look(void) { return look_for(0); }
 /* Early input: hints make wrong guesses known at any moment. Each picture is looked for and gets one go back at most, made as
    late as it can be and still be in time, so that what comes meanwhile is in it too */
@@ -562,6 +568,7 @@ static int64_t copied;                   /* of `work`, the copy of its state */
 static WcCost cost = {.told = 1};        /* what a new tick, one run again and a go back take here (wc_redo) */
 static void lap(int what) {
     const int64_t now = hos_now_ns();
+    if (!lap_at) { lap_at = now; return; }   /* first sample is not the uptime of this PC */
     const int replayed = run_again && !part && (what == LAP_AGAIN || what == LAP_SETTLE || what == LAP_QUIET || what == LAP_KEEP || what == LAP_ASIDE);
     (replayed ? rerun : spent)[what] += now - lap_at;
     /* (with Rollback input, going back and running again is not the tick's own time: that has its own rule, the budget spell) */
@@ -801,6 +808,7 @@ static int back_to(uint32_t wrong) {
         wcn_leave(), ends();
         return 0;
     }
+    hos_audio_coop_back(wrong);
     const int64_t went = hos_now_ns() - from;
     back_cost += (went - back_cost) / 4;
     wc_cost(&cost, WC_COST_BACK, (uint32_t)(went / 1000));
@@ -885,7 +893,7 @@ void hos_wonder_coop_frame(Ctx *c) {
     session_read();
     lab_read();
     if (!hos_wonder_coop_on()) return;
-    static int kept, tired;   /* this tick can be gone back to; no copies for now */
+    static int kept, tired, course;   /* course: this whole tick was ordinary, reversible gameplay */
     if (trace && !part && run_open) {
         char text[200];
         trace_frame(text, sizeof text, &shown[tick % SHOWN]);
@@ -905,7 +913,10 @@ void hos_wonder_coop_frame(Ctx *c) {
         lap(LAP_BACK);
     } else {
         /* the tick is over: what it asked of the loads is done now. Some of that is not undone: first the tick must be sure */
-        if (!over && loading()) {
+        /* A map input, pause, or event can start a save or scene transition before the load flag
+           goes up. Validate the inputs before letting those guest workers perform irreversible work. */
+        course = tick >= SEEDED && in_course();
+        if (!over && !course && sure <= tick && wcn_guesses()) {
             hos_threads_hold_away(1);
             const uint32_t wrong = tick_sure();
             hos_threads_hold_away(0);
@@ -937,6 +948,10 @@ void hos_wonder_coop_frame(Ctx *c) {
         trace_picture(0, run_ns, &shown[tick % SHOWN]);
         hos_threads_aside_home();
         rate = tick < newest ? rate : rate_now();
+        /* A fractional picture runs the real game's frame even with unchanged input. On the
+           map/in a dialog this can schedule the same guest jobs twice. Never run these extra
+           frames across a non-reversible boundary; keep the requested presentation rate in play. */
+        if (!course) rate = 60;
         if (early && tick > strain.judged) judge_cost();
         if (early && tired) rate = 60;
         if (!early && tick == newest) {
@@ -954,7 +969,7 @@ void hos_wonder_coop_frame(Ctx *c) {
         const uint32_t known = early && !over && skips_wrong() ? look() : WC_NEVER;
         kept = 0;
         if (known == WC_NEVER) {
-            if (rate != 60 || (wcn_guesses() && tick >= SEEDED)) {
+            if (rate != 60 || (course && wcn_guesses())) {
                 const int64_t from = early && own ? hos_now_ns() : 0;
                 kept = hos_rewind_keep(tick, sure <= tick);
                 if (early && own) copied = hos_now_ns() - from;
@@ -1026,7 +1041,7 @@ void hos_wonder_coop_frame(Ctx *c) {
         if (over || !wcn_on()) { lab_frame(&f, tick + 1); if (over) memset(&f, 0, sizeof f); break; }
         const char *busy = NULL;
         hos_threads_hold_away(1);
-        const int got = wcn_frame(lab_me < 0 ? player_local : lab_local, &f, (wcn_guesses() && !kept) || tick <= SEEDED || hos_threads_settle(films, 0, &busy) < 0 ? 1 : tired ? 2 : 0);
+        const int got = wcn_frame(lab_me < 0 ? player_local : lab_local, &f, (wcn_guesses() && (!course || !kept)) || tick <= SEEDED || hos_threads_settle(films, 0, &busy) < 0 ? 1 : tired ? 2 : 0);
         hos_threads_hold_away(0);
         lap(LAP_WAIT);
         if (got == 1) break;

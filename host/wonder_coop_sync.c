@@ -282,7 +282,7 @@ static int in_hand(const WcSync *s, int i) { return (int)(s->have[i] - s->next) 
 static int lacks(const WcSync *s, int i) { return in_hand(s, i) <= (s->certain && i != s->slot ? s->guesses : 0); }
 void wc_certain(WcSync *s, int on) {
     s->certain = on && s->guesses;
-    if (on == 1) s->loads = s->next + 1;
+    if (on == 1) s->loads = s->next;   /* wc_input/adapt run on this tick, before wc_tick increments next */
 }
 int wc_guess(WcSync *s, int guesses) {
     if (guesses == s->guesses) return 1;
@@ -331,7 +331,10 @@ static int frame_same(const WcFrame *a, const WcFrame *b) {
 static void compare(WcSync *s, int slot, uint32_t tick, uint32_t sum) {
     const WcCheck *mine = &AT(s->checks, tick);
     if (tick >= s->sure) s->theirs[slot][tick % WC_CHECKS] = (WcCheck){tick, sum};   /* (looked at once the tick is sure here) */
-    else if (mine->tick == tick && mine->sum != sum && (s->desync_slot < 0 || tick < s->desync_tick)) s->desync_tick = tick, s->desync_slot = slot;
+    else if (mine->tick == tick && mine->sum != sum && (s->desync_slot < 0 || tick < s->desync_tick)) {
+        s->desync_tick = tick; s->desync_slot = slot;
+        s->desync_local = mine->sum; s->desync_remote = sum;
+    }
 }
 uint32_t wc_wrong(WcSync *s) {
     int sure = 1;

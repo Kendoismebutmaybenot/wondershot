@@ -12,6 +12,14 @@ RUN_ALL_ARGS = ["--cc", "{cc}"]
 CC = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
 
 HOST = r'''
+/* This extracted scheduler deliberately omits consumers in the full host. Older Linux clang
+   doesn't know this optional warning; don't reject an otherwise valid harness under -Werror. */
+#ifdef __clang__
+#if __has_warning("-Wunused-but-set-global")
+#pragma clang diagnostic ignored "-Wunused-but-set-global"
+#endif
+#endif
+#define hos_audio_coop_confirm(sure) (void)(sure)
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -90,7 +98,7 @@ class EarlyScheduler(unittest.TestCase):
             src, exe = Path(tmp) / "t.c", Path(tmp) / ("t.exe" if os.name == "nt" else "t")
             src.write_text(HOST + slice_code + MAIN, encoding="utf-8")
             subprocess.run([CC, "-std=gnu11", "-O1", "-Wall", "-Werror", "-Wno-unused-function",
-                            "-Wno-unused-variable", "-Wno-unused-but-set-global", str(src), "-o", str(exe)], check=True)
+                            "-Wno-unused-variable", str(src), "-o", str(exe)], check=True)
             r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("PASS", r.stdout)

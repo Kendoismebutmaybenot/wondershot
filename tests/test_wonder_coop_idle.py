@@ -322,7 +322,8 @@ class Idle(unittest.TestCase):
         code += cut(THREAD, "static HosThread *side_strays(void) {") + cut(THREAD, "void hos_threads_aside_home(void) {")
         self.assertEqual(run(HOME + code + HOME_CHECK), "ok")
         coop = cut((ROOT / "host" / "wonder_coop.c").read_text(encoding="utf-8"), "void hos_wonder_coop_frame(Ctx *c) {")
-        self.assertLess(coop.index("if (!over && loading()) {"), coop.index("        settle();"))
+        self.assertLess(coop.index("course = tick >= SEEDED && in_course();"), coop.index("if (!over && !course && sure <= tick && wcn_guesses()) {"))
+        self.assertLess(coop.index("const uint32_t wrong = tick_sure();"), coop.index("        settle();"))
 
     def test_waiters_and_the_lock_kept_for_one(self):
         kinds = line((ROOT / "host" / "hos.h").read_text(encoding="utf-8"), "enum { HOS_IDLE_NO,")

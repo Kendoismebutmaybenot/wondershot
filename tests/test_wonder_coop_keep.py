@@ -21,7 +21,7 @@ ORDER = r'''
 #define WC_NEVER 0xffffffffu
 enum { SEEDED = 2, WC_PLAYERS = 4, LAP_KEEP, WHOLE = 16666666 };
 static uint32_t tick, newest, sure, wrong_is, uncopied;
-static int early, over, rate, guesses, kept;
+static int early, over, rate, guesses, kept, course = 1;
 static FILE *trace;
 static int calm = 100, tired, copies, judged_copies, own = 1;
 static int64_t work, copied, lap_at, spent[LAP_KEEP + 1];
@@ -92,6 +92,14 @@ int main(void) {
     fail_keep = 0;
     ends(1, WC_NEVER);
     CHECK(strstr(done, "keep guess ") && !tired && kept && guesses == 3);
+    /* Menu/map/transition: no rollback checkpoint or fractional guest frames, even at 120.
+       Returning to a playable course must restore high-rate presentation and rollback. */
+    course = 0; rate = 120; guesses = 8;
+    ends(1, WC_NEVER);
+    CHECK(!kept && !copies && rate == 60 && strstr(done, "pass ") && strstr(done, "check "));
+    course = 1; rate = 120;
+    ends(1, WC_NEVER);
+    CHECK(kept && copies == 1 && rate == 120 && strstr(done, "keep "));
     puts(skips ? "skips" : "copies");
     return 0;
 }
@@ -164,6 +172,8 @@ static void hos_threads_parked_still(int on) { still = on; }
 #define hos_threads_hold(...) (void)0
 #define hos_threads_late(...) (void)0
 #define hos_audio_by_ticks() (void)0
+#define hos_audio_coop_begin(t) (void)(t)
+#define hos_audio_coop_end(t) (void)(t)
 #define hos_audio_tick_frame(...) 0
 #define lap(...) (void)0
 static void wcn_leave(void) {}
@@ -224,7 +234,7 @@ def build(folder, code):
 
 class CoopKeepTests(unittest.TestCase):
     def test_worker_timeout_vetoes_restore_and_stays_an_error(self):
-        settle = between("static uint32_t heard;", "int hos_wonder_coop_loaded")
+        settle = between("/* A timed-out worker", "int hos_wonder_coop_loaded")
         quiet = between("static int quiet(", "static void presses_note(void);")
         picture = between("        if (!quiet())", "        const int64_t took = hos_now_ns() - began;")
         abort = between("static void abort_workers(void)", "/* Back to before `wrong`")
