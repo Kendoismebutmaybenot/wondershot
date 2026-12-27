@@ -557,28 +557,50 @@ static uint32_t plug_target(Graph *g, uint64_t plugs, unsigned type, unsigned i)
     return u32(g, g->file + u32(g, plugs + 20 + 4 * (uint64_t)i));
 }
 
-/* Only inspect actions entered together. A send buried in a branch or an earlier
-   Sequential step says nothing about the transition currently being made. */
-static int message_step(Graph *g, uint32_t index, int reply) {
-    if (index >= g->nodes) return 0;
+static int is_send_name(const char *name) {
+    return strstr(name, "SendMessage") || strstr(name, "SendMsg");
+}
+static int is_reply_name(const char *name) {
+    return !strcmp(name, "IsReceiveMessage") || !strcmp(name, "BossLarryIsReadyExitPedestal") ||
+           !strcmp(name, "IsReceiveMsgEndAttackPincerBlock3rd") || !strcmp(name, "GetPincerBlockEndBreakMsgInfo");
+}
+/* Lemmy's riding manager enters a setup Parallel followed by its receive
+   sequence. Do not consider arbitrary future waits part of the handoff. */
+static int riding_setup(Graph *g, uint32_t index) {
+    if (index >= g->nodes || u16(g, record_of(g, index)) != 3) return 0;
     const uint64_t plugs = graph_plugs(g, index);
-    const int parallel = u16(g, record_of(g, index)) == 3;
-    const unsigned n = parallel ? u8(g, plugs + 4) : 1;
-    for (unsigned i = 0; i < n; i++) {
-        uint32_t action = parallel ? plug_target(g, plugs, 2, i) : index;
-        if (action >= g->nodes) continue;
-        if (reply) {
-            const uint64_t inputs = graph_plugs(g, action);
-            if (u8(g, inputs) != 1) continue;
-            action = plug_target(g, inputs, 0, 0);
-            if (action >= g->nodes) continue;
-        }
-        char name[96];
-        text(g, g->pool, u32(g, record_of(g, action) + 8), name, sizeof name);
-        if (reply ? (!strcmp(name, "IsReceiveMessage") || !strcmp(name, "BossLarryIsReadyExitPedestal"))
-                  : (strstr(name, "SendMessage") || strstr(name, "SendMsg"))) return 1;
-    }
+    if (u8(g, plugs + 4) != 2) return 0;
+    const uint32_t module = plug_target(g, plugs, 2, 1);
+    if (module >= g->nodes) return 0;
+    char name[64];
+    text(g, g->pool, u32(g, record_of(g, module) + 8), name, sizeof name);
+    return !strcmp(name, "_LocalModule_3512cb401c83.module");
+}
+
+/* Follow the conditions evaluated on entry and the actions of a Parallel,
+   never the possible outcomes of a Branch. Bound both depth and total work
+   because a graph can reference the same subgraph through many inputs. */
+static int message_tree(Graph *g, uint32_t index, int reply, unsigned depth, unsigned *left) {
+    if (index >= g->nodes || !depth || !*left) return 0;
+    --*left;
+    const uint64_t record = record_of(g, index);
+    char name[96];
+    text(g, g->pool, u32(g, record + 8), name, sizeof name);
+    if (reply ? is_reply_name(name) : is_send_name(name)) return 1;
+    const unsigned type = u16(g, record);
+    const uint64_t plugs = graph_plugs(g, index);
+    const unsigned plug = type == 3 || (reply && type == 2) ? 2 : 0;
+    unsigned count = u8(g, plugs + 2 * plug);
+    if (reply && type == 2 && count > 1)
+        count = riding_setup(g, plug_target(g, plugs, 2, 0)) ? 2 : 1;
+    for (unsigned i = 0; i < count && *left; i++)
+        if (message_tree(g, plug_target(g, plugs, plug, i), reply, depth - 1, left)) return 1;
     return 0;
+}
+
+static int message_step(Graph *g, uint32_t index, int reply) {
+    unsigned left = 64;
+    return message_tree(g, index, reply, 10, &left);
 }
 
 /* Larry broadcasts to six pincer blocks, then starts a fresh six-reply count.

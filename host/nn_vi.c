@@ -2,6 +2,7 @@
    layer, and the display's vsync event, signaled at 60 Hz by a host thread. HDR and VRR are reported unsupported,
    so the game takes its SDR path. Frames are paced at the native NVN layer's window acquire (the end of this file). */
 #include "hos.h"
+int rx_option(int id, int otherwise);
 #include "wonder_rewind.h"
 #include "wonder_coop.h"
 #include "slow_stretch.h"   /* (a slow stretch's line in the log: each present counted) */
@@ -162,7 +163,6 @@ static volatile int present_interval = 1;
    own limiter and step when the cap comes down. HOS_FPS_MAX=30 or <61-1000> goes over the row for a run, with any number (a 75 or
    100 Hz screen) where the row has steps. Unset or 60: 60, as on the console */
 int hos_ini_option(const char *key, int otherwise);   /* (nn_applet.c) */
-int rx_option(int id, int otherwise);
 enum { FPS_UNCAPPED = 1000, FPS_MOVIE = 240 };   /* (FPS_MOVIE: the pacing while a movie plays, issue #73, below) */
 /* (longshot, issue #73: the wall time of the movie player's last update, ns, 0 before the first: stamped at the top of
    hos_movie_frames (the lift calls it once per update of a movie player, f_83b7c710) and watched by fps_refresh at each
@@ -561,8 +561,7 @@ int hos_vi_native_interval(Ctx *c, int requested) {
        paced to the game's interval, as before */
     static int game_interval = -1;
     if (game_interval < 0) game_interval = env_on("HOS_GAME_INTERVAL");
-    int rx_option(int id, int otherwise);
-    const int clamped = requested < 1 ? 1 : requested > 4 ? 4 : requested;
+        const int clamped = requested < 1 ? 1 : requested > 4 ? 4 : requested;
     /* (longshot) HOS_FPS_MAX=30 has its own display period; interval 2 would pace it to 15.
        It also keeps real time even when the saved Game speed is Per frame. */
     fps_refresh();
@@ -1036,6 +1035,35 @@ static int carry_fractions(void) {
     const int rate = __atomic_load_n((const int *)GP(mod + 0x2c8), __ATOMIC_RELAXED);
     return rate >= 15 && rate <= 60 && 60 % rate != 0;
 }
+/* (nx2/oot_patches.py patch_wonder_native_timer) f_800fd8c0's fallback when f_800fdb60 returns 0 above 60 fps. */
+#include "wonder_fallback_timer.h"
+static WonderFallbackCarry wonder_fallback_state;
+static SRWLOCK wonder_fallback_lock = SRWLOCK_INIT;
+uint32_t hos_wonder_native_timer_fallback(uint64_t timer) {
+    const uint64_t time_obj = recomp_load64(NULL, 0x83bb9a00ULL);
+    const uint32_t step_bits = time_obj ? recomp_load32(NULL, time_obj + 0x10) : 0;
+    const int carry = fps_now > 60;
+    double clock_fraction = 0;
+    if (carry) {
+        const uint64_t root = recomp_load64(NULL, 0x83b30200ULL);
+        const uint64_t q = root ? recomp_load64(NULL, root + 0x48) : 0;
+        if (q) {
+            const uint32_t slot = recomp_load32(NULL, timer + 8);
+            const uint64_t at = q + (uint64_t)(slot > 5 ? 0 : slot) * 16;
+            const uint64_t bits = recomp_load64(NULL, at);
+            double now;
+            memcpy(&now, &bits, sizeof now);
+            const uint32_t start = recomp_load32(NULL, at + 8);
+            const uint32_t last = recomp_load32(NULL, timer);
+            const double elapsed = now - (double)start;
+            if (elapsed > (double)last) clock_fraction = elapsed;
+        }
+    }
+    AcquireSRWLockExclusive(&wonder_fallback_lock);
+    const uint32_t out = wonder_fallback_amount(&wonder_fallback_state, timer, step_bits, clock_fraction, carry);
+    ReleaseSRWLockExclusive(&wonder_fallback_lock);
+    return out;
+}
 /* (nx2/oot_patches.py patch_whole_frames) the whole frames a game counter at `at` takes for an amount of the frame step (its
    float's bits): with the frames' own time as the step, their fractions carried per counter; else cut as the game cuts it */
 #include "frame_whole.h"
@@ -1366,13 +1394,85 @@ int hos_wonder_rotation_tick(Ctx *live, Ctx *call) {
    graphs and the game's other counters do not evict each other. For casts after arithmetic see exb_counter below.
    Return -1 to use the game's conversion. */
 static FrameWhole exb_whole_state;
-static __thread struct { uint64_t out, ctx, pc; uint32_t bits; int ready; } exb_step;
+static __thread struct { uint64_t out, ctx, pc; uint32_t bits, base_bits; int ready; } exb_step;
 void hos_exb_step_begin(uint64_t out, uint64_t ctx, uint64_t pc) {
     exb_step.pc = pc;
     exb_step.out = out, exb_step.ctx = ctx, exb_step.ready = 0;
 }
 void hos_exb_step_end(uint32_t bits) {
     exb_step.bits = bits, exb_step.ready = 1;
+    exb_step.base_bits = 0;
+    /* Only the beat expressions have a preceding float in this scratch area.
+       In particular a direct StepRate cast can start at offset zero. */
+    if (exb_step.pc >= 16 && exb_step.out >= 4) {
+        const uint8_t *call = GP(exb_step.pc);
+        if (call[0] == 0x1b && call[1] == 5 && call[2] == 4 && !call[3] &&
+            !memcmp(call - 8, "\x07\x05\x02\x03\0\0", 6))
+            memcpy(&exb_step.base_bits, GP(exb_step.out - 4), 4);
+    }
+}
+/* BGM-synced animations: CastFloatToInt(beatRatio * K + C * StepRate()).
+   The two operands before StepRate copy the source input into GMem[dest] and
+   multiply it by K; GMem[src] holds the returned step (optionally scaled by
+   the constant C first). At 60 FPS C*1 is the frame offset the graph expects;
+   above 60 FPS replace the fractional term with that whole-frame offset so the
+   integer frame matches the 60 FPS sequence instead of shifting behind it. */
+static int exb_beat_cast(uint64_t start, uint64_t pc, uint64_t at, uint32_t step_bits, uint32_t result_bits,
+                         uint32_t base_bits, uint32_t *out) {
+    const uint64_t spacing = pc - start;
+    if ((spacing != 16 && spacing != 24) || start < 16 || pc < 8) return 0;
+    const uint8_t *op = GP(pc - 8), *call = GP(start), *pre2 = GP(start - 16), *pre1 = GP(start - 8);
+    const unsigned dest = op[4] | op[5] << 8, src = op[6] | op[7] << 8;
+    if (op[0] != 5 || op[1] != 5 || op[2] != 2 || op[3] != 2 || src != dest + 4) return 0;
+    if ((unsigned)(op[10] | op[11] << 8) != dest) return 0;
+    if (exb_step.out < at || exb_step.out - at != (uint64_t)(src - dest)) return 0;
+    if (call[0] != 0x1b || call[1] != 5 || (unsigned)(call[2] | call[3] << 8) != src) return 0;
+    if (pre2[0] != 2 || pre2[1] != 5 || pre2[2] != 2 || pre2[3] != 6 ||
+        (unsigned)(pre2[4] | pre2[5] << 8) != dest) return 0;
+    if (pre1[0] != 7 || pre1[1] != 5 || pre1[2] != 2 || pre1[3] != 3 ||
+        (unsigned)(pre1[4] | pre1[5] << 8) != dest) return 0;
+    if (spacing == 24) {
+        const uint8_t *mul = GP(start + 8);
+        if (mul[0] != 7 || mul[1] != 5 || mul[2] != 2 || mul[3] != 3 ||
+            (unsigned)(mul[4] | mul[5] << 8) != src) return 0;
+    }
+    float step, result, base, term;
+    memcpy(&step, &step_bits, 4), memcpy(&result, &result_bits, 4);
+    memcpy(&base, &base_bits, 4), memcpy(&term, GP(exb_step.out), 4);
+    if (!(step > 0.0f && step < 1.0f && base >= 0.0f && base < 16777216.0f &&
+          term >= 0.0f && term < 16777216.0f && result >= 0.0f && result < 16777216.0f)) return 0;
+    if (result != base + term) return 0;
+    const float scale = term / step;
+    if (dest != 0 || scale != (spacing == 24 ? 2.0f : 1.0f)) return 0;
+    const float want = base + scale;
+    if (!(want >= 0.0f && want < 2147483648.0f)) return 0;
+    *out = (uint32_t)(int32_t)want;
+    return 1;
+}
+/* Jugemu Cloud's IsRideJugemuCloudPlayer.InTimer:
+   CastToInt(literal * StepRate()) (int literal -> CastToFloat -> multiply by the
+   returned step -> CastToInt). Treat the input as a delta and carry
+   the fractional part per expression so its total stays literal per 60 Hz. */
+static int exb_product_cast(uint64_t start, uint64_t pc, uint64_t at, uint32_t step_bits, uint32_t result_bits,
+                            uint32_t *out) {
+    if (pc != start + 16 || start < 16 || pc < 8) return 0;
+    const uint8_t *op = GP(pc - 8), *call = GP(start), *pre1 = GP(start - 8), *pre2 = GP(start - 16);
+    const unsigned dest = op[4] | op[5] << 8, src = op[6] | op[7] << 8;
+    if (op[0] != 7 || op[1] != 5 || op[2] != 2 || op[3] != 2 || src != dest + 4) return 0;
+    if ((unsigned)(op[10] | op[11] << 8) != dest) return 0;
+    if (exb_step.out < at || exb_step.out - at != (uint64_t)(src - dest)) return 0;
+    if (call[0] != 0x1b || call[1] != 5 || (unsigned)(call[2] | call[3] << 8) != src) return 0;
+    if (pre1[0] != 0x1b || pre1[1] != 5 || (unsigned)(pre1[2] | pre1[3] << 8) != dest) return 0;
+    if (pre2[0] != 2 || pre2[1] != 3 || pre2[2] != 2 || pre2[3] != 0 ||
+        (unsigned)(pre2[4] | pre2[5] << 8) != dest) return 0;
+    const unsigned literal = pre2[6] | pre2[7] << 8;
+    if (literal != 5 || dest != 0) return 0;
+    float step, result;
+    memcpy(&step, &step_bits, 4), memcpy(&result, &result_bits, 4);
+    if (!(step > 0.0f && step < 1.0f && result > 0.0f && result < 16777216.0f)) return 0;
+    if (result != (float)literal * step) return 0;
+    *out = result_bits;
+    return 1;
 }
 /* EXB's CFN dispatcher (8004bef0) keeps the current eight-byte instruction in x23.
    Match CastToInt(counter +/- StepRate()) only for the integer feedback expressions.
@@ -1381,8 +1481,27 @@ void hos_exb_step_end(uint32_t bits) {
    a graph's GMem scratch (e.g. Baby Bob-omb's hug, attachment and bomb counters). */
 static int64_t exb_counter(uint64_t at, uint32_t bits, uint64_t pc) {
     const uint64_t start = exb_step.pc;
+    if (!start) return -1;
+    uint32_t amount = 0;
+    if (exb_beat_cast(start, pc, at, exb_step.bits, bits, exb_step.base_bits, &amount)) {
+        if (!carry_fractions()) return -1;
+        exb_step.ready = 0;
+        return (int64_t)amount;
+    }
+    if (exb_product_cast(start, pc, at, exb_step.bits, bits, &amount)) {
+        if (!carry_fractions()) return -1;
+        exb_step.ready = 0;
+        static FrameWhole products;
+        uint64_t board;
+        memcpy(&board, GP(exb_step.ctx + 0x18), sizeof board);
+        const uint64_t key = (board ? board : at) * 0x9e3779b97f4a7c15ULL ^ pc;
+        AcquireSRWLockExclusive(&frame_whole_lock);
+        const uint32_t whole = frame_whole(&products, key, amount, 1);
+        ReleaseSRWLockExclusive(&frame_whole_lock);
+        return (int64_t)whole;
+    }
     const int scaled = pc == start + 24;
-    if (!start || (!scaled && pc != start + 16) || at + (scaled ? 8 : 4) != exb_step.out) return -1;
+    if ((!scaled && pc != start + 16) || at + (scaled ? 8 : 4) != exb_step.out) return -1;
     float step, result;
     memcpy(&step, &exb_step.bits, 4);
     memcpy(&result, &bits, 4);
@@ -1444,6 +1563,30 @@ int64_t hos_exb_step_int(uint64_t at, uint32_t bits, uint64_t pc) {
     if (carry) whole_seen(bits, 1, whole, carry);
     ReleaseSRWLockExclusive(&frame_whole_lock);
     return carry ? (int64_t)whole : -1;
+}
+/* (nx2/oot_patches.py patch_wonder_fade_alpha) Fade controllers (f_801ff070, f_801ff230 and f_813a1930) keep a
+   float countdown at +0x44 and alpha rate at +0x3c. At 60 FPS the
+   countdown is integral, so (int)timer and timer are identical. Above 60 FPS
+   the integer snapshots lose the fraction every update and, because the state
+   field at +0x38/+56 stores floor(timer), stop the fade before its endpoint.
+   Keep the integer field as the remaining whole frames (ceil) and compute the
+   alpha from the fractional timer clamped at zero so the fade completes. */
+uint32_t hos_wonder_fade_frames(uint32_t timer_bits) {
+    float timer;
+    memcpy(&timer, &timer_bits, 4);
+    if (!(timer > 0.0f)) return 0;
+    if (timer >= 2147483647.0f) return 2147483647;
+    return (uint32_t)(fps_now > 60 ? ceilf(timer) : timer);
+}
+uint32_t hos_wonder_fade_value(uint32_t timer_bits) {
+    float timer;
+    memcpy(&timer, &timer_bits, sizeof timer);
+    if (!(timer > 0.0f)) return 0;
+    if (fps_now <= 60) {
+        timer = truncf(timer);
+        memcpy(&timer_bits, &timer, sizeof timer);
+    }
+    return timer_bits;
 }
 /* (nx2/oot_patches.py patch_loop_steps, patch_loop_pose) the step of an animation entry's clock, and the time a skeleton is drawn at,
    for a loop of one frame or less while the frames' own time is the step: whole frames, and the loop's start (host/loop_step.h,

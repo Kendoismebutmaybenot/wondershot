@@ -1889,6 +1889,69 @@ def patch_wonder_held_frames(s):
     return s[:start] + declaration + original + WONDER_HELD_WRAPPER + s[end:]
 
 
+# (Wonder) Fade controllers compute alpha from int(elapsed). Keep the float
+# timer: the state/countdown field stays the remaining whole frames (ceil) and
+# the alpha multiplication uses the fractional elapsed time clamped at zero.
+# At 60 FPS every timer value is integral, so the arithmetic and state field are
+# unchanged; above 60 FPS alpha changes each update and reaches the endpoint.
+WONDER_FADE_MARK = "/* (nx2/oot_patches.py: fractional fade timer) */"
+def _wonder_body(s, address):
+    head = "void f_%s(Ctx *__restrict A64_NOESC c) {\n" % address
+    at = s.find(head)
+    end = s.find("\n}", at) if at >= 0 else -1
+    return (at, s[at:end]) if end >= 0 else (-1, "")
+
+
+def patch_wonder_fade_alpha(s):
+    """Keep the original FP multiply, flags, state transitions and alpha store.
+    Change only the countdown rounding and the integer-to-float inputs."""
+    done = 0
+    for address, timer, state in (("801ff070", 68, 56), ("801ff230", 68, 56), ("813a1930", 68, 56),
+                                  ("800ad1e0", 544, 536), ("80157740", 1660, 1656)):
+        at, body = _wonder_body(s, address)
+        if not body or WONDER_FADE_MARK in body:
+            continue
+        obj, value = ("x19_", "x8_") if "x19_+" in body else ("c->x[19]", "c->x[8]")
+        read = f"recomp_load32(c,({obj}+{timer}ULL))"
+        store = f"recomp_store32(c,{obj} + {state},{value});"
+        cut = f"{value}=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);"
+        start = body.find(read)
+        pos = body.find(cut, start)
+        end = body.find(store, pos)
+        if start < 0 or not start < pos < end or end - start > 400:
+            continue
+        # Both actor modes share the timer. Only the countdown needs ceiling.
+        modes = (0,) if timer == 68 else (0, 1)
+        conversions = [f"recomp_fixed_to_fp({value},32,32,0,{mode},c->fpcr,&c->fpsr)" for mode in modes]
+        target = "; a64_vset64(c->vreg[1],0);"
+        if any(body.count(op + target) != 1 or body.find(op + target) < end for op in conversions):
+            continue
+        changed = body.replace(cut, f"{value}=hos_wonder_fade_frames((uint32_t)c->vreg[0][0]); " + WONDER_FADE_MARK, 1)
+        for op in conversions:
+            changed = changed.replace(op + target, f"hos_wonder_fade_value({read})" + target)
+        decl = "extern uint32_t hos_wonder_fade_frames(uint32_t), hos_wonder_fade_value(uint32_t);\n"
+        s = s[:at] + changed.replace("{\n", "{\n    " + decl, 1) + s[at + len(body):]
+        done += len(modes) + 1
+    return s, done
+
+
+def patch_wonder_native_timer(s):
+    """Override only the minimum-one fallback, leaving the original register writes intact."""
+    at, body = _wonder_body(s, "800fd8c0")
+    label, jump = "L_800fdb34:;", "{ A64_POLL(c); goto L_800fd918; }"
+    if not body or "hos_wonder_native_timer_fallback" in body:
+        return s, 0
+    begin = body.find(label)
+    end = body.find(jump, begin)
+    block = body[begin:end]
+    if begin < 0 or end < 0 or len(block) > 1200 or not all(t in block for t in
+            ("_b=2560ULL", "recomp_load32(c,(x8_+16ULL))", "x8_=recomp_fp_to_int(", "fc_ && !fz_", "x0_ = _r;")):
+        return s, 0
+    code = ("    { extern uint32_t hos_wonder_native_timer_fallback(uint64_t);\n"
+            "      x0_ = hos_wonder_native_timer_fallback(x19_); }\n")
+    return s[:at + end] + code + s[at + end:], 1
+
+
 # Port the Switch 1 workaround around the complete Switch 2 PlayerSetGravityScale update.
 # Save its argument on the host stack: translated calls change guest registers during the update.
 WONDER_FLOAT_HEAD = "void f_815b7330(Ctx *__restrict A64_NOESC c) {\n"
@@ -3392,6 +3455,14 @@ def patch_file(s, name, protect_hearts=False):
     if held != out:
         lines.append("oot_patches: Wonder held-condition waits use fractional ticks in " + name)
         out = held
+    fade, fade_sites = patch_wonder_fade_alpha(out)
+    if fade_sites:
+        lines.append("oot_patches: Wonder fades use the fractional timer (%d site(s)) in %s" % (fade_sites, name))
+        out = fade
+    native_timer, native_sites = patch_wonder_native_timer(out)
+    if native_sites:
+        lines.append("oot_patches: Wonder native countdown carries fractional updates in " + name)
+        out = native_timer
     player_damage = patch_wonder_player_damage(out)
     if player_damage != out:
         lines.append("oot_patches: Wonder Yoshi & Nabbit damage cheat in " + name)
