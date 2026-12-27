@@ -366,7 +366,8 @@ static bool native_fadd_wanted(const char* env, VkDriverId driver, uint32_t devi
     return policy_rule::native_fadd_listed(driver, device, version, windows);   // (device_policy.h: the one list of drivers and families)
 }
 
-bool create_device(bool allow_xess = true) {
+bool create_device() {
+    const bool allow_xess = xess_why() == XESS_OK;
     uint32_t n = 0;
     vkEnumerateDeviceExtensionProperties(dev.physical, nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> exts(n);
@@ -852,7 +853,7 @@ bool create_device(bool allow_xess = true) {
     if (result != VK_SUCCESS) {
         if (allow_xess && xess_retry_without(result)) {
             logf("vk: driver rejected optional XeSS device requirements (%d); retrying without XeSS", (int)result);
-            return create_device(false);   // Intel may alter existing structures, so rebuild the whole chain.
+            return create_device();   // xess_retry_without marked it unavailable; rebuild a fresh base chain.
         }
         logf("vk: vkCreateDevice failed (%d)", (int)result);
         return false;
