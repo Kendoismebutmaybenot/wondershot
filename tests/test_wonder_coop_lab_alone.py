@@ -41,6 +41,15 @@ int main(void) {
         if (got != 1) { printf("tick %d: wcn_frame returned %d\n", t, got); return 1; }
         if (!(out.active & 3)) { printf("tick %d: active %u\n", t, out.active); return 1; }
     }
+    /* Ordinary confirmed scene waits still wake the scripted transport but do not repeatedly
+       poison the network delay estimator with a fake loading interval. Real load waits do. */
+    wcn_look(&sure, WC_CERTAIN_LOAD);
+    const uint32_t last_load = stream.loads;
+    stream.next++;
+    wcn_look(&sure, WC_CERTAIN_SCENE);
+    if (!alone.now || stream.loads != last_load) return 2;
+    wcn_look(&sure, WC_CERTAIN_LOAD);
+    if (stream.loads != stream.next) return 3;
     /* guesses: the scripted others are late, so the first ticks are guessed and then corrected */
     wcn_lab_alone(2, 2, 1, script);
     int saw_again = 0;

@@ -841,11 +841,11 @@ static int skips_wrong(void) {   /* (HOS_COOP_KEEP_LATE=0: every tick is copied,
 }
 /* Waits until this tick's guesses are known: the first tick with a wrong one, WC_NEVER with none */
 static uint32_t tick_sure(void) {
-    uint32_t wrong = look_for(1);
+    uint32_t wrong = look_for(loading() ? WC_CERTAIN_LOAD : WC_CERTAIN_SCENE);
     while (!over && wrong == WC_NEVER && sure <= tick) {
         if (wcn_state(NULL, NULL) == WCN_OVER) { ends(); break; }
         hos_sleep_ns(300000);
-        wrong = look_for(1);
+        wrong = look_for(loading() ? WC_CERTAIN_LOAD : WC_CERTAIN_SCENE);
     }
     return over ? WC_NEVER : wrong;
 }
@@ -1041,7 +1041,12 @@ void hos_wonder_coop_frame(Ctx *c) {
         if (over || !wcn_on()) { lab_frame(&f, tick + 1); if (over) memset(&f, 0, sizeof f); break; }
         const char *busy = NULL;
         hos_threads_hold_away(1);
-        const int got = wcn_frame(lab_me < 0 ? player_local : lab_local, &f, (wcn_guesses() && (!course || !kept)) || tick <= SEEDED || hos_threads_settle(films, 0, &busy) < 0 ? 1 : tired ? 2 : 0);
+        /* Keep the confirmed scene gate, but do not classify ordinary responsive menus
+           as loading forever: otherwise Auto starts learning only after entering a course. */
+        const int certain = tick <= SEEDED || loading() || hos_threads_settle(films, 0, &busy) < 0 ? WC_CERTAIN_LOAD :
+                            wcn_guesses() && (!course || !kept) ? WC_CERTAIN_SCENE :
+                            tired ? WC_CERTAIN_TIRED : WC_CERTAIN_NONE;
+        const int got = wcn_frame(lab_me < 0 ? player_local : lab_local, &f, certain);
         hos_threads_hold_away(0);
         lap(LAP_WAIT);
         if (got == 1) break;

@@ -70,6 +70,30 @@ int main(void) {
     assert(s.delay==3 && s.raised==2);
     s.next+=SECOND; s.peer[1].spare=9;wc_certain(&s,0);adapt(&s);
     assert(s.delay==1 && !s.raised);
+    /* A responsive menu needs real inputs but is not a load. Auto must learn the
+       connection there, so gameplay does not begin at one tick of delay on an 80ms link. */
+    wc_start(&s, 23, 0, 3, 1, 1);
+    wc_auto(&s); s.guesses=8;
+    s.peer[1].heard=1; s.peer[1].guesses=8; s.peer[1].redo=1;
+    for(s.next=1;s.next<1200;s.next++){
+        s.peer[1].delay=s.delay;
+        s.spare[1]=s.peer[1].spare=(uint8_t)(8 + s.delay - 3);
+        wc_certain(&s,WC_CERTAIN_SCENE);
+        auto_floor(&s); adapt(&s);
+        assert(s.loads==0 && s.certain && lacks(&s,1)); /* no speculation */
+    }
+    assert(s.floor==3);
+    /* A genuine shortfall raised the delay by seven ticks. Once the steady scene has spare,
+       give back only one tick at a time; no permanent menu input lag from startup stalls. */
+    s.delay=10; s.raised=7; s.changed=s.next-3*SECOND;
+    s.members|=4; s.peer[2].spare=255;
+    s.peer[1].spare=12;
+    adapt(&s); assert(s.delay==10 && s.raised==7);
+    s.members&=~4u;
+    adapt(&s); assert(s.delay==9 && s.raised==6);
+    adapt(&s); assert(s.delay==9 && s.raised==6);
+    wc_certain(&s,WC_CERTAIN_NONE);adapt(&s);
+    assert(s.delay>=s.floor && !s.raised && !s.certain);
     puts("ok"); return 0;
 }
 '''

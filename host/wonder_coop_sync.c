@@ -136,7 +136,7 @@ static void adapt(WcSync *s) {
     int guessing = s->guesses;
     for (int i = 0; i < WC_PLAYERS; i++) if (i != s->slot && wc_active(s, i) && s->peer[i].guesses > guessing) guessing = s->peer[i].guesses;
     if (guessing && !s->fixed_delay) {   /* (while the game loads, all of them wait for what is really pressed) */
-        const int loads = s->loads && s->next - s->loads < SECOND / 2;
+        const int loads = (s->loads && s->next - s->loads < SECOND / 2) || s->certain == WC_CERTAIN_SCENE;
         if (loads && (!s->raised || s->next - s->changed > 2 * SECOND)) {
             int more = 0;
             for (int i = 0; i < WC_PLAYERS; i++)
@@ -144,7 +144,23 @@ static void adapt(WcSync *s) {
             if (more > WC_DELAY_MAX - s->delay) more = WC_DELAY_MAX - s->delay;
             if (more > 0) s->delay += more, s->raised += more, s->changed = s->next;
         }
-        if (loads) return;
+        if (loads) {
+            /* A long confirmed scene is not a single loading spike. Once every peer has
+               a stable reserve of actual inputs for several seconds, gradually take back
+               the temporary delay without changing anyone's input history. */
+            if (s->certain == WC_CERTAIN_SCENE && s->raised && s->delay > s->floor &&
+                s->next - s->changed >= 3 * SECOND) {
+                int spare = 255;
+                for (int i = 0; i < WC_PLAYERS; i++) if (i != s->slot && wc_active(s, i)) {
+                    if (s->peer[i].spare == 255) { spare = -1; break; }
+                    const int available = (int)s->peer[i].spare - s->peer[i].guesses;
+                    if (available < spare) spare = available;
+                }
+                if (spare >= 4 && spare < 255)
+                    s->delay--, s->raised--, s->changed = s->next;
+            }
+            return;
+        }
         if (s->raised) s->delay = s->delay - s->raised > s->floor ? s->delay - s->raised : s->floor, s->raised = 0, s->changed = s->next;
     }
     if (guessing) {
@@ -281,8 +297,8 @@ uint32_t wc_wrong(WcSync *s);
 static int in_hand(const WcSync *s, int i) { return (int)(s->have[i] - s->next) + (i == s->slot ? 0 : s->guesses); }
 static int lacks(const WcSync *s, int i) { return in_hand(s, i) <= (s->certain && i != s->slot ? s->guesses : 0); }
 void wc_certain(WcSync *s, int on) {
-    s->certain = on && s->guesses;
-    if (on == 1) s->loads = s->next;   /* wc_input/adapt run on this tick, before wc_tick increments next */
+    s->certain = s->guesses ? on : WC_CERTAIN_NONE;
+    if (on == WC_CERTAIN_LOAD) s->loads = s->next;   /* wc_input/adapt run on this tick, before wc_tick increments next */
 }
 int wc_guess(WcSync *s, int guesses) {
     if (guesses == s->guesses) return 1;
