@@ -23,7 +23,9 @@ sdk_spec.loader.exec_module(fetch)
 
 class LauncherFixture(unittest.TestCase):
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # Use the canonical spelling of the real fixture root. A runner can put TEMP under
+        # a junction/8.3 alias; production correctly refuses private hard links through aliases.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.game = root / "My Game"
         self.data = root / "Launcher Data"
         self.tools = root / "tools"
