@@ -38,6 +38,7 @@ ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 
 FIXTURE = r'''#define _CRT_SECURE_NO_WARNINGS
 #include <stdint.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -212,7 +213,7 @@ def main():
         exe = Path(tmp) / "fixture.exe"
         c.write_text(COOP_STUBS + fixture, encoding="utf-8")
         subprocess.run([a.cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-I", str(ROOT / "host"), str(c), "-o", str(exe)], check=True)
+                        "-I", str(ROOT / "host"), str(c), "-o", str(exe), *([] if os.name == "nt" else ["-lm"])], check=True)
         failed = []
         for mode, switches in (("carry", {}), ("off", {"HOS_FRAME_CARRY": "0"}), ("per frame", {"T_PER_FRAME": "1"}),
                                ("cap 120", {"HOS_FPS_MAX": "120"}), ("cap 120 step off", {"HOS_FPS_MAX": "120", "HOS_FPS_STEP": "0"}),
