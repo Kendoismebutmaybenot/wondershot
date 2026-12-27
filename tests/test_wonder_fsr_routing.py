@@ -15,7 +15,15 @@ def main():
     args = parser.parse_args()
     code = r"""
 #include "gpu/vk/wonder_upscaler.h"
+#include "gpu/vk/xess_rules.h"
 using namespace mkwvk::wonder_upscaler;
+namespace xr = mkwvk::xess_rules;
+static_assert(renderer(5 | 0x1350) == Xess && !is_dlss(Xess) && !is_fsr(Xess));
+static_assert(quality(Xess, 0) == 0 && quality(Xess, 5) == 5);
+static_assert(xr::wonder_preset(0) == xr::ULTRA_QUALITY && xr::wonder_preset(1) == xr::QUALITY);
+static_assert(xr::wonder_preset(2) == xr::BALANCED && xr::wonder_preset(3) == xr::PERFORMANCE);
+static_assert(xr::wonder_preset(4) == xr::ULTRA_PERFORMANCE && xr::wonder_preset(5) == xr::NATIVE_AA);
+static_assert(xr::wonder_preset(-1) < 0 && xr::wonder_preset(6) < 0);
 static_assert(renderer(4 | 0x1350) == Fsr4); // the old two-bit mask aliased FSR 4 to Off
 static_assert(!is_dlss(Fsr3) && !is_dlss(Fsr4) && !is_fsr(Dlss) && !is_fsr(LegacyDlaa));
 static_assert(quality(LegacyDlaa, 0) == 5 && quality(Dlss, 0) == 0);

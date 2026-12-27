@@ -58,8 +58,8 @@ import io
 urllib.request.urlopen = _urlopen
 
 
-def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, *more):
-    _mark(event="build", game=game, out=out, work=work, tools=tools, jobs=jobs, files=files, dlss=dlss, fsr4=fsr4,
+def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xess=False, *more):
+    _mark(event="build", game=game, out=out, work=work, tools=tools, jobs=jobs, files=files, dlss=dlss, fsr4=fsr4, xess=xess,
           version=installed_version(tools))
     stage("tools", "Getting the build tools")
     if os.environ.get("WONDER_HANDOFF_HANG"):
@@ -119,7 +119,7 @@ class UpdateHandoffTests(unittest.TestCase):
                 "--game", str(self.game), "--out", str(self.out), "--work", str(self.work), "--game-files", "copy",
                 "--accept-nvidia-license", "--jobs", "3"]
         if sys.platform == "win32":
-            args.append("--accept-amd-license")  # synthetic build: no vendor code or downloads
+            args.extend(["--accept-amd-license", "--accept-intel-license"])  # synthetic build: no vendor code or downloads
         return args + (["--update-to", NEW, "--update-url", URL] if update else [])
 
     def run_builder(self, update=True, env=None):
@@ -140,6 +140,8 @@ class UpdateHandoffTests(unittest.TestCase):
         self.assertEqual(mark["work"], str(self.work))
         self.assertEqual(Path(mark["tools"]), self.tools)
         self.assertEqual((mark["jobs"], mark["files"], mark["dlss"]), (3, "copy", True))
+        self.assertEqual(mark["xess"], sys.platform == "win32")
+        self.assertEqual("--accept-intel-license" in mark["argv"], sys.platform == "win32")
         self.assertEqual(mark["fsr4"], sys.platform == "win32")
         self.assertEqual("--accept-amd-license" in mark["argv"], sys.platform == "win32")
         self.assertNotIn("--update-to", mark["argv"])

@@ -10051,13 +10051,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     static thread_local wonder_fsr::ScenePairs<ImageKey,FsrWriter> fsr_pairs;
     const auto wonder_size = (uint32_t)wonder_render_size();
     const bool wonder_wait = !wonder_size && wonder_waiting_for_scene();
-    const bool fsr3_scene = (wonder_size || wonder_wait) && wonder_fsr3_camera();
+    const bool matched_scene = (wonder_size || wonder_wait) && wonder_matched_scene_camera();
     if ((wonder_size || wonder_wait) && at.n && at.color[0] && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
         at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt &&
         (wonder_wait || (at.width | (at.height << 16)) == wonder_size)) {
         const auto frame = texture_frame_no(), generation = texture_destroy_generation();
         SceneCamera* track = nullptr;
-        if (fsr3_scene) {
+        if (matched_scene) {
             // Only a draw that actually writes depth supplies the sampled scene's depth.
             // Keep that association if another target or a depth-test-only overlay follows.
             if (s.ds.dw) {
@@ -10077,7 +10077,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             float block[wonder_camera::sample_bytes/4];
             wonder_camera::Sample candidate;
             if (memory_read_as_submitted(view.addr, block, sizeof block) &&
-                wonder_camera::read(block, at.width, at.height, host->depth_minus_w()!=0, candidate, fsr3_scene)) {
+                wonder_camera::read(block, at.width, at.height, host->depth_minus_w()!=0, candidate, matched_scene)) {
                 if (track->camera.valid && !wonder_camera::compatible(candidate,track->camera)) track->conflicting=true;
                 else track->camera=candidate;
             }
@@ -10139,7 +10139,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (temporal) {
             Texture* z = nullptr;
             const SceneCamera* track = nullptr;
-            if (fsr3_scene) {
+            if (matched_scene) {
                 const auto* e = fsr_pairs.latest(texture_frame_no(), image_key(scene));
                 // A cache eviction elsewhere is irrelevant. The color is the live sampled
                 // texture; independently check the captured depth instance before use.

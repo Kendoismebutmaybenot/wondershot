@@ -1078,7 +1078,7 @@ void temporal_reset_failure() {
 // the HDR override. At reduced resolution its depth is no longer bound here.
 namespace {
 struct WonderChain {
-    WonderMode modes[6]{};
+    WonderMode modes[6]{}, xess_modes[6]{};
     uint32_t ow = 0, oh = 0;
     unsigned settings = 0, generation = 0, renderer = wu::Off;
     WonderMode selected{};
@@ -1095,18 +1095,20 @@ struct WonderChain {
     VkPipelineLayout layout{};
     VkPipeline pipeline{};
 } wc;
-std::atomic<bool> accept_fsr3_camera{};
-std::atomic<unsigned> requested{}, supported{}, supported3{}, supported4{}, renderSize{}, resumeSize{}, cuts{}, phases{8}, coverageJitter{};
+std::atomic<bool> accept_matched_scene_camera{};
+std::atomic<unsigned> requested{}, supported{}, supported3{}, supported4{}, supportedXess{}, renderSize{}, resumeSize{}, cuts{}, phases{8}, coverageJitter{};
 std::atomic<int> modelOverride{-1};
 constexpr unsigned presets[] = {13, 11, 12, 10};
 constexpr const char* qualities[] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance", "DLAA"};
 
 const char* wonder_name() {
+    if (wc.renderer == wu::Xess) return "XeSS";
     if (wc.renderer == wu::Fsr3) return "FSR 3.1";
     if (wc.renderer == wu::Fsr4) return "FSR 4";
     return wc.quality == 5 ? "DLAA" : "DLSS";
 }
 const TemporalEngine* wonder_engine(unsigned r) {
+    if (r == wu::Xess) return xess_engine();
     if (r == wu::Fsr3) return fsr3_engine();
     if (r == wu::Fsr4) return wonder_fsr4_engine();
     return wu::is_dlss(r) ? dlss_engine() : nullptr;
@@ -1139,7 +1141,7 @@ void wonder_fail(const char* why) {
 void wonder_missing_scene(const char* why) {
     wc.edgeValid = wc.valid = false;
     if (++wc.missing < 8) return;
-    if (!wu::is_fsr(wc.renderer)) return wonder_fail(why);
+    if (!wu::is_fsr(wc.renderer) && wc.renderer != wu::Xess) return wonder_fail(why);
     // A loading screen or an unusual scene can have no usable 3D camera. Restore the
     // native guest size and stop jittering it. Observe the tone pass at native size;
     // an actual matched camera there resumes FSR, not a timer or a settings toggle.
@@ -1156,7 +1158,7 @@ void wonder_settings() {
 void wonder_camera_cut() { ++cuts; }
 int wonder_render_size() { return (int)renderSize.load(); }
 bool wonder_active() { return renderSize.load() != 0; }
-bool wonder_fsr3_camera() { return accept_fsr3_camera.load(std::memory_order_relaxed); }
+bool wonder_matched_scene_camera() { return accept_matched_scene_camera.load(std::memory_order_relaxed); }
 bool wonder_waiting_for_scene() { return resumeSize.load(std::memory_order_relaxed) != 0; }
 bool wonder_smaa_locked() { return wonder_active(); }
 bool wonder_available(int q) { return wu::quality_enabled(supported.load(), q); }
@@ -1164,6 +1166,7 @@ bool wonder_upscaler_available(int renderer, int q) {
     if (wu::is_dlss(renderer)) return wonder_available(q);
     if (renderer == wu::Fsr3) return wu::quality_enabled(supported3.load(), q);
     if (renderer == wu::Fsr4) return wu::quality_enabled(supported4.load(), q);
+    if (renderer == wu::Xess) return wu::quality_enabled(supportedXess.load(), q);
     return renderer == wu::Off && q == -1;
 }
 int wonder_effective_model() { return modelOverride.load(); }
@@ -1184,6 +1187,17 @@ void wonder_present(uint32_t w, uint32_t h) {
             }
         }
         supported = mask;
+        unsigned xess_mask = 0;
+        for (int q = 0; q < 6; ++q) {
+            auto& mode = wc.xess_modes[q];
+            mode = {};
+            if (dev.device && wonder_xess_input(w, h, q, mode.width, mode.height)) {
+                mode.quality = q;
+                xess_mask |= 1u << q;
+            }
+        }
+        supportedXess = xess_mask;
+        logf("vk: Wonder XeSS controls: %s (quality mask 0x%x)", xess_mask ? "available" : "unavailable", xess_mask);
         // On the replay thread with the actual Vulkan device; never treat a compiled
         // backend or an installed loader as proof of a compatible FSR 4 provider.
         const unsigned fsr_modes = wu::fsr_mask(w, h);
@@ -1206,7 +1220,7 @@ void wonder_present(uint32_t w, uint32_t h) {
     modelOverride = -1;
     wc.edgeValid = false;
     wc.renderer = wu::renderer(next);
-    accept_fsr3_camera.store(wc.renderer == wu::Fsr3, std::memory_order_relaxed);
+    accept_matched_scene_camera.store(wc.renderer == wu::Fsr3 || wc.renderer == wu::Xess, std::memory_order_relaxed);
     wc.quality = wu::quality(wc.renderer, (next >> 4) & 7u);
     wc.model = (next >> 8) & 3;
     wc.debug = next & 4096;
@@ -1219,7 +1233,8 @@ void wonder_present(uint32_t w, uint32_t h) {
     if (wu::is_fsr(wc.renderer)) {
         const auto size = wu::fsr_size(w, h, wc.quality);
         wc.selected = {size.w, size.h, wc.quality, 0};
-    } else wc.selected = wc.modes[wc.quality];
+    } else if (wc.renderer == wu::Xess) wc.selected = wc.xess_modes[wc.quality];
+    else wc.selected = wc.modes[wc.quality];
     auto& m = wc.selected;
     phases = dlss_jitter_phases(m.width, m.height, w, h);
     coverageJitter = wonder_coverage_jitter::pattern(m.width,m.height,w,h,phases.load());
@@ -1312,6 +1327,8 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     uint32_t iw = 0, ih = 0;
     const char* why = nullptr;
     auto prepare = [&] {
+        if (wc.renderer == wu::Xess)
+            return wonder_xess_prepare(cmd, w, h, wc.ow, wc.oh, wc.quality, &iw, &ih, &why);
         if (ngx) wonder_feature(&m);
         int result = engine->prepare(cmd, w, h, wc.ow, wc.oh, wc.quality == 5, &iw, &ih, &why);
         if (ngx) wonder_feature(nullptr);

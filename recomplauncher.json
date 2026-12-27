@@ -91,6 +91,18 @@
         }
       },
       {
+        "id": "xess",
+        "label": "Intel XeSS Super Resolution",
+        "note": "Downloads Intel's optional Windows runtime on the first enabled build. Requires a compatible GPU.",
+        "os": ["windows"],
+        "default": false,
+        "args": ["--accept-intel-license"],
+        "license": {
+          "name": "Intel XeSS SDK license",
+          "url": "https://github.com/intel/xess/blob/de0fb9c1c510661c571164e1418ceca8101dab69/LICENSE.txt"
+        }
+      },
+      {
         "id": "fsr4",
         "label": "AMD FSR 4 upscaling",
         "note": "Downloads AMD's optional FSR 4 runtime. The game offers FSR 4 only on supported hardware. FSR 3.1 does not need this download.",

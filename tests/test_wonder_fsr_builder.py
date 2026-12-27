@@ -56,6 +56,52 @@ class BuilderFsr(unittest.TestCase):
         stamp = (self.out / "wondershot_version.txt").read_text().splitlines()
         self.assertEqual("fsr4=1" in stamp, opt)
 
+    def test_xess_windows_cli_verifies_files_and_reuses_cache(self):
+        sdk = fetch.XESS
+        contents = {path: ("synthetic Intel file " + name).encode() for path, _, name in sdk.files}
+        table = [(p, hashlib.sha256(contents[p]).hexdigest(), name) for p, _, name in sdk.files]
+        prefix = sdk.base + "/"
+        def read(url, timeout):
+            self.assertTrue(url.startswith(prefix), url)
+            name = url[len(prefix):]
+            self.requests.append(name)
+            return io.BytesIO(contents[name])
+        def run(opt):
+            argv = ["make_wonder.py", "--game", str(self.game), "--out", str(self.out),
+                    "--tools", str(ROOT), "--work", str(self.work), "--jobs", "1"]
+            with patch.object(sys, "argv", argv + (["--accept-intel-license"] if opt else [])):
+                self.assertEqual(wonder.main(), 0)
+            stamp = (self.out / "wondershot_version.txt").read_text().splitlines()
+            self.assertEqual("xess=1" in stamp, opt)
+            self.assertNotIn("fsr4=1", stamp)
+            self.assertNotIn("dlss=1", stamp)
+        with patch.object(sdk, "files", table), patch.object(fetch.helpers, "urlopen", side_effect=read):
+            run(False)
+            self.assertEqual(self.requests, [])
+            run(True)
+            self.assertTrue(sdk.complete(self.out))
+            (self.out / table[-1][-1]).unlink()
+            run(True)
+            self.assertTrue(sdk.complete(self.out))
+            run(False)
+            self.assertTrue(sdk.complete(self.out))  # Install checkbox must not delete a local DLL.
+            self.assertEqual(self.requests, list(contents))
+
+    def test_xess_rejects_unaccepted_revision_linux_and_foreign_dll(self):
+        with patch.object(fetch.XESS, "commit", "unaccepted"):
+            with self.assertRaises(SystemExit):
+                wonder.provision_xess(str(ROOT), str(self.out))
+        with patch.object(wonder, "LINUX", True), patch.object(sys, "argv", ["builder", "--prepare", "--accept-intel-license"]):
+            with self.assertRaises(SystemExit):
+                wonder.main()
+        dll = self.out / "libxess.dll"
+        dll.write_bytes(b"user installed runtime")
+        with self.assertRaises(SystemExit):
+            wonder.provision_xess(str(ROOT), str(self.out))
+        self.assertEqual(dll.read_bytes(), b"user installed runtime")
+        self.assertEqual(self.requests, [])
+        self.assertFalse((self.out / "wondershot_version.txt").exists())
+
     def test_on_off_and_offline_reenable_in_one_workspace(self):
         save = self.out / "keep.me"
         save.write_bytes(b"user data")

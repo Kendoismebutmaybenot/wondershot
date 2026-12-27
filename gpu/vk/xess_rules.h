@@ -19,6 +19,19 @@ constexpr int kQuality[kPresets] = {105, 104, 103, 102, 101, 100, 106};
 constexpr const char* kName[kPresets] = {"Ultra Quality Plus", "Ultra Quality", "Quality", "Balanced", "Performance",
                                          "Ultra Performance", "Native AA"};
 
+// Wonder's persisted quality indices (shared with DLSS and FSR). Never infer an
+// Intel preset from an AMD/NVIDIA scale ratio: Intel defines and sizes its own.
+constexpr int wonder_preset(int q) {
+    constexpr int named[] = {ULTRA_QUALITY, QUALITY, BALANCED, PERFORMANCE, ULTRA_PERFORMANCE, NATIVE_AA};
+    return q >= 0 && q < 6 ? named[q] : -1;
+}
+
+/// Only a missing Vulkan feature/extension can justify retrying without the optional SDK. The
+/// numeric Vulkan result codes are asserted against the real Vulkan headers in vk_xess.cpp.
+constexpr bool retry_device(bool eligible, int result) {
+    return eligible && (result == -7 || result == -8);
+}
+
 /// The smallest input a scaled preset takes for an output side: the output over the preset's ratio, rounded up (a rounding
 /// of the library's own: vk_xess.cpp asks the library, xessGetOptimalInputResolution's minimum, and uses this only when it
 /// has no answer)

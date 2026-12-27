@@ -3,7 +3,7 @@
 
     python -I nx2/make_wonder.py --check --game <.nup or folder>
     python -I nx2/make_wonder.py --game <.nup or folder> --out <folder> [--work <folder>] [--tools <folder>] [--jobs <n>]
-                                 [--game-files link|copy|direct] [--accept-nvidia-license] [--accept-amd-license (Windows) | --enable-linux-fsr4 (Linux)]
+                                 [--game-files link|copy|direct] [--accept-nvidia-license] [--accept-intel-license (Windows)] [--accept-amd-license (Windows) | --enable-linux-fsr4 (Linux)]
     python -I nx2/make_wonder.py --check-update                      (is there a newer Wondershot release on GitHub?)
     python -I nx2/make_wonder.py --update-builder <tag>              (install and report the new Builder app's path)
     ... --update-to <tag> --update-url <url>                         (with a build: the release's sources are installed, then a new
@@ -1004,6 +1004,44 @@ def provision_dlss(tools):
 FSR4_LICENSE_COMMIT = "7539ae8b6568ad29ed78a753404351daf3b5cca7"
 
 
+XESS_LICENSE_COMMIT = "de0fb9c1c510661c571164e1418ceca8101dab69"
+
+
+def xess_sdk(tools):
+    if LINUX:
+        fail("This Intel XeSS runtime is for Windows, not native Linux.")
+    sys.path.insert(0, os.path.join(tools, "scripts"))
+    import fetch
+    if fetch.XESS.commit != XESS_LICENSE_COMMIT:
+        fail("The Intel licence revision changed. Update the Builder before enabling XeSS.")
+    return fetch.XESS
+
+
+def provision_xess(tools, out):
+    """Download the player's pinned Intel SR library and both notices, only after opt-in."""
+    sdk = xess_sdk(tools)
+    cache = os.path.join(os.environ["LOCALAPPDATA"], "WondershotBuilder", "xess", sdk.commit)
+    stage("tools", "Checking Intel XeSS Super Resolution files")
+    try:
+        if sdk.others(out):
+            fail("A different libxess.dll is already installed. It was not replaced. "
+                 "Move it aside or choose another output folder before installing this version.")
+        sdk.fetch(cache, say=say)
+    except (OSError, ValueError) as exc:
+        fail("Could not prepare Intel XeSS. Retry online or uncheck XeSS for an offline build. %s" % exc)
+    return sdk, cache
+
+
+def install_xess(runtime, out):
+    sdk, cache = runtime
+    try:
+        sdk.install(cache, out, say=say)
+        if not sdk.complete(out):
+            fail("The Intel XeSS runtime and notices could not be verified. No successful build was recorded.")
+    except (OSError, ValueError) as exc:
+        fail("Could not install Intel XeSS beside the game executable: %s" % exc)
+
+
 def fsr4_sdk(tools):
     sys.path.insert(0, os.path.join(tools, "scripts"))
     import fetch
@@ -1069,11 +1107,12 @@ def install_fsr4(runtime, out):
         fail("Could not install AMD FSR 4 beside the game executable: %s" % exc)
 
 
-def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, *, private_copy=False):
+def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xess=False, *, private_copy=False):
     t0 = time.time()
     GAME_PATH[0] = game
     stage("tools", "Getting the build tools")
     ensure_tools(tools)
+    intel_runtime = provision_xess(tools, out) if xess else None
     runtime = provision_fsr4(tools, out) if fsr4 else None
     sdk = provision_dlss(tools) if dlss else None
     progress("tools", 1.0)
@@ -1185,7 +1224,9 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, *,
     make_shaders(out)
     if not LINUX and runtime:
         install_fsr4(runtime, out)
-    write_stamp(out, tools, files, layered, direct, sdk, fsr4)
+    if intel_runtime:
+        install_xess(intel_runtime, out)
+    write_stamp(out, tools, files, layered, direct, sdk, fsr4, xess)
     if prepare_title is None:
         stage("finish", "All set")
         say("@@progress", "1")
@@ -1823,7 +1864,7 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
         os.makedirs(os.path.join(out, folder), exist_ok=True)
 
 
-def write_stamp(out, tools, files, layered, direct, builder_sdk, fsr4=False):
+def write_stamp(out, tools, files, layered, direct, builder_sdk, fsr4=False, xess=False):
     """What the builder app reads to say this folder is Wondershot, which release built it, and which game to build again from.
     Written last, once the whole build went through: a build that stops keeps the release it had (and is offered again)."""
     # One local release identity for the native title and the installed-build marker.
@@ -1842,6 +1883,8 @@ def write_stamp(out, tools, files, layered, direct, builder_sdk, fsr4=False):
             f.write("dlss=1\n")
         if fsr4:
             f.write("fsr4=1\n")
+        if xess:
+            f.write("xess=1\n")
         if layered:
             f.write("romfs=layered\n")
     os.replace(path + ".part", path)
@@ -2272,7 +2315,7 @@ def launcher_archive(out, game, *, play=False):
         raise
 
 
-def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False):
+def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False, xess=False):
     """Rebuild from the indexed archive, or the private copy of a folder or legacy dump."""
     from pathlib import Path
 
@@ -2304,6 +2347,7 @@ def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False):
         except (OSError, UnicodeError):
             stamp = []
         if (("dlss=1" in stamp) == dlss and ("fsr4=1" in stamp) == fsr4
+                and ("xess=1" in stamp) == xess and (not xess or xess_sdk(tools).complete(out))
                 and (not fsr4 or fsr4_installed(tools, out))):
             say("progress 1 Already built")
             return
@@ -2355,7 +2399,7 @@ def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False):
             saved = Path(game)
     elif saved is None or not saved.is_dir():
         fail("The cached game files are missing. Pick your original dump again.")
-    build(str(saved), out, work, tools, jobs, files=files, dlss=dlss, fsr4=fsr4,
+    build(str(saved), out, work, tools, jobs, files=files, dlss=dlss, fsr4=fsr4, xess=xess,
           private_copy=files == "copy" and within(saved, work) and unredirected(saved)
           and dedicated)
     for path, value in ((source_file, "direct" if files == "direct" else saved.name), (marker, version)):
@@ -2431,12 +2475,16 @@ def main():
     ap.add_argument("--portable", action=argparse.BooleanOptionalAction, help=argparse.SUPPRESS)
     ap.add_argument("--hdr-only", action="store_true", help="only make shader_overrides/hdr for the --out folder (built already)")
     ap.add_argument("--accept-nvidia-license", action="store_true", help="Accept the NVIDIA RTX SDK licence and enable DLSS")
+    ap.add_argument("--accept-intel-license", action="store_true",
+                    help="Accept the pinned Intel XeSS SDK licence and install XeSS Super Resolution for Windows")
     ap.add_argument("--accept-amd-license", action="store_true",
                     help="Accept the pinned AMD FSR SDK licence and enable the Windows FSR 4 upscaler (FSR 3.1 is built in)")
     ap.add_argument("--enable-linux-fsr4", action="store_true", help="Install the optional bundled Linux FSR 4 provider")
     ap.add_argument("--update-to")
     ap.add_argument("--update-url")
     a = ap.parse_args()
+    if a.accept_intel_license and LINUX:
+        fail("--accept-intel-license installs Intel's Windows runtime, not a native Linux provider.")
     if a.accept_amd_license and LINUX:
         fail("--accept-amd-license is for the Windows FSR 4 runtime. FSR 3.1 is already included on Linux.")
     prepare_title = "Starting the build" if a.prepare else None
@@ -2469,7 +2517,7 @@ def main():
         if not a.out:
             fail("--prepare requires --out.")
         prepare(a.game, os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools),
-                a.jobs or min(4, os.cpu_count() or 1), dlss=a.accept_nvidia_license, fsr4=fsr4)
+                a.jobs or min(4, os.cpu_count() or 1), dlss=a.accept_nvidia_license, fsr4=fsr4, xess=a.accept_intel_license)
         return 0
     if os.environ.get("RECOMPLAUNCHER") == "1" and (a.check_update or a.update_builder or a.update_to):
         fail("RecompLauncher manages updates for this installation.")
@@ -2511,6 +2559,8 @@ def main():
         else:
             apply_update(tools, a.update_to, a.update_url)
         build_args = ["--game", game, "--out", out, "--work", work, "--tools", tools, "--jobs", str(jobs), "--game-files", a.game_files]
+        if a.accept_intel_license:
+            build_args.append("--accept-intel-license")
         if a.accept_nvidia_license:
             build_args.append("--accept-nvidia-license")
         if fsr4:
@@ -2518,7 +2568,7 @@ def main():
         if a.portable is not None:
             build_args.append("--portable" if a.portable else "--no-portable")
         return hand_off(tools, a.update_to, build_args)
-    build(game, out, work, tools, jobs, a.game_files, a.accept_nvidia_license, fsr4)
+    build(game, out, work, tools, jobs, a.game_files, a.accept_nvidia_license, fsr4, a.accept_intel_license)
     keep_alpha62_marker(out, a.portable)
     return 0
 

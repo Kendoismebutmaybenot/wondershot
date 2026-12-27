@@ -3,7 +3,7 @@
 #include <cstdint>
 
 namespace mkwvk::wonder_upscaler {
-enum Renderer : unsigned { Off = 0, Dlss = 1, LegacyDlaa = 2, Fsr3 = 3, Fsr4 = 4 };
+enum Renderer : unsigned { Off = 0, Dlss = 1, LegacyDlaa = 2, Fsr3 = 3, Fsr4 = 4, Xess = 5 };
 constexpr unsigned renderer(unsigned packed) { return packed & 15u; }
 constexpr bool is_dlss(unsigned r) { return r == Dlss || r == LegacyDlaa; }
 constexpr bool is_fsr(unsigned r) { return r == Fsr3 || r == Fsr4; }

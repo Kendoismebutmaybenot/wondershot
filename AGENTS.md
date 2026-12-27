@@ -56,11 +56,15 @@ Things that cost time here:
   `python -I scripts/menu_i18n.py` says what is missing, and CI runs it.
 - A row hidden in `gpu/vk/menu_model.cpp` is never added, so its saved value stays at the default.
 - Do not trust a "feature available" log line to mean the feature runs.
-- Wonder **does** have DLSS Super Resolution and DLAA, and FSR: Wondershot's own rows under Graphics → Upscaling
+- Wonder **does** have DLSS Super Resolution and DLAA, FSR, and Intel XeSS-SR: Wondershot's own rows under Graphics → Upscaling
   (`wonder_renderer`, `wonder_quality`, `wonder_model` in `wonder_options.ini`). DLSS needs the optional NVIDIA SDK at build
   time (`make_wonder.py --accept-nvidia-license`, or the Builder's DLSS box); the `Wonder DLSS`/`Wonder DLAA` log lines say
   what ran. Longshot's `dlss` rows are hidden (they hook Ocarina of Time's passes), and there is no frame generation.
-  A renderer change that touches barriers, compute or render targets needs checking with upscaling on.
+  XeSS is renderer ID 5; its six named quality modes are queried from Intel's runtime. The
+  optional Windows download needs the user's Intel license opt-in. Do not count a missing library, menu text, a capability
+  probe, or a requested resolution as a successful upscale: look for both Intel's execute and a non-debug
+  `Wonder XeSS ... evaluated` line in a moving course or on the world map. A renderer change that touches barriers,
+  compute or render targets needs checking with upscaling on.
 
 ## Releases
 

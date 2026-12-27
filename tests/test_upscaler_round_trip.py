@@ -139,7 +139,7 @@ const char* hn_dlss_model(int, int) { return ""; }
 const char* tx_preset(int) { return ""; }
 const char* hn_preset(int, int) { return ""; }
 Row rows[] = {/* UPSCALER_ROW */, /* RESOLUTION_ROW */, /* MODEL_ROW */, /* PRESET_ROW */,
-              {TAB_GRAPHICS, "wonder_renderer", &opts.wonder_renderer, 0, wonder_menu::fsr4, 1, nullptr, nullptr},
+              {TAB_GRAPHICS, "wonder_renderer", &opts.wonder_renderer, 0, wonder_menu::xess, 1, nullptr, nullptr},
               {TAB_GRAPHICS, "wonder_quality", &opts.wonder_quality, 0, wonder_menu::native_aa, 1, nullptr, nullptr}};
 [[maybe_unused]] constexpr int kRows = sizeof rows / sizeof rows[0];   // (#1633: the cut functions take std::size(rows))
 /* OVERRIDES */
@@ -256,14 +256,14 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const int engines[] = {ur::GAME, ur::DLSS, ur::FSR3, ur::FSR4, ur::OFF};
     // Actual option loading and saving: legacy DLAA was renderer 2, even if a quality row followed it.
-    // A saved FSR choice survives an unavailable GPU without silently switching to another vendor.
-    for (const int id : {0, 1, 2, 3, 4, 19, -1}) {
+    // A saved FSR or XeSS choice survives an unavailable GPU without silently switching to another vendor.
+    for (const int id : {0, 1, 2, 3, 4, 5, 19, -1}) {
         FILE* f = std::fopen(ini_file.c_str(), "w");
         if (!f) return 1;
         std::fprintf(f, "wonder_renderer=%d\nwonder_quality=3\n", id);
         std::fclose(f);
         restart();
-        CHECK(opts.wonder_renderer == (id == 2 ? 1 : id >= 0 && id <= 4 ? id : 0));
+        CHECK(opts.wonder_renderer == (id == 2 ? 1 : id >= 0 && id <= 5 ? id : 0));
         CHECK(opts.wonder_quality == (id == 2 ? 5 : 3));
         save();
         int renderer = opts.wonder_renderer, quality = opts.wonder_quality;
@@ -274,6 +274,7 @@ int main(int argc, char** argv) {
         MkwVkSetting out{};
         CHECK(menu_setting_set("wonder_renderer", 2, &out) == -2);
         CHECK(menu_setting_set("wonder_renderer", 4, &out) == -2);
+        CHECK(menu_setting_set("wonder_renderer", 5, &out) == -2);
         CHECK(menu_setting_set("wonder_renderer", 3, &out) == 1 && out.value == 3);
         CHECK(menu_setting_set("wonder_quality", 0, &out) == -2);
         CHECK(menu_setting_set("wonder_quality", 5, &out) == 1 && out.value == 5);

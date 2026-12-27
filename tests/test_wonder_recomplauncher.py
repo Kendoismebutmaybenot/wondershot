@@ -36,18 +36,18 @@ class LauncherFixture(unittest.TestCase):
             file.write_text(location)
         self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
-    def prepare(self, version, with_input=False, dlss=False, fsr4=False):
+    def prepare(self, version, with_input=False, dlss=False, fsr4=False, xess=False):
         (self.tools / "version.txt").write_text(version)
         args = [a.replace("{input:game}", str(self.game)).replace("{data}", str(self.data))
                 for a in self.manifest["prepare"]["args"][1:]
                 if with_input or "{input:game}" not in a]
         for option in self.manifest["prepare"]["options"]:
-            if {"dlss": dlss, "fsr4": fsr4}.get(option["id"]):
+            if {"dlss": dlss, "fsr4": fsr4, "xess": xess}.get(option["id"]):
                 args.extend(option["args"])
         with patch("sys.argv", ["make_wonder.py", *args, "--tools", str(self.tools)]):
             return wonder.main()
 
-    def fake_build(self, game, out, work, tools, jobs, *, files, dlss, fsr4=False, private_copy=False):
+    def fake_build(self, game, out, work, tools, jobs, *, files, dlss, fsr4=False, xess=False, private_copy=False):
         self.assertEqual(files, "copy")
         self.assertTrue(private_copy)
         self.assertEqual(Path(game, "exefs/main").read_text(), "exefs/main")
@@ -56,7 +56,7 @@ class LauncherFixture(unittest.TestCase):
         out = Path(out)
         (out / "romfs").mkdir(parents=True, exist_ok=True)
         (out / "wondershot_version.txt").write_text(
-            "files=copy\n" + ("dlss=1\n" if dlss else "") + ("fsr4=1\n" if fsr4 else ""))
+            "files=copy\n" + ("dlss=1\n" if dlss else "") + ("fsr4=1\n" if fsr4 else "") + ("xess=1\n" if xess else ""))
         binaries = ("wonder", "wonder_vk.so", "libSDL2-2.0.so.0") if wonder.LINUX else (wonder.EXE, wonder.VK)
         for name in (*binaries, "image.bin"):
             (out / name).touch()
@@ -201,6 +201,28 @@ class LauncherSetupTests(LauncherFixture):
         for other in [setup, self.manifest["start"], *(opt for opt in setup["options"] if opt is not option)]:
             self.assertNotIn(fetch.FSR.flag, other["args"])
         self.assertFalse(any(opt["id"] == "fsr3" for opt in setup["options"]))  # Built in, no AMD download.
+
+    def test_windows_xess_checkout_and_cached_setup(self):
+        setup = self.manifest["prepare"]
+        opt, = (o for o in setup["options"] if o["id"] == "xess")
+        self.assertEqual(opt["os"], ["windows"])
+        self.assertIs(opt["default"], False)
+        self.assertNotIn("gpu", opt)  # Cross-vendor: the runtime probes the user's GPU.
+        self.assertEqual(opt["license"]["url"], fetch.XESS.license_url)
+        self.assertEqual(opt["args"], [fetch.XESS.flag])
+        for other in [setup, self.manifest["start"], *(o for o in setup["options"] if o is not opt)]:
+            self.assertNotIn(fetch.XESS.flag, other["args"])
+        with patch.object(wonder, "LINUX", False), patch.object(wonder, "xess_sdk") as sdk, \
+                patch.object(wonder, "build", side_effect=self.fake_build) as build:
+            sdk.return_value.complete.return_value = True
+            self.prepare("v1.0", with_input=True)
+            self.prepare("v1.0", xess=True)
+            self.prepare("v1.0", xess=True)  # Verified bundle: no rebuild.
+            sdk.return_value.complete.return_value = False
+            self.prepare("v1.0", xess=True)  # Runtime or a notice missing.
+            self.prepare("v1.0", dlss=True)
+            self.assertEqual([(c.kwargs["dlss"], c.kwargs["xess"]) for c in build.call_args_list],
+                             [(False, False), (False, True), (False, True), (True, False)])
 
     def test_linux_fsr4_is_optional_and_does_not_accept_the_windows_licence(self):
         option, = (o for o in self.manifest["prepare"]["options"] if o["id"] == "fsr4_linux")

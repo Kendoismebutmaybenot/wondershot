@@ -51,6 +51,10 @@ Open **Graphics → Upscaling** in **PC Settings** or the **F1 / Insert** menu. 
 
 DLSS starts with Preset M. When NVIDIA reports an override, the model row shows the applied preset with the requested one in parentheses. A question mark means NGX did not confirm the hint. Motion vectors run automatically with DLSS and DLAA. **Debug → Show motion vectors** replaces the scene with a diagnostic view for the current session. Neutral grey represents little motion. Switch it off to resume normal rendering. The `Wonder DLSS` and `Wonder DLAA` lines in `logs/wondershot.log` record resolution, model, evaluation and fallback.
 
+### Intel XeSS Super Resolution on Windows
+
+In the standalone Builder, open **Build Tools** and check **Intel XeSS Super Resolution**; in RecompLauncher, check the same option in **Easy Setup**. Review the [Intel XeSS licence](https://github.com/intel/xess/blob/de0fb9c1c510661c571164e1418ceca8101dab69/LICENSE.txt) and build or rebuild. This downloads Intel's verified Windows runtime and both notices, not a frame-generation component. The option is off by default and the game can still be built offline without it. Then choose **Intel XeSS** under **Graphics → Upscaling** on a compatible GPU. The Windows DLL is not a native Linux provider. For the requirements for a separately supplied native library, see [XeSS on Linux](docs/user/xess-linux.md).
+
 ### AMD FSR upscaling
 
 **FSR 3.1** is built in on both Windows and Linux, with no licence prompt or download. In the game's **PC Settings** or **F1 / Insert** menu, go to **Graphics → Upscaling** and choose **AMD FSR 3.1** when your GPU supports it.

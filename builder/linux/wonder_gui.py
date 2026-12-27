@@ -466,6 +466,8 @@ class Builder(QWidget):
         self.fsr4.clicked.connect(self.set_dlss)
         compiler.addWidget(self.fsr4)
         label(compiler, "Installs the included community Vulkan provider. Requires a compatible GPU.", "soft", True)
+        label(compiler, "Intel XeSS requires a compatible native libxess.so. No Intel runtime download "
+              "is available here; the Windows DLL does not work in the native Linux build.", "soft", True)
         workspace = group(columns, margin=(14, 12, 14, 12), gap=5)
         workspace.parentWidget().setObjectName("setupPanel")
         label(workspace, "BUILD WORKSPACE", "section")

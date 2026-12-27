@@ -2102,13 +2102,11 @@ def main():
         fsr_deps = tree_headers(FSR_HEADERS) if FSR else b""
         if FSR:
             print("the Vulkan back end: with AMD FSR 4 (AMD's FSR API headers, third_party/fidelityfx)", flush=True)
-        # (longshot) Intel XeSS Super Resolution (vk_xess.cpp), from Intel's MIT XeSS API headers (third_party/xess/inc): in every
-        # Windows build, as it only loads the player's own libxess.dll at run time (never shipped: Intel's license) and does
-        # nothing without it. Only vk_xess.cpp sees Intel's headers. Not on Linux, where Intel ships no XeSS library: there it is
-        # the stubs that say XeSS is Windows only
+        # Windows and native Linux use the MIT headers for late binding only. Neither executable
+        # links or ships Intel's runtime. No public native Linux ELF is available in SDK 3.0.2.
         xess_headers = os.path.join(kit.HERE, "..", "third_party", "xess", "inc")
-        xess_flags = [] if LINUX else ["-DLONGSHOT_XESS", "-I" + xess_headers]
-        xess_deps = b"" if LINUX else tree_headers(os.path.join(xess_headers, "xess"))
+        xess_flags = ["-DLONGSHOT_XESS", "-I" + xess_headers]
+        xess_deps = tree_headers(os.path.join(xess_headers, "xess"))
         # (Eden's recompiler and sirit see only their own headers: a change to the back end's vk_*.h does not
         # rebuild their ~500 files; the back end itself depends on everything, suyu's texture decoders included)
         vk_lib_deps = tree_headers(os.path.join(vk, "eden"), os.path.join(vk, "sirit"), os.path.join(vk, "compat"),

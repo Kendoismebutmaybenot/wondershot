@@ -5,11 +5,12 @@
 // https://github.com/intel/xess, the commit third_party/xess names): the instance's and the device's extensions and features
 // asked of the library before they are made, inputs read in SHADER_READ_ONLY_OPTIMAL, the output written in GENERAL.
 //
+// On native Linux, load a trusted local libxess.so only (see docs/user/xess-linux.md). On Windows,
 // Intel's libxess.dll is looked for in RX_VK_XESS_DIR=<folder> when set, the executable's folder (bin\ beside the launcher),
 // then the game folder (xess_rules.h library_dirs), and loaded with LoadLibraryExA: its own folder first in the search, for
 // the libraries it loads beside it. Its functions are taken by name (GetProcAddress) with the types of Intel's headers; the
 // import library is not linked, so a PC without the DLL runs as before. RX_VK_XESS=0: XeSS out for this run (not even
-// loaded); 1 / 2: Intel XeSS / its Native AA over the Upscaler row. Windows only: Intel ships no XeSS library for Linux.
+// loaded); 1 / 2: Intel XeSS / its Native AA over the Upscaler row. No Windows DLL is used by the native Linux path.
 //
 // The inputs as XeSS takes them, from the chain's (vk_temporal.h TemporalFrame):
 //  - colour: RGBA16F, tonemapped and square-root encoded (LDR): XESS_INIT_FLAG_LDR_INPUT_COLOR, exposure 1 (the guide: "If the
@@ -36,7 +37,7 @@
 #include "vk_temporal.h"
 #include "xess_rules.h"
 
-#if defined(_WIN32) && defined(LONGSHOT_XESS)
+#if defined(LONGSHOT_XESS) && (defined(_WIN32) || defined(__linux__))
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -45,6 +46,11 @@
 #include <mutex>
 #include <string>
 #include <vector>
+
+#ifdef __linux__
+#include <dlfcn.h>
+#include <filesystem>
+#endif
 
 #include "vk_gprof.h"
 #include "vk_paths.h"
@@ -73,18 +79,24 @@ XessWhy xess_why() {
     return w < 0 ? XESS_OK : (XessWhy)w;
 }
 
-#if defined(_WIN32) && defined(LONGSHOT_XESS)
+#if defined(LONGSHOT_XESS) && (defined(_WIN32) || defined(__linux__))
 
 namespace {
 
+#ifdef _WIN32
 constexpr const char* kLibrary = "libxess.dll";
+using XessModule = HMODULE;
+#else
+constexpr const char* kLibrary = "libxess.so";
+using XessModule = void*;
+#endif
 
 /// Intel's library, loaded once (at the instance's making: its extensions are asked before it), its functions, and how far
 /// the instance and the device took what it asked for
 struct Library {
     std::mutex mu;
     bool tried = false, ok = false;
-    HMODULE lib = nullptr;
+    XessModule lib = nullptr;
     decltype(&xessGetVersion) get_version = nullptr;
     decltype(&xessVKGetRequiredInstanceExtensions) instance_extensions = nullptr;
     decltype(&xessVKGetRequiredDeviceExtensions) device_extensions = nullptr;
@@ -162,7 +174,13 @@ void on_message(const char* message, xess_logging_level_t level) {   // (any thr
     logf("vk: Intel XeSS: Intel's %s: %s", level >= XESS_LOGGING_LEVEL_ERROR ? "error" : "warning", message ? message : "");
 }
 
-void* symbol(const char* name) { return (void*)GetProcAddress(lib().lib, name); }
+void* symbol(const char* name) {
+#ifdef _WIN32
+    return (void*)GetProcAddress(lib().lib, name);
+#else
+    return dlsym(lib().lib, name);
+#endif
+}
 
 bool no(XessWhy why) {
     g_why = why;
@@ -174,6 +192,7 @@ bool load_locked() {
     Library& l = lib();
     if (l.tried) return l.ok;
     l.tried = true;
+#ifdef _WIN32
     std::string exe_dir, game_dir;
     char exe[MAX_PATH];
     DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
@@ -194,6 +213,26 @@ bool load_locked() {
         logf("vk: Intel XeSS: %s", path.c_str());
         break;
     }
+#else
+    // An explicit absolute override or the directory of the actual executable. Never dlopen a bare
+    // soname: neither the launcher working directory nor LD_LIBRARY_PATH selects the provider.
+    // Native Linux never loads the Windows DLL and the Builder does not download an ELF.
+    namespace fs = std::filesystem;
+    const char* override_dir = std::getenv("RX_VK_XESS_DIR");
+    std::error_code ec;
+    const fs::path dir = override_dir && *override_dir ? fs::path(override_dir)
+        : fs::read_symlink("/proc/self/exe", ec).parent_path();
+    if (ec || !dir.is_absolute()) {
+        logf("vk: Intel XeSS: a trusted absolute Linux runtime directory is required");
+        return no(XESS_NO_LIBRARY);
+    }
+    const std::string where = dir.string();
+    const fs::path path = dir / kLibrary;
+    if (fs::is_regular_file(path, ec)) {
+        l.lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!l.lib) logf("vk: Intel XeSS: could not load native ELF: %s", dlerror());
+    }
+#endif
     if (!l.lib) {
         logf("vk: Intel XeSS: no %s in %s (the readme says where Intel's file comes from)", kLibrary, where.c_str());
         return no(XESS_NO_LIBRARY);
@@ -219,7 +258,17 @@ bool load_locked() {
         return no(XESS_NO_LIBRARY);
     }
     xess_version_t v{};
-    if (l.get_version(&v) == XESS_RESULT_SUCCESS) logf("vk: Intel XeSS: XeSS %u.%u.%u", v.major, v.minor, v.patch);
+    const xess_result_t version_result = l.get_version(&v);
+#ifdef __linux__
+    // The public SDK headers used here correspond to XeSS-SR ABI 2.x, not the SDK package
+    // number (3.x). A different major can break struct layouts or calling contracts.
+    if (version_result != XESS_RESULT_SUCCESS || v.major != 2) {
+        logf("vk: Intel XeSS: incompatible native SR ABI (%u.%u, result %d); need 2.x",
+             v.major, v.minor, (int)version_result);
+        return no(XESS_NO_LIBRARY);
+    }
+#endif
+    if (version_result == XESS_RESULT_SUCCESS) logf("vk: Intel XeSS: XeSS %u.%u.%u", v.major, v.minor, v.patch);
     l.ok = true;
     return true;
 }
@@ -299,7 +348,7 @@ std::shared_ptr<Context> make_context(uint32_t ow, uint32_t oh, int preset, cons
         c->memory = props.tempBufferHeapSize + props.tempTextureHeapSize;
     logf("vk: Intel XeSS: %s made for outputs of %ux%u, render sizes from %ux%u (frame %llu, %.1f ms of CPU; its temporary "
          "storage %llu MB)%s", xess_rules::kName[preset], ow, oh, c->min_w, c->min_h, (unsigned long long)texture_frame_no(),
-         made_ms, (unsigned long long)(c->memory >> 20), hdr ? ", HDR colour, linear (the game's native HDR)" : "");
+         made_ms, (unsigned long long)(c->memory >> 20), hdr ? ", linear HDR scene input" : "");
     return c;
 }
 
@@ -340,16 +389,16 @@ void release() {
     s.context.reset();
 }
 
-int prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool native_aa, uint32_t* in_w,
-            uint32_t* in_h, const char** why) {
+int prepare_impl(uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool native_aa, uint32_t* in_w,
+            uint32_t* in_h, const char** why, int fixed_preset) {
     State& s = st();
     // (the game's native HDR: Context::hdr. What the game presents, as FSR 4's. RX_VK_XESS_HDR=0: the LDR context and the
     // clamped colour with Native too)
     static const bool hdr_allowed = xess_rules::env_mode(getenv("RX_VK_XESS_HDR")) != 0;
-    const bool hdr = hdr_allowed && present_native_pq.load(std::memory_order_relaxed);
+    const bool hdr = fixed_preset >= 0 || (hdr_allowed && present_native_pq.load(std::memory_order_relaxed));
     const bool native = native_aa;
     Context* c = s.context.get();
-    const bool fits = c && c->width == ow && c->height == oh && c->hdr == hdr &&
+    const bool fits = c && (fixed_preset < 0 || c->preset == fixed_preset) && c->width == ow && c->height == oh && c->hdr == hdr &&
                       (c->preset == xess_rules::NATIVE_AA) == native && rw <= ow && rh <= oh && rw >= c->min_w && rh >= c->min_h;
     int made = 1;
     if (!fits) {
@@ -358,11 +407,11 @@ int prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh,
             std::lock_guard lk(lib().mu);
             ranges_for(ow, oh, ranges);
         }
-        const int preset = xess_rules::preset_for(rw, rh, ow, oh, native, ranges);
+        const int preset = fixed_preset >= 0 ? fixed_preset : xess_rules::preset_for(rw, rh, ow, oh, native, ranges);
         if (preset < 0) return *why = native ? "XeSS's Native AA takes only the output's own size"
                                              : "no XeSS preset takes this render size (3x smaller at the most)", 0;
         if (c) {
-            if (c->hdr != hdr) logf("vk: Intel XeSS: made again: the game's native HDR turned %s", hdr ? "on" : "off");
+            if (c->hdr != hdr) logf("vk: Intel XeSS: made again: linear HDR scene input turned %s", hdr ? "on" : "off");
             else if (c->width != ow || c->height != oh) logf("vk: Intel XeSS: made again: the output is %ux%u", ow, oh);
             else logf("vk: Intel XeSS: made again: the render size %ux%u needs %s", rw, rh, xess_rules::kName[preset]);
         }
@@ -378,6 +427,11 @@ int prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh,
     s.in_w = std::min(std::max(s.in_w, rw), ow), s.in_h = std::min(std::max(s.in_h, rh), oh);
     *in_w = s.in_w, *in_h = s.in_h;
     return made;
+}
+
+int prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool native,
+            uint32_t* in_w, uint32_t* in_h, const char** why) {
+    return prepare_impl(rw, rh, ow, oh, native, in_w, in_h, why, -1);
 }
 
 bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
@@ -440,6 +494,31 @@ const TemporalEngine kEngine{"Intel XeSS", "XeSS", start, prepare, evaluate, rel
 
 }  // namespace
 
+bool wonder_xess_input(uint32_t ow, uint32_t oh, int quality, uint32_t& rw, uint32_t& rh) {
+    rw = rh = 0;
+    const int p = xess_rules::wonder_preset(quality);
+    if (p < 0 || !ow || !oh || ow > 65535 || oh > 65535 || xess_why() != XESS_OK) return false;
+    Library& l = lib();
+    std::lock_guard lk(l.mu);
+    if (!probe_locked()) return false;
+    const xess_2d_t output{ow, oh};
+    xess_2d_t opt{}, mn{}, mx{};
+    if (l.optimal_input(l.query, &output, (xess_quality_settings_t)xess_rules::kQuality[p], &opt, &mn, &mx)
+        != XESS_RESULT_SUCCESS || !opt.x || !opt.y || opt.x > ow || opt.y > oh ||
+        opt.x < mn.x || opt.y < mn.y || opt.x > mx.x || opt.y > mx.y ||
+        (p == xess_rules::NATIVE_AA && (opt.x != ow || opt.y != oh))) return false;
+    rw = opt.x;
+    rh = opt.y;
+    return true;
+}
+
+int wonder_xess_prepare(VkCommandBuffer, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh,
+                       int quality, uint32_t* in_w, uint32_t* in_h, const char** why) {
+    const int p = xess_rules::wonder_preset(quality);
+    if (p < 0) return *why = "invalid XeSS quality", 0;
+    return prepare_impl(rw, rh, ow, oh, p == xess_rules::NATIVE_AA, in_w, in_h, why, p);
+}
+
 bool xess_built() { return true; }
 const TemporalEngine* xess_engine() { return &kEngine; }
 
@@ -448,6 +527,16 @@ bool xess_library_loaded() {
     Library& l = lib();
     std::lock_guard lk(l.mu);
     return l.ok;
+}
+
+bool xess_retry_without(VkResult result) {
+    static_assert(VK_ERROR_EXTENSION_NOT_PRESENT == -7 && VK_ERROR_FEATURE_NOT_PRESENT == -8);
+    Library& l = lib();
+    std::lock_guard lk(l.mu);
+    if (!xess_rules::retry_device(l.device_extensions_ok, result)) return false;
+    l.device_extensions_ok = l.device_ok = false;
+    no(XESS_NO_VULKAN);
+    return true;
 }
 
 void xess_probe() {
@@ -624,11 +713,17 @@ void xess_device_features(void** first, void** tail) {
          "renderer's)", seen.size(), dropped);
 }
 
-#else  // (not Windows: Intel makes no XeSS library for Linux. XeSS is not there)
+#else  // XeSS API headers not enabled, or unsupported host platform
 
+bool wonder_xess_input(uint32_t, uint32_t, int, uint32_t& rw, uint32_t& rh) { rw = rh = 0; return false; }
+int wonder_xess_prepare(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t*, uint32_t*, const char** why) {
+    *why = "XeSS runtime not available on this platform";
+    return 0;
+}
 bool xess_built() { return false; }
 const TemporalEngine* xess_engine() { return nullptr; }
 bool xess_library_loaded() { return false; }
+bool xess_retry_without(VkResult) { return false; }
 void xess_probe() {}
 void xess_instance_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&, uint32_t) {}
 void xess_device_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {}

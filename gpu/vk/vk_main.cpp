@@ -366,7 +366,7 @@ static bool native_fadd_wanted(const char* env, VkDriverId driver, uint32_t devi
     return policy_rule::native_fadd_listed(driver, device, version, windows);   // (device_policy.h: the one list of drivers and families)
 }
 
-bool create_device() {
+bool create_device(bool allow_xess = true) {
     uint32_t n = 0;
     vkEnumerateDeviceExtensionProperties(dev.physical, nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> exts(n);
@@ -476,7 +476,7 @@ bool create_device() {
     dlss_fg_device_extensions(want, exts);   // (longshot: NVIDIA DLSS Frame Generation's through NGX, asked of NGX)
     bool fsr_descriptor_buffer = false;   // (longshot, linux: only with a Vulkan FSR 4 library beside the game, vk_fsr4.cpp)
     if (fsr4_wants_descriptor_buffer()) optional(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, fsr_descriptor_buffer);
-    xess_device_extensions(want, exts);   // (longshot: Intel XeSS's, when its library is there and the instance took its own)
+    if (allow_xess) xess_device_extensions(want, exts);   // (longshot: Intel XeSS's, when its library is there and the instance took its own)
     reflex_device_extensions(want, exts);   // (longshot: NVIDIA Reflex's, vk_reflex.cpp)
     antilag_device_extensions(want, exts);   // (longshot: AMD Anti-Lag 2's, vk_antilag.cpp)
 
@@ -602,6 +602,7 @@ bool create_device() {
         *tail = &present_wait, tail = &present_wait.pNext;
     }
     antilag_device_features(tail);   // (AMD Anti-Lag 2's, when its extension is there)
+    *tail = nullptr;   // A retry can reuse the static Reflex/Anti-Lag nodes; detach the old tail.
     vkGetPhysicalDeviceFeatures2(dev.physical, &f);
     if (module_id && module_idf.shaderModuleIdentifier) module_ids_on();
     descriptor_buffer.descriptorBufferCaptureReplay = VK_FALSE;
@@ -840,15 +841,20 @@ bool create_device() {
     // the renderer's structures and adds what it lacks (VK_EXT_mutable_descriptor_type's); nothing without its library, and a
     // refusal leaves the chain as it was and XeSS out for the run
     void* chain = &f;
-    xess_device_features(&chain, tail);
+    if (allow_xess) xess_device_features(&chain, tail);
     VkDeviceCreateInfo ci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     ci.pNext = chain;
     ci.queueCreateInfoCount = (uint32_t)qs.size();
     ci.pQueueCreateInfos = qs.data();
     ci.enabledExtensionCount = (uint32_t)want.size();
     ci.ppEnabledExtensionNames = want.data();
-    if (vkCreateDevice(dev.physical, &ci, nullptr, &dev.device) != VK_SUCCESS) {
-        logf("vk: vkCreateDevice failed");
+    const VkResult result = vkCreateDevice(dev.physical, &ci, nullptr, &dev.device);
+    if (result != VK_SUCCESS) {
+        if (allow_xess && xess_retry_without(result)) {
+            logf("vk: driver rejected optional XeSS device requirements (%d); retrying without XeSS", (int)result);
+            return create_device(false);   // Intel may alter existing structures, so rebuild the whole chain.
+        }
+        logf("vk: vkCreateDevice failed (%d)", (int)result);
         return false;
     }
 

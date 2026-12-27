@@ -345,13 +345,13 @@ class ShaderStampCacheTests(unittest.TestCase):
                 self.assertEqual(self.changed(first, again), set())
                 self.assertEqual(self.changed(first, second), own)   # (the same path, another profile: built again)
 
-    def test_xess_reaches_only_vk_xess_on_windows(self):
-        # (Intel XeSS: its headers in every Windows build, for vk_xess.cpp alone; none on Linux, where its stubs say why)
+    def test_xess_headers_reach_only_vk_xess_on_both_platforms(self):
+        # The real runtime is optional on both; only its binding unit needs the headers.
         for linux in (False, True):
             with self.subTest(linux=linux):
                 jobs = self.jobs(linux)
                 self.assertEqual({n for n, j in jobs.items() if "-DLONGSHOT_XESS" in j["flags"]},
-                                 set() if linux else {"gpu/vk/vk_xess.cpp"})
+                                 {"gpu/vk/vk_xess.cpp"})
                 self.assertFalse([n for n, j in jobs.items() if any("third_party" in f and "xess" in f for f in j["flags"])
                                   and n != "gpu/vk/vk_xess.cpp"])
 

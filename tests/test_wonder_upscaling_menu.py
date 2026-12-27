@@ -40,7 +40,7 @@ unsigned providers;
 int notifications;
 bool wonder_hdr_rows_hidden() { return false; }
 bool wonder_upscaler_available(int id, int q) {
-    return id >= 0 && id < 5 && (providers & (1u << id)) && (q == -1 || (q >= (id == 1 ? 0 : 1) && q <= 5));
+    return id >= 0 && id <= 5 && (providers & (1u << id)) && (q == -1 || (q >= (id == 1 || id == 5 ? 0 : 1) && q <= 5));
 }
 bool wonder_active() { return opts.wonder_renderer && wonder_upscaler_available(opts.wonder_renderer, opts.wonder_quality); }
 bool wonder_smaa_locked() { return wonder_active(); }
@@ -83,10 +83,19 @@ int main() {
     assert(step(row, 1) && opts.wonder_renderer == 4 && row.text(4) == "AMD FSR 4" && !model.shown());
     assert(quality.text(5) == "Native AA");
 
+    // Same underlying rows drive Insert and native PC Settings. XeSS is stored
+    // independently of DLSS/FSR; expose only when its SDK returned valid sizes.
+    assert(!strcmp(aa.locked(), "AMD FSR 4"));
+    providers |= 1u << 5;
+    assert(step(row, 1) && opts.wonder_renderer == 5 && row.text(5) == "Intel XeSS");
+    assert(!strcmp(aa.locked(), "Intel XeSS") && !model.shown());
+    assert(step(quality, -1) && opts.wonder_quality == 0 && quality.text(0) == "Ultra Quality");
+    assert(step(quality, -1) && opts.wonder_quality == 5 && quality.text(5) == "Native AA");
+    assert(step(row, -1) && opts.wonder_renderer == 4);
     providers = 0; // Moved the install to another GPU: never silently claim FSR 4, always allow selecting Off.
     assert(row.shown() && !quality.shown() && !aa.locked() && row.text(4) == "Unavailable");
     assert(step(row, -1) && opts.wonder_renderer == 0 && !row.shown());
-    assert(notifications == 8);
+    assert(notifications == 12);
     std::puts("PASS: shared provider/quality rows, capability filtering, native AA, DLSS-only models, return to Off.");
 }
 """

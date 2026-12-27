@@ -47,6 +47,15 @@ public partial class MainWindow
             Navigate(PadKey.Down);
             Check(FocusedLicense("AMD"), "AMD link has a visible focus cue after the third press");
             Navigate(PadKey.Down);
+            Check(Xess.IsKeyboardFocused, "XeSS checkbox reachable");
+            bool original = Xess.IsChecked == true;
+            Navigate(PadKey.Confirm);
+            Check(Xess.IsChecked != original, "controller toggles XeSS without leaving Build Tools");
+            Navigate(PadKey.Confirm);
+            Check(Xess.IsChecked == original, "second press restores the XeSS selection");
+            Navigate(PadKey.Down);
+            Check(FocusedLicense("Intel"), "Intel licence reachable");
+            Navigate(PadKey.Down);
             Check(Keyboard.FocusedElement is Button { Tag: "prepare" }, "Build reachable");
             Navigate(PadKey.Up);
             Check(PortableWorkspace.IsKeyboardFocused, "Up from Build stays in the right column");
@@ -98,6 +107,12 @@ public partial class MainWindow
             Check(gate.Accept(PadKey.Up, 902) && !gate.Accept(PadKey.Up, 1100) && gate.Accept(PadKey.Up, 1300), "repeat");
             Check(PadRepeat.Stick(5000, -4000) == PadKey.None && PadRepeat.Stick(-32768, 0) == PadKey.Left, "axes");
             ExerciseSetupDirections();
+            if (Environment.GetEnvironmentVariable("BUILDER_TEST_BUILD_TOOLS_ONLY") == "1")
+            {
+                File.WriteAllText("passed.txt", "Build Tools: controller focus, XeSS selection, licences and return paths OK.");
+                Application.Current.Shutdown();
+                return;
+            }
             var log = new List<string> { System.Windows.Automation.AutomationProperties.GetName(PadPrompts) };
             log.Add("Build Tools direction, links, wrap, and Settings popup");
             foreach (bool ps in new[] { true, false })

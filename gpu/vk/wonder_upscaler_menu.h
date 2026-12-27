@@ -2,10 +2,10 @@
 // ID 2 existed in early builds as a dedicated DLAA renderer. Never reuse or display it.
 #pragma once
 namespace mkwvk::wonder_menu {
-inline constexpr int off = 0, dlss = 1, legacy_dlaa = 2, fsr3 = 3, fsr4 = 4, native_aa = 5;
+inline constexpr int off = 0, dlss = 1, legacy_dlaa = 2, fsr3 = 3, fsr4 = 4, xess = 5, native_aa = 5;
 template<class Available>
 constexpr bool selectable(int id, Available available) {
-    return id == off || ((id == dlss || id == fsr3 || id == fsr4) && available(id, -1));
+    return id == off || ((id == dlss || id == fsr3 || id == fsr4 || id == xess) && available(id, -1));
 }
 template<class Pred>
 constexpr int next(int from, int dir, int count, Pred allowed) {

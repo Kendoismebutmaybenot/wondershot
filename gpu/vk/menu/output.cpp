@@ -425,6 +425,7 @@ static const char* wonder_aa_owner() {
         case wonder_menu::dlss: return "DLSS / DLAA";
         case wonder_menu::fsr3: return "AMD FSR 3.1";
         case wonder_menu::fsr4: return "AMD FSR 4";
+        case wonder_menu::xess: return "Intel XeSS";
         }
     }
 #endif
@@ -439,6 +440,7 @@ static const char* wonder_renderer_name(int id) {
     case wonder_menu::dlss: return "NVIDIA DLSS";
     case wonder_menu::fsr3: return "AMD FSR 3.1";
     case wonder_menu::fsr4: return "AMD FSR 4";
+    case wonder_menu::xess: return "Intel XeSS";
     default: return "Off";
     }
 }
@@ -500,11 +502,12 @@ MENU_MODULE(output) {
               .lo = 0, .hi = 1,
               .preset_exempt = true}, menu::after("wonder_fog"))
         .row({.key = "wonder_renderer", .label = "Upscaling",
-              .value = &opts.wonder_renderer, .hi = wonder_menu::fsr4, .preset_exempt = true,
+              .value = &opts.wonder_renderer, .hi = wonder_menu::xess, .preset_exempt = true,
               .shown = MENU_HOOK([] { return opts.wonder_renderer != wonder_menu::off ||
-                  wonder_selectable(wonder_menu::dlss) || wonder_selectable(wonder_menu::fsr3) || wonder_selectable(wonder_menu::fsr4); }),
+                  wonder_selectable(wonder_menu::dlss) || wonder_selectable(wonder_menu::fsr3) || wonder_selectable(wonder_menu::fsr4) ||
+                  wonder_selectable(wonder_menu::xess); }),
               .text = MENU_HOOK([](int v) { return std::string(wonder_renderer_name(v)); }),
-              .step_fn = MENU_HOOK([](int v, int dir) { return wonder_menu::next(v, dir, wonder_menu::fsr4 + 1, wonder_selectable); }),
+              .step_fn = MENU_HOOK([](int v, int dir) { return wonder_menu::next(v, dir, wonder_menu::xess + 1, wonder_selectable); }),
               .on_change = MENU_HOOK([](int v) {
                   opts.wonder_quality = wonder_menu::quality_for(v, opts.wonder_quality, wonder_upscaler_available);
                   wonder_settings();
