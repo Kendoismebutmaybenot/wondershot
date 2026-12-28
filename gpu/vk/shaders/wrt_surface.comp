@@ -1,0 +1,65 @@
+#version 460
+// The surface at every pixel: a ray through it against the geometry the depth prepass drew, as it was drawn. Its place, normal,
+// roughness and its movement since the frame before.
+#extension GL_EXT_ray_query : require
+#extension GL_GOOGLE_include_directive : require
+#include "wrt_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
+layout(set = 0, binding = 1) uniform sampler2D depth;
+layout(set = 0, binding = 2, rgba32f) uniform writeonly image2D place_out;    // xyz, instance + 1 (0: none there)
+layout(set = 0, binding = 3, rg32ui) uniform writeonly uimage2D normal_out;   // (Face)
+layout(set = 0, binding = 4, rg32ui) uniform writeonly uimage2D motion_out;   // how far it moved (uv, 2 half floats); its depth then (-1: not seen)
+layout(set = 1, binding = 0) uniform sampler2D maps[];
+layout(set = 1, binding = 1) uniform samplerCube skies[];
+layout(push_constant, scalar) uniform Push { Scene scene; };
+#include "wrt_hit.glsl"
+
+vec3 unproject(vec2 px, float z) {
+    const vec2 at = (px - scene.jitter) / vec2(scene.width, scene.height);
+    const vec4 w = scene.world_of_clip * vec4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, z, 1.0);
+    return w.xyz / w.w;
+}
+vec4 before(vec3 p) {
+    const vec4 c = scene.clip_before * vec4(p, 1.0);
+    if (c.w <= 1e-6) return vec4(0);
+    const vec3 n = c.xyz / c.w;
+    const vec2 uv = vec2(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5) + scene.jitter_before / vec2(scene.width, scene.height);
+    return vec4(uv, n.z, all(greaterThanEqual(uv, vec2(0))) && all(lessThan(uv, vec2(1))) ? 1.0 : 0.0);
+}
+void main() {
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(scene.width) || px.y >= int(scene.height)) return;
+    const float z = texelFetch(depth, px, 0).r;
+    vec4 at = vec4(0), m = vec4(0);   // (m: uv then, depth then, 1 valid)
+    Face f = Face(vec3(0, 0, 1), vec3(0, 0, 1), 1.0);
+    if (z < 1.0) {
+        const vec3 a = unproject(vec2(px) + 0.5, 0.0), seen = unproject(vec2(px) + 0.5, z);
+        const vec3 to = normalize(seen - a);
+        const float far = length(seen - a);
+        // (what the game drew there, by its depth: a ray that starts a little before it. A layer pushed in depth is in the
+        // scene twice, as drawn (mask 2, met here) and where it is (mask 1, met by every other ray))
+        const float slack = 0.05 + far * 0.0005;
+        Hit h;
+        // (in the distance the depth picture's steps and a swaying mesh are further out: a wider look where the first finds nothing,
+        // past holes too: the game drew something there)
+        const float wide = 0.05 + far * 0.01;
+        if (closest(seen - to * slack, to, slack * 2.0, 2u, h) || closest_as(gl_RayFlagsOpaqueEXT, seen - to * wide, to, wide * 2.0, 2u, h)) {
+            const Instance i = scene.instances.v[h.which];
+            const vec3 real = h.at;
+            at = vec4(real, float(h.which + 1u));
+            float rough = i.roughness;
+            if (i.surface != kNoTexture) rough = clamp(rough * textureLod(maps[nonuniformEXT(i.surface)], h.uv, 1.0).r, 0.01, 1.0);
+            f = Face(relief_at(h, length(unproject(vec2(px) + vec2(1.5, 0.5), z) - seen)), h.flat_normal, rough);
+            // (its vertices in the frame before, through its matrix then)
+            Points p = Points(i.before);
+            m = before(place(i.then, p.v[h.corner.x] * h.share.x + p.v[h.corner.y] * h.share.y + p.v[h.corner.z] * h.share.z) + vec3(0, 0, i.push));
+        } else {
+            m = before(seen);   // (something the scene does not have: the camera's movement alone)
+        }
+    }
+    imageStore(place_out, px, at);
+    imageStore(normal_out, px, uvec4(face_pack(f), 0u, 0u));
+    const vec2 moved = m.xy - (vec2(px) + 0.5) / vec2(scene.width, scene.height);
+    imageStore(motion_out, px, uvec4(packHalf2x16(moved), floatBitsToUint(m.w > 0.0 ? m.z : -1.0), 0u, 0u));
+}

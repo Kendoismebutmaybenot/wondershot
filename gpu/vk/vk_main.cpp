@@ -34,6 +34,7 @@
 #include "vk_fsr4.h"
 #include "vk_xess.h"
 #include "vk_reflex.h"
+#include "vk_rt.h"
 #include "vk_antilag.h"
 #include "vk_gpu_clock.h"
 #include "vrs.h"
@@ -478,6 +479,7 @@ bool create_device() {
     bool fsr_descriptor_buffer = false;   // (longshot, linux: only with a Vulkan FSR 4 library beside the game, vk_fsr4.cpp)
     if (fsr4_wants_descriptor_buffer()) optional(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME, fsr_descriptor_buffer);
     if (allow_xess) xess_device_extensions(want, exts);   // (longshot: Intel XeSS's, when its library is there and the instance took its own)
+    rt::device_extensions(want, exts);   // (ray tracing's, where the card has it: vk_rt_device.cpp)
     reflex_device_extensions(want, exts);   // (longshot: NVIDIA Reflex's, vk_reflex.cpp)
     antilag_device_extensions(want, exts);   // (longshot: AMD Anti-Lag 2's, vk_antilag.cpp)
 
@@ -602,9 +604,11 @@ bool create_device() {
         if (!reflex_present_id_features()) *tail = &present_id, tail = &present_id.pNext;   // (one of each struct in the chain)
         *tail = &present_wait, tail = &present_wait.pNext;
     }
+    rt::device_features(tail);
     antilag_device_features(tail);   // (AMD Anti-Lag 2's, when its extension is there)
     *tail = nullptr;   // A retry can reuse the static Reflex/Anti-Lag nodes; detach the old tail.
     vkGetPhysicalDeviceFeatures2(dev.physical, &f);
+    rt::device_features_checked();
     if (module_id && module_idf.shaderModuleIdentifier) module_ids_on();
     descriptor_buffer.descriptorBufferCaptureReplay = VK_FALSE;
     dev.view_2d_of_3d = dev.view_2d_of_3d && v2d3d.sampler2DViewOf3D;
@@ -875,6 +879,7 @@ bool create_device() {
     }
     if (dev.buffer_marker) buffer_markers_init();
     coopmat_init();
+    rt::device_made();
     reflex_device_created();
     antilag_device_created();
     // (longshot: on the Steam Deck the GPU held at amdgpu's peak power state while the game runs (RX_VK_GPU_CLOCK=0: not), gpu_clock.h;

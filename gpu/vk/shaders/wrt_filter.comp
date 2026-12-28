@@ -1,0 +1,77 @@
+#version 460
+// The gathered light smoothed along each surface (an a-trous filter), and at the last step laid out at the picture's size.
+#extension GL_GOOGLE_include_directive : require
+#include "wrt_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D places;
+layout(set = 0, binding = 1) uniform usampler2D normals;
+layout(set = 0, binding = 2) uniform sampler2D from[3];
+layout(set = 0, binding = 3) uniform usampler2D guide;   // (guide_of)
+layout(set = 0, binding = 4) uniform writeonly image2D result[3];
+layout(push_constant, scalar) uniform Push { Scene scene; uint stride, last; };
+
+ivec2 pixel_of(ivec2 low) {
+    const ivec2 turn4[4] = ivec2[](ivec2(0, 0), ivec2(1, 1), ivec2(1, 0), ivec2(0, 1));
+    return min(low * int(scene.scale) + (scene.scale > 1u ? turn4[scene.frame & 3u] : ivec2(0)), ivec2(scene.width, scene.height) - 1);
+}
+vec4 take(int i, ivec2 q) { return wanted(scene.parts, i) ? texelFetch(from[i], q, 0) : i == 0 ? vec4(1) : vec4(0); }
+void main() {
+    const ivec2 out_px = ivec2(gl_GlobalInvocationID.xy), size = ivec2(scene.low_width, scene.low_height);
+    const bool whole = last != 0u;
+    if (any(greaterThanEqual(out_px, whole ? ivec2(scene.width, scene.height) : size))) return;
+    const ivec2 px = whole ? out_px : pixel_of(out_px), low = whole ? min(out_px / int(scene.scale), size - 1) : out_px;
+    const vec4 at = texelFetch(places, px, 0);
+    const Face face = face_of(texelFetch(normals, px, 0).xy);
+    // (nothing traced there: the game's own light, whole)
+    vec4 none[3] = vec4[](vec4(1, 1, 1, 0), vec4(0), vec4(0));
+    if (at.w <= 0.0) {
+        for (int i = 0; i < 3; i++) if (whole || wanted(scene.parts, i)) imageStore(result[i], out_px, none[i]);
+        return;
+    }
+    vec4 sum[3] = vec4[](vec4(0), vec4(0), vec4(0));
+    vec3 weights = vec3(0);
+    const vec4 mid[3] = vec4[](take(0, low), take(1, low), take(2, low));
+    const float frames = guide_frames(texelFetch(guide, low, 0).xy);
+    // (a ray pixel in the world, as far off as the surface is: the scenery is up to some 10 times as far as the playfield)
+    const float pixel = 2.0 * length((scene.world_of_clip * vec4(1, 0, 0, 0)).xyz) * abs((scene.clip_of_world * vec4(at.xyz, 1.0)).w) / float(scene.low_width);
+    const float loose = frames < 6.0 ? 4.0 : 1.0;   // (little gathered yet: smoothed wider)
+    const float blur = mix(0.6, 14.0, smoothstep(0.03, 0.4, face.rough));   // (how far a mirrored picture is smoothed, in ray pixels: none on a clear one)
+    const int r = whole && stride == 0u ? 1 : 2, step = max(int(stride), 1);
+    for (int y = -r; y <= r; y++)
+        for (int x = -r; x <= r; x++) {
+            if (abs(x) + abs(y) > 2) continue;   // (the corners weigh an eighth of the whole and cost half of it)
+            const ivec2 q = low + ivec2(x, y) * step;
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+            const ivec2 qp = pixel_of(q);
+            const vec4 b = texelFetch(places, qp, 0);
+            if (b.w <= 0.0) continue;
+            const float off = abs(dot(b.xyz - at.xyz, face.flat_n)) / (max(pixel, 1e-4) * (1.0 + float(step)));   // (off this surface's plane)
+            if (off > 3.0) continue;
+            const vec3 bn = face_of(texelFetch(normals, qp, 0).xy).n;
+            const float same = pow(max(dot(face.n, bn), 0.0), 24.0);
+            const vec2 d = vec2(qp - px) / float(scene.scale * uint(step));
+            const float w = same * exp(-off * off) * exp(-dot(d, d) * 0.5);
+            if (w < 1e-4) continue;
+            const vec4 s0 = take(0, q), s1 = take(1, q), s2 = take(2, q);
+            const vec3 dv = abs(s0.xyz - mid[0].xyz);
+            const float edge = max(dv.x, max(dv.y, dv.z));
+            const vec3 k = w * vec3(exp(-edge * 3.0 / loose), 1.0, exp(-dot(vec2(x, y), vec2(x, y)) * float(step * step) / (blur * blur)));
+            sum[0] += s0 * k.x, sum[1] += s1 * k.y, sum[2] += s2 * k.z;
+            weights += k;
+        }
+    for (int i = 0; i < 3; i++) {
+        vec4 v = weights[i] > 1e-4 ? sum[i] / weights[i] : mid[i];
+        if (whole) {   // (as the lit programs take them: rt_lit_patch.h)
+            if (i == 0) {
+                v.y = pow(max(v.y, 0.0), 1.5 * scene.strength);   // (occlusion a little deeper, as the game's own is)
+                // (past the light's own strength it shades the direct light too: most of a course's light is that)
+                v.xz *= mix(1.0, v.y, clamp((scene.strength - 1.0) * 0.6, 0.0, 0.8));
+            }
+            if (i == 0) v = vec4(clamp(v.xyz, vec3(0), vec3(1)), (scene.parts & kAO) != 0u ? 1.0 : 0.0);
+            if (i == 1) v = vec4(finite(v.rgb, 16.0), (scene.parts & kSun) != 0u ? 1.0 : 0.0);
+            // (its colour already times its share: the patch multiplies by the share, so it is taken out here)
+            if (i == 2) v = vec4(finite(v.rgb / max(v.a, 1e-3), 16.0), clamp(v.a, 0.0, 1.0));
+        }
+        if (whole || wanted(scene.parts, i)) imageStore(result[i], out_px, v);
+    }
+}

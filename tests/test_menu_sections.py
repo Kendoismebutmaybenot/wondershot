@@ -23,6 +23,8 @@ RUN_ALL_ARGS = ["--cxx", "g++"]
 ROOT = Path(__file__).resolve().parents[1]
 GRAPHICS = [
     ("Resolution and upscaling", ["Aspect ratio", "Output resolution", "Profile", "Sharpness"]),
+    ("Ray Tracing", ["Ray tracing", "Ambient occlusion", "Sunlight shadows", "Local light shadows", "Global illumination",
+                     "Reflections", "Emissive lighting", "Effect strength", "Ray resolution"]),
     ("High FPS and latency", ["Game frame rate cap",
                                       "NVIDIA Reflex", "AMD Anti-Lag 2"]),
     ("Screen", ["Fullscreen", "Fullscreen monitor", "V-Sync", "Window scaling filter", "CRT filter", "CRT lines"]),
@@ -34,7 +36,7 @@ GRAPHICS = [
 
 # Sections shown only for a choice made in the menu, all rows or none. The model leaves out a heading with nothing shown under it
 # (menu_model.cpp visible()), which main() checks is still so
-HIDDEN_WHOLE = {"Custom skin colours"}
+HIDDEN_WHOLE = {"Custom skin colours", "Ray Tracing"}
 
 def function(text, marker):
     start = text.index(marker)

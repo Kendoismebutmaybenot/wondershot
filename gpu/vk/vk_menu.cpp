@@ -120,6 +120,7 @@ HWND app_window();
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp: the presented picture is Native HDR, bypassing the SDR CRT filters)
 
 Options opts;
+void wonder_rt_load();   // (gpu/vk/menu/ray_tracing.cpp: the saved rows and preset, once the options file is read)
 
 namespace {
 // (Wondershot live HDR) REQUESTED (opts.hdr: what both menus show and save) and ACTIVE (hdr_swap_state_load().active, what
@@ -4434,6 +4435,7 @@ void menu_init() {
                                             opts.wonder_double_speed, opts.wonder_duplicate_characters))
         logf("vk: Wonder cheat settings without verified runtime support were reset to Off");
     first_start = !has_options;
+    wonder_rt_load();   // (Wonder: the ray tracing rows and their preset, after the file's values are clamped)
     menu_colour_vision_changed(opts.colour_vision);
     wonder_settings();
     menu_sync_hud_placement();

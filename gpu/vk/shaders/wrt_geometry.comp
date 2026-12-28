@@ -1,0 +1,115 @@
+#version 460
+// One mesh of the game's as the rays need it: its vertices' places (skinned by its bones when it has them), normals and first
+// uv, and its indices as 32-bit words. From the game's own buffers, by address.
+#extension GL_GOOGLE_include_directive : require
+#include "wrt_common.glsl"
+layout(local_size_x = 64) in;
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer OutWords { uint v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer OutPoints { vec3 v[]; };
+// (a job, in the frame's own buffer: vk_rt_scene.cpp struct Job)
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Job {
+    uint64_t place, normal, uv, weight, joint, bones, index, points, extra, indices;
+    uint place_stride, normal_stride, uv_stride, weight_stride, joint_stride;
+    uint place_format, normal_format, uv_format, weight_format, joint_format;
+    uint first, count, index_size, index_count, influences, tangent_stride;
+    uint64_t records, layers;   // (a batch: a 32-byte record a piece, the layers' scales and places)
+    uint64_t bent, world_of_clip, tangent;   // (its places as the game's own vertex program left them, in clip space, or 0; the camera's way back)
+    uint tangent_format;
+    float push;   // (what the draw adds to its depth to be drawn in order: its places are kept without it)
+    uint pieces, pad;   // (how many bones or records there are: a vertex not loaded yet may name any)
+};
+layout(push_constant, scalar) uniform Push { Job job; uint mode; };   // 0 vertices, 1 indices
+
+uint word(uint64_t at) { return Words(at & ~3ul).v[0]; }
+uint byte_at(uint64_t at) { return word(at) >> (uint(at & 3ul) * 8u) & 0xffu; }
+uint half_at(uint64_t at) { return byte_at(at) | byte_at(at + 1ul) << 8; }
+uint word_at(uint64_t at) { return (uint(at) & 3u) == 0u ? word(at) : half_at(at) | half_at(at + 2ul) << 16; }
+// the formats, as VkFormat numbers
+vec4 value(uint64_t at, uint format) {
+    switch (format) {
+    case 109u: return vec4(uintBitsToFloat(word_at(at)), uintBitsToFloat(word_at(at + 4ul)), uintBitsToFloat(word_at(at + 8ul)), uintBitsToFloat(word_at(at + 12ul)));
+    case 106u: return vec4(uintBitsToFloat(word_at(at)), uintBitsToFloat(word_at(at + 4ul)), uintBitsToFloat(word_at(at + 8ul)), 1.0);
+    case 103u: return vec4(uintBitsToFloat(word_at(at)), uintBitsToFloat(word_at(at + 4ul)), 0.0, 1.0);
+    case 97u: return vec4(unpackHalf2x16(word_at(at)), unpackHalf2x16(word_at(at + 4ul)));
+    case 83u: return vec4(unpackHalf2x16(word_at(at)), 0.0, 1.0);
+    case 77u: return vec4(unpackUnorm2x16(word_at(at)), 0.0, 1.0);
+    case 78u: return vec4(unpackSnorm2x16(word_at(at)), 0.0, 1.0);
+    case 91u: return vec4(unpackUnorm2x16(word_at(at)), unpackUnorm2x16(word_at(at + 4ul)));
+    case 92u: return vec4(unpackSnorm2x16(word_at(at)), unpackSnorm2x16(word_at(at + 4ul)));
+    case 37u: return unpackUnorm4x8(word_at(at));
+    case 38u: return unpackSnorm4x8(word_at(at));
+    case 41u: { const uint w = word_at(at); return vec4(w & 255u, w >> 8 & 255u, w >> 16 & 255u, w >> 24); }
+    case 16u: return vec4(vec2(byte_at(at), byte_at(at + 1ul)) / 255.0, 0.0, 0.0);
+    case 20u: return vec4(byte_at(at), byte_at(at + 1ul), 0.0, 0.0);
+    case 9u: return vec4(1.0, 0.0, 0.0, 0.0);
+    case 13u: return vec4(byte_at(at), 0.0, 0.0, 0.0);
+    case 64u: { const uint w = word_at(at); return vec4(w & 1023u, w >> 10 & 1023u, w >> 20 & 1023u, 0.0) / 1023.0; }
+    case 65u: {
+        const int w = int(word_at(at));
+        return vec4(max(vec3(w << 22 >> 22, w << 12 >> 22, w << 2 >> 22) / 511.0, vec3(-1.0)), 0.0);
+    }
+    }
+    return vec4(0);
+}
+uint octahedral(vec3 n) {
+    n /= max(abs(n.x) + abs(n.y) + abs(n.z), 1e-9);
+    return packSnorm2x16(n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0));
+}
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (mode == 1u) {
+        if (i >= job.index_count) return;
+        const uint64_t at = job.index + uint64_t(i) * job.index_size;
+        const uint v = job.index_size == 4u ? word_at(at) : job.index_size == 2u ? half_at(at) : byte_at(at);
+        OutWords(job.indices).v[i] = min(v - job.first, job.count - 1u);
+        return;
+    }
+    if (i >= job.count) return;
+    const uint64_t n = uint64_t(job.first + i);
+    vec3 p = value(job.place + n * job.place_stride, job.place_format).xyz;
+    vec3 m = job.normal != 0ul ? value(job.normal + n * job.normal_stride, job.normal_format).xyz : vec3(0, 0, 1);
+    vec4 t = job.tangent != 0ul ? value(job.tangent + n * job.tangent_stride, job.tangent_format) : vec4(0);
+    const vec2 uv = job.uv != 0ul ? value(job.uv + n * job.uv_stride, job.uv_format).xy : vec2(0);
+    if (job.influences > 0u && job.influences <= 4u && job.bones != 0ul && job.pieces > 0u) {
+        const vec4 w = job.influences > 1u ? value(job.weight + n * job.weight_stride, job.weight_format) : vec4(1, 0, 0, 0);
+        const vec4 j = value(job.joint + n * job.joint_stride, job.joint_format);
+        Floats b = Floats(job.bones);
+        vec4 r0 = vec4(0), r1 = vec4(0), r2 = vec4(0);
+        for (uint k = 0u; k < min(job.influences, 4u); k++) {
+            const uint o = min(uint(j[k]), job.pieces - 1u) * 12u;
+            r0 += vec4(b.v[o], b.v[o + 1u], b.v[o + 2u], b.v[o + 3u]) * w[k];
+            r1 += vec4(b.v[o + 4u], b.v[o + 5u], b.v[o + 6u], b.v[o + 7u]) * w[k];
+            r2 += vec4(b.v[o + 8u], b.v[o + 9u], b.v[o + 10u], b.v[o + 11u]) * w[k];
+        }
+        p = vec3(dot(r0, vec4(p, 1)), dot(r1, vec4(p, 1)), dot(r2, vec4(p, 1)));
+        m = vec3(dot(r0.xyz, m), dot(r1.xyz, m), dot(r2.xyz, m));
+        t.xyz = vec3(dot(r0.xyz, t.xyz), dot(r1.xyz, t.xyz), dot(r2.xyz, t.xyz));
+    }
+    if (job.influences == 0u && job.bent != 0ul) {   // (a swaying piece: its object's turn, for the normal)
+        Floats b = Floats(job.bones);
+        const mat3 r = mat3(b.v[0], b.v[4], b.v[8], b.v[1], b.v[5], b.v[9], b.v[2], b.v[6], b.v[10]);
+        m = r * m, t.xyz = r * t.xyz;
+    }
+    bool flat_faces = job.normal == 0ul;
+    if (job.influences == 16u && job.pieces > 0u) {   // (many small pieces in one draw: each vertex names its piece where a normal's z would be)
+        Floats r = Floats(job.records + uint64_t(min(uint(max(m.z, 0.0)), job.pieces - 1u)) * 32ul);
+        Floats l = Floats(job.layers + uint64_t(uint(clamp(r.v[5], 0.0, 31.0))) * 16ul);
+        p = (p + vec3(r.v[0], r.v[1], r.v[2])) * vec3(l.v[0], l.v[1], l.v[2]) + vec3(l.v[128], l.v[129], l.v[130]);
+        p.z += r.v[3] - job.push;   // (a piece ordered apart from its batch keeps the difference)
+        flat_faces = true;
+    }
+    if (job.bent != 0ul) {
+        Floats c = Floats(job.bent + uint64_t(i) * 16ul), w = Floats(job.world_of_clip);
+        vec4 q = vec4(0);
+        for (uint k = 0u; k < 4u; k++) q += vec4(w.v[k * 4u], w.v[k * 4u + 1u], w.v[k * 4u + 2u], w.v[k * 4u + 3u]) * c.v[k];
+        p = q.xyz / (abs(q.w) > 1e-12 ? q.w : 1.0);
+        p.z -= job.push;
+    }
+    if (!all(lessThan(abs(p), vec3(1e6)))) p = vec3(0);   // (no number, or nowhere: a level holds real places alone)
+    OutPoints(job.points).v[i] = p;
+    OutWords(job.extra).v[i * 3u] = flat_faces ? kNoNormal : octahedral(m);
+    OutWords(job.extra).v[i * 3u + 1u] = packHalf2x16(uv);
+    // (0: none, as a batch's)
+    const uvec2 to = uvec2(clamp((unpackSnorm2x16(octahedral(t.xyz)) * 0.5 + 0.5) * 32767.0 + 0.5, 1.0, 32767.0));
+    OutWords(job.extra).v[i * 3u + 2u] = dot(t.xyz, t.xyz) < 1e-12 ? 0u : to.x | to.y << 15 | (t.w < 0.0 ? 1u << 30 : 0u);
+}

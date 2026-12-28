@@ -138,7 +138,6 @@
 "Ultra Quality Plus"
 "Ultra Quality"
 "The mouse plays no part: a click in the window doesn't capture it. For a controller or the keyboard alone."
-"Half"
 "Double"
 "Quadruple"
 "Autosave:"
@@ -294,6 +293,7 @@
 "Ultra (16GB+)"
 "Volume"
 "Write-backs"
+"Natural"
 
 [same es-419]
 # words and button names this language writes as English does (read one by one)
@@ -313,6 +313,7 @@
 "Rollback (experimental)"
 "Ultra (16GB+)"
 "Write-backs"
+"Natural"
 
 [same es]
 # words and button names this language writes as English does (read one by one)
@@ -332,6 +333,7 @@
 "Rollback (experimental)"
 "Ultra (16GB+)"
 "Write-backs"
+"Natural"
 
 [same fr]
 "Orange"
@@ -471,6 +473,7 @@
 "Volume"
 "Write-backs"
 "Write-backs / frame"
+"Half"
 
 [same pl]
 "Offline"
@@ -529,6 +532,7 @@
 "Rollback (experimental)"
 "Ultra (16GB+)"
 "Volume"
+"Natural"
 
 [same th]
 "1%% low %.0f ms"

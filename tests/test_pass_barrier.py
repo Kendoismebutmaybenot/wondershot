@@ -76,8 +76,10 @@ C_COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\
 NGX_RECORD_CALL = re.compile(r"\bNGX_(?:VULKAN_\w+_EXT|VK_\w+_DLSSG)\s*\(")   # (NVIDIA NGX's create/evaluate: DLSS's, frame generation's)
 FFX_RECORD_CALL = re.compile(r"\bl\s*\.\s*dispatch\s*\(")   # (AMD FidelityFX's ffxDispatch, through its loaded pointer)
 XESS_RECORD_CALL = re.compile(r"\bl\s*\.\s*execute\s*\(")   # (Intel XeSS's xessVKExecute, through its loaded pointer)
-LIBRARY_CALL = re.compile(NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.pattern + "|" + XESS_RECORD_CALL.pattern)
-LIBRARY_FILES = {"vk_dlss.cpp": NGX_RECORD_CALL, "vk_fsr4.cpp": FFX_RECORD_CALL, "vk_xess.cpp": XESS_RECORD_CALL}
+AS_RECORD_CALL = re.compile(r"\bapi\(\)\s*\.\s*build\s*\(")   # (ray tracing's vkCmdBuildAccelerationStructuresKHR, through its loaded pointer)
+LIBRARY_CALL = re.compile("|".join(c.pattern for c in (NGX_RECORD_CALL, FFX_RECORD_CALL, XESS_RECORD_CALL, AS_RECORD_CALL)))
+LIBRARY_FILES = {"vk_dlss.cpp": NGX_RECORD_CALL, "vk_fsr4.cpp": FFX_RECORD_CALL, "vk_xess.cpp": XESS_RECORD_CALL,
+                 "vk_rt_scene.cpp": AS_RECORD_CALL}
 NOTE_OTHER = re.compile(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_other_work\s*\(\s*\)\s*;")
 NOTE_WORK = re.compile(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_work\s*\(\s*\)\s*;")
 NEAR = 600   # (characters: the few statements after a library's call, or before a hand-written count)

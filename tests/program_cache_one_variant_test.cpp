@@ -126,6 +126,10 @@ std::atomic<bool> programs_in_play{false};
 void programs_load_wait(uint64_t) {}
 void module_id_learned(uint64_t, uint64_t, VkShaderModule) {}   // (shader module identifiers, vk_programs.cpp: none here)
 void descriptor_arrays_note(const Program&) {}   // (the census of indexed descriptor arrays, vk_programs.cpp: none here)
+namespace rt {   // (the ray tracer's own copies of the code, vk_rt_lit.cpp: none here)
+void code_keep(const spirv_pack::Hash&, const std::vector<uint32_t>&) {}
+void code_keep_all(const Program&, const std::vector<std::vector<uint32_t>>&) {}
+}   // namespace rt
 // (every byte the loader reads from the cache file)
 size_t bytes_read = 0;
 static size_t counted_fread(void* to, size_t size, size_t n, FILE* f) {

@@ -140,6 +140,10 @@ std::atomic<bool> programs_in_play{false};
 void programs_load_wait(uint64_t) {}   // (the load at a program's create call, gpu/vk/vk_programs.cpp: none here)
 void module_id_learned(uint64_t, uint64_t, VkShaderModule) {}   // (shader module identifiers, vk_programs.cpp: none here)
 void descriptor_arrays_note(const Program&) {}   // (the census of indexed descriptor arrays, vk_programs.cpp: none here)
+namespace rt {   // (the ray tracer's own copies of the code, vk_rt_lit.cpp: none here)
+void code_keep(const spirv_pack::Hash&, const std::vector<uint32_t>&) {}
+void code_keep_all(const Program&, const std::vector<std::vector<uint32_t>>&) {}
+}   // namespace rt
 #include "cache_functions.inc"
 
 void save(uint64_t key, bool empty_second = false, int bad_answer = 0, uint8_t answer = 1) {

@@ -59,6 +59,15 @@ struct Options {
     int anti_aliasing = 0;   // Wonder scene anti-aliasing: 0 Off, 1 SMAA 1x
     int wonder_fog = 1;   // (Wonder, host/wonder_scene.c) 0 off, 1 the game's
     int wonder_bloom = 1;   // (Wonder, vk_draw.cpp kWonderTone) 0 off, 1 the game's
+    int rt_preset = 0;      // (Wonder, wonder_rt_options.h) 0 Off, 1 Low, 2 Medium, 3 High, 4 Custom
+    int rt_ao = 0;          // (Wonder, ray tracing) ambient occlusion: 0 off, 1 low, 2 medium, 3 high
+    int rt_sun = 0;         // (Wonder, ray tracing) sunlight shadows: 0 off, 1 on
+    int rt_local = 0;       // (Wonder, ray tracing) local light shadows: 0 off, 1 on
+    int rt_gi = 0;          // (Wonder, ray tracing) global illumination: 0 off, 1 low, 2 medium, 3 high
+    int rt_reflections = 0; // (Wonder, ray tracing) reflections: 0 off, 1 low, 2 medium, 3 high
+    int rt_emissive = 0;    // (Wonder, ray tracing) emissive lighting: 0 off, 1 on
+    int rt_resolution = 0;  // (Wonder, ray tracing) ray resolution: 0 Half, 1 Full
+    int rt_strength = 1;    // (Wonder, ray tracing) how far it changes the picture, whatever the preset: 0 Natural, 1 Strong, 2 Very strong
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
     int shadow_res = 0;   // (longshot) Shadow resolution, the sun's cascades: 0 Auto (the size for the card's memory,

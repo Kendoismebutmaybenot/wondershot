@@ -72,6 +72,7 @@
 #include "dlss_checks.h"
 #include "dlss_math.h"
 #include "wonder_coverage_jitter.h"
+#include "vk_rt.h"
 #include "wonder_upscaler.h"
 #include "wonder_fsr_depth.h"
 #include "hidden_mesh.h"
@@ -1155,7 +1156,7 @@ void wonder_settings() {
     menu_smaa_changed(opts.anti_aliasing);
     requested = opts.wonder_renderer | (opts.wonder_quality << 4) | (opts.wonder_model << 8) | (opts.wonder_motion << 12);
 }
-void wonder_camera_cut() { ++cuts; }
+void wonder_camera_cut() { ++cuts, rt::camera_cut(); }
 int wonder_render_size() { return (int)renderSize.load(); }
 bool wonder_active() { return renderSize.load() != 0; }
 bool wonder_matched_scene_camera() { return accept_matched_scene_camera.load(std::memory_order_relaxed); }

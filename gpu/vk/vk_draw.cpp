@@ -43,6 +43,7 @@
 #include "pipeline_cache_file.h"
 #include "pc_settings_icon.h"   // (Wondershot: the PC Settings row's icon)
 #include "menu/yoshi.h"         // (Wondershot: the PC Settings Yoshi and Toad colour rows' swatches)
+#include "vk_rt.h"
 #include "vk_draw.h"
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
@@ -647,6 +648,8 @@ VkFormat supported_vertex_format(VkFormat f) {
 
 // ---- pipeline layouts and pipelines ----
 // (+ the guest page table's address, a task draw's first, and the fallback's two buffer addresses)
+/// (Ray tracing) The pictures a lit draw samples, while its descriptors are made (wonder_rt_draw.inc rt_note)
+static thread_local struct { bool on = false; std::vector<std::pair<VkImageView, Texture*>> seen; } rt_views;
 constexpr uint32_t kPushSize = Shader::Backend::SPIRV::WONDER_PAUSE_CLIP_PUSH_END;
 
 void ensure_layout(Program& p) {
@@ -4593,6 +4596,7 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
     desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
     desc_destroy_seen = texture_destroy_generation();      // (an eviction retires views behind the slots' backs: it bumps only this)
     draw_sampled().clear();
+    if (rt_views.on) rt_views.seen.clear();
     dump_written().clear();
     dump_inputs().clear();
     // (longshot) how many of each the program has: its own, the same at every build. Counted once and kept with the program
@@ -4980,6 +4984,7 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                                tex ? tex->width : 0, tex ? tex->height : 0, tex ? tex->layers : 0, tex ? (void*)tex->image : nullptr,
                                (void*)view, view ? "" : " (dummy)");
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
+                if (view && tex && rt_views.on) rt_views.seen.push_back({view, tex});
                 if (view && tex && out.imgs.size() < out.sampled_sizes.size()) {
                     out.sampled_sizes[out.imgs.size()] = (uint64_t)tex->height << 32 | tex->width;
                     out.sampled_gpu[out.imgs.size()] = tex->gpu;
@@ -9275,6 +9280,7 @@ static void dlss_trace_draw(const NvnState& s, const Program& p, const DrawArgs&
 }
 
 #include "wonder_shape_draw.inc"
+#include "wonder_rt_draw.inc"
 
 /// (longshot) A skinned draw into the scene, for the temporal upscaler's actor motion (vk_temporal.cpp: DLSS's and FSR's). OoT's characters and the things that
 /// move by themselves are indexed draws of one vertex stream: the position at attribute 0 (RGB32F or RGBA16F), the weights at 4
@@ -9856,6 +9862,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (exposure_log_on() && cp) exposure_note(s, *cp);
     if (cp->failed) SKIP_HERE();
+    const RtUse rt_use = rt::mode() ? rt_before(cmd, cb, s, *cp, at, d, topo) : (rt::rest(), RtUse{});   // (ray tracing: vk_rt.h)
+    if (rt_use.program) cp = rt_use.program;
     Program& p = const_cast<Program&>(*cp);
     if (p.fallback_task && !d.indirect) {
         const int batch_size = (int)fallback_task_groups(p);
@@ -9882,7 +9890,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             ensure_layout(p);
         }
         const int64_t pipes_new = use.on ? use_counters.pipes_new : 0;   // (another file's thread-local: read for the life log only)
-        pe = graphics_pipeline(p, s, at, topo, types);
+        pe = rt_use.pipe ? rt_use.pipe : graphics_pipeline(p, s, at, topo, types);
         if (use.on) use.pipeline(pe->ready.load(std::memory_order_acquire), use_counters.pipes_new != pipes_new);
     }
     if (!pe->ready.load(std::memory_order_acquire)) {
@@ -10102,6 +10110,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
+        rt_views.on = rt_use.lit != nullptr;   // (what the lit draw samples: rt_note)
         build_descriptors(s, p, (want_smaa || temporal) ? &smaa : nullptr);   // (uploads go on the recording's upload command buffer)
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
@@ -10122,6 +10131,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     PROF_HOT(PROF_CMDS);
     texture_watch_prog(code_key(p));
     if (!same_desc) gfx_sampled() = draw_sampled();
+    rt_views.on = false;
+    if (rt_use.lit) rt_note(s, d, p, *rt_use.lit, same_desc);
     // (longshot) NVIDIA DLAA before the game's bloom and tone map: the frame's draws into the scene and those that read it, and
     // at the bloom's first draw DLAA on the scene, before this draw reads it (vk_temporal.cpp, pre_bloom.h). Its passes and
     // its actor motion's draws bound a pipeline, a viewport, vertex streams and descriptors of their own: this draw sets
@@ -10308,6 +10319,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             cb.desc.destroy = desc_destroy_seen;
     } else {
         st_desc_reused++;
+    }
+    if (rt_use.program) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 1, 1, &rt_use.set, rt_use.n_offsets, rt_use.offsets);
     }
     if (watched(code_key(p))) {   // (RX_VK_WATCH_PROG: the draw's state, 80 lines)
         static std::atomic<int> n{0};

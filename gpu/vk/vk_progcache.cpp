@@ -51,6 +51,7 @@
 #include "prepare_workers.h"
 #include "threaded_rendering.h"   // (longshot: usable_cores counts by threaded::cores_of)
 #include "vk_programs.h"
+#include "vk_rt.h"
 
 namespace mkwvk {
 
@@ -585,7 +586,8 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
     descriptor_arrays_note(p);   // (its indexed descriptor arrays counted: every translated program passes here, vk_programs.cpp)
     if (p.hdr_push) return;      // (Wonder build: a shader_overrides/hdr/ program, made again each run from the file and the HDR row)
     disk_init();
-    if (!disk_on || spirv.size() != p.stages.size()) return;
+    if (spirv.size() != p.stages.size()) return;
+    if (!disk_on) return rt::code_keep_all(p, spirv);
     std::vector<uint8_t> o;
     o.reserve(256 << 10);
     put_head(o, p);
@@ -599,6 +601,7 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
         const spirv_pack::Hash h = !spirv[k].empty() ? spirv_pack::hash_words(spirv[k].data(), spirv[k].size()) : spirv_pack::Hash{};
         st.code_hash_a = h.a, st.code_hash_b = h.b;   // (a record of it read later in this run is passed over: record_repeats)
         const int64_t at = store_on && !spirv[k].empty() ? store.put(spirv[k].data(), spirv[k].size(), h) : -1;
+        if (at <= 0) rt::code_keep(h, spirv[k]);
         id = kept_id_stage(id, st, h);
         if (at > 0) put(o, (uint64_t)spirv[k].size() | kStoreWords), put(o, at), put(o, h.a), put(o, h.b);
         else put_list(o, spirv[k]);
@@ -736,7 +739,7 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
                 st.code_at = store_at ? store_at : d.at + (int64_t)(code_p + 8 - payload);
                 st.code_words = spirv.size();
                 st.record_at = d.at, st.record_size = d.size;
-            }
+            } else if (code_ok) rt::code_keep(hash, spirv);
             r.list(st.c1);
             get_info(r, st.info);
             if (r.bad || !code_ok || spirv.empty()) {
@@ -1481,6 +1484,22 @@ unsigned prepare_cpus() {
     if (GlobalMemoryStatusEx(&m)) avail_mb = m.ullAvailPhys >> 20;
 #endif
     return prepare_workers::count(half_cpus(), usable_cpus(), avail_mb, segment_heap());
+}
+
+/// A stage's SPIR-V as the cache keeps it (a stage translated this run: by its hash, once the cache has saved it)
+bool program_stage_code(const Stage& st, std::vector<uint32_t>& spirv) {
+    int64_t at = st.code_at;
+    uint64_t words = st.code_words;
+    if (!words) {
+        if (rt::code_kept({st.code_hash_a, st.code_hash_b}, spirv)) return true;
+        if (!store.find({st.code_hash_a, st.code_hash_b}, &at, &words)) return false;
+        at |= kInStore;
+    }
+    spirv.resize((size_t)words);
+    FILE* in = !(at & kInStore) && !disk_path.empty() ? fopen(disk_path.c_str(), "rb") : nullptr;
+    const bool ok = read_code(in, nullptr, at, st, spirv);
+    if (in) fclose(in);
+    return ok && !spirv.empty() && spirv[0] == 0x07230203u;
 }
 
 } // namespace mkwvk

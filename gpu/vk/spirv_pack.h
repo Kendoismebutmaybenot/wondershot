@@ -230,6 +230,16 @@ public:
         return true;
     }
 
+    /// Where the words with this hash are, as far as this process has read the index. false: not known
+    bool find(const Hash& h, int64_t* at, uint64_t* n) const {
+        if (!on()) return false;
+        std::lock_guard lk(mu);
+        const auto it = blobs.find(h);
+        if (it == blobs.end()) return false;
+        *at = it->second.at, *n = it->second.words;
+        return true;
+    }
+
     size_t blob_count() const {
         std::lock_guard lk(mu);
         return blobs.size();

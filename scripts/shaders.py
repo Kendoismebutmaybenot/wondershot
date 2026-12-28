@@ -611,6 +611,41 @@ def spirv_operands(grammar_path, out_path):
 
 
 # Used by the existing "wonder" and "all" commands. Graphics variants keep distinct names and defines.
+WONDER_RT_SHADERS = ("wrt_geometry", "wrt_surface", "wrt_trace", "wrt_accumulate", "wrt_filter")
+WONDER_RT_PARTS = ("wrt_common.glsl", "wrt_hit.glsl")
+
+
+def wonder_rt_shaders(glslang_path=None, check=False):
+    """The ray tracing passes (docs/dev/reference/wonder-ray-tracing.md): each header names its source's hash and its parts'"""
+    glslang = find_glslang(glslang_path)
+    if not glslang and (glslang_path or not check):
+        need_glslang(glslang_path)
+    sha = lambda path: hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    parts = "".join(f"; {part} {sha(CRT_DIR / part)[:16]}" for part in WONDER_RT_PARTS)
+    switches = ["-V", "--target-env", "vulkan1.2"]
+    made = {}
+    with tempfile.TemporaryDirectory(prefix="wonder-rt-shaders-") as tmp:
+        for name in WONDER_RT_SHADERS:
+            src, header, symbol = CRT_DIR / (name + ".comp"), CRT_DIR / (name + "_comp_spv.h"), name.upper() + "_COMP_SPV"
+            prefix = (f"// {src.name} sha256 {sha(src)}{parts} (scripts/shaders.py wonder: glslangValidator {' '.join(switches)} "
+                      f"--vn {symbol})\n")
+            old = header.read_text(encoding="utf-8") if check and header.is_file() else ""
+            if check and not old.startswith(prefix):
+                raise SystemExit(f"{header.name} missing/stale; run scripts/shaders.py wonder")
+            if not glslang:
+                continue
+            out = Path(tmp) / header.name
+            run_glslang([glslang, *switches, "--vn", symbol, "-o", str(out), str(src)], src.name)
+            body = out.read_text(encoding="utf-8")
+            if not check:
+                made[header] = prefix + body
+            elif spirv_words(body) != spirv_words(old[len(prefix):]) and not other_version(name, old[len(prefix):], body):
+                raise SystemExit(f"{header.name} differs with the same compiler; run scripts/shaders.py wonder")
+    for header, data in made.items():
+        header.write_text(data, encoding="utf-8", newline="\n")
+    print(f"Wonder ray tracing shaders: {len(WONDER_RT_SHADERS)} {'checked' if check else 'headers written'}")
+
+
 def wonder_object_shaders(glslang_path=None, check=False):
     variants = (("vert", "wonder_shape_rigid_vert", ""), ("vert", "wonder_shape_skin_vert", "TWO_WEIGHTS"),
                 ("frag", "wonder_shape_frag", ""), ("frag", "wonder_shape_debug_frag", "DEBUG_OUTPUT"))
@@ -674,6 +709,7 @@ def main(argv=None):
     if a.cmd in ("wonder", "all"):
         local_compute_shaders("wonder", ("wonder_flow",), a.glslang, a.check)
         wonder_object_shaders(a.glslang, a.check)
+        wonder_rt_shaders(a.glslang, a.check)
     if a.cmd in ("smaa", "all"):
         local_compute_shaders("smaa", SMAA_SHADERS, a.glslang, a.check)
     if a.cmd in ("fsr3", "all"):

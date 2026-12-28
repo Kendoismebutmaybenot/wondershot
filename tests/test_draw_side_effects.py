@@ -123,6 +123,10 @@ uint64_t texture_frame_no() { return 1; }
 bool targets_persistent(const Targets& at) { return at.persistent; }
 bool exposure_log_on() { return false; }
 void exposure_note(NvnState&, const Program&) {}
+struct RtUse { Program* program = nullptr; PipeEntry* pipe = nullptr; };   // (ray tracing, gpu/vk/wonder_rt_draw.inc: off here)
+namespace rt { int mode() { return 0; } void rest() {} }
+template <class... T> RtUse rt_before(T&&...) { std::abort(); }
+int cb;
 void ensure_layout(Program&) {}
 // These cases use non-fallback programs, whose topology stays unchanged.
 int pipeline_topology(const Program&, int drawn) { return drawn; }

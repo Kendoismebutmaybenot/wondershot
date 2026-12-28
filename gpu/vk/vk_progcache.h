@@ -102,6 +102,7 @@ uint64_t translator_stamp();   // (the translator and what it is told: LONGSHOT_
 // busy: on Windows Intel the compiler's gate is only tried (IntelDriverGate): while another thread holds it, *busy is set and
 // no module is made)
 VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program = 0, bool* busy = nullptr);
+bool program_stage_code(const Stage& st, std::vector<uint32_t>& spirv);   // (its SPIR-V, from the cache)
 uint64_t answers_hash(const Program& p);
 bool answers_fit(const Program& p, const std::vector<Program::Answer>& answers);
 extern std::mutex shader_mu;

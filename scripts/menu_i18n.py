@@ -191,6 +191,8 @@ def check(root=ROOT):
         for key, text in pairs:
             if "�" in text or any(ord(c) < 32 for c in text):
                 problems.append('%s: a broken character in "%s"' % (code, key))
+            if text.count("?") > key.count("?"):   # (letters lost on the way through a shell's code page)
+                problems.append('%s: a question mark the English has not in "%s"' % (code, key))
             if not text.strip():
                 problems.append('%s: empty "%s"' % (code, key))
                 continue

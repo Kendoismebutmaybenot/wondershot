@@ -67,6 +67,7 @@ BOUNDARY_OK = {
     "vk_main.cpp": "retire_swapchain drains through device_wait_idle_locked before destroying views, semaphores and the chain. "
                    "Surface destruction follows retirement, or discards an unpublished surface without a chain.",
     "vk_shader.cpp": "a dropped try's own modules, and those of a program already made, which no recorded command uses",
+    "vk_rt_lit.cpp": "a lit program's copy that could not be made: its own modules, which no recorded command uses",
     "vk_progcache.cpp": "program_cache_borrow's and a partial record's own modules and layouts, which no recorded command uses",
     "vk_imgui.cpp": "its own font/logo texture views, which only its direct recordings use",
 }
@@ -83,23 +84,22 @@ def code(text):
 
 # These .inc files are implementation, with the same recorder macros as their owning translation units.
 ROUTED_IMPLEMENTATIONS = {
-    "vk_draw.cpp": "wonder_shape_draw.inc",
-    "vk_temporal.cpp": "wonder_shape_backend.inc",
+    "vk_draw.cpp": ("wonder_shape_draw.inc", "wonder_rt_draw.inc"),
+    "vk_temporal.cpp": ("wonder_shape_backend.inc",),
 }
 
 
 def expand_routed_implementation(path, text, problems):
     """Scan an owned implementation's calls in the exact position the compiler sees them."""
-    fragment = ROUTED_IMPLEMENTATIONS.get(path.name)
-    if fragment is None:
-        return text
-    include = '#include "%s"' % fragment
-    wrapper_at = text.rfind('#include "vk_work.h"')
-    if text.count(include) != 1 or wrapper_at < 0 or text.index(include) < wrapper_at:
-        problems.append("%s must include %s exactly once, after vk_work.h" % (path.name, fragment))
-        return text
-    implementation = code(path.with_name(fragment).read_text(encoding="utf-8"))
-    return text.replace(include, implementation, 1)
+    for fragment in ROUTED_IMPLEMENTATIONS.get(path.name, ()):
+        include = '#include "%s"' % fragment
+        wrapper_at = text.rfind('#include "vk_work.h"')
+        if text.count(include) != 1 or wrapper_at < 0 or text.index(include) < wrapper_at:
+            problems.append("%s must include %s exactly once, after vk_work.h" % (path.name, fragment))
+            continue
+        implementation = code(path.with_name(fragment).read_text(encoding="utf-8"))
+        text = text.replace(include, implementation, 1)
+    return text
 
 
 def recorder_calls(text):
@@ -117,8 +117,9 @@ UI_RECORD_CALL = re.compile(r"\bui\s*::\s*record(?:_to)?\s*\(")
 NGX_RECORD_CALL = re.compile(r"\bNGX_(?:VULKAN_\w+_EXT|VK_\w+_DLSSG)\s*\(")   # (NVIDIA NGX's create/evaluate, DLSS's and frame generation's: its own commands into cmd)
 FFX_RECORD_CALL = re.compile(r"\bl\s*\.\s*dispatch\s*\(")   # (AMD FidelityFX's ffxDispatch, through its loaded pointer: its own commands into cmd)
 XESS_RECORD_CALL = re.compile(r"\bl\s*\.\s*execute\s*\(")   # (Intel XeSS's xessVKExecute, through its loaded pointer: its own commands into cmd)
+AS_RECORD_CALL = re.compile(r"\bapi\(\)\s*\.\s*build\s*\(")   # (ray tracing's vkCmdBuildAccelerationStructuresKHR, through its loaded pointer: vk_rt_scene.cpp)
 OPAQUE_RECORD_CALL = re.compile(UI_RECORD_CALL.pattern + "|" + NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.pattern + "|" +
-                                XESS_RECORD_CALL.pattern)
+                                XESS_RECORD_CALL.pattern + "|" + AS_RECORD_CALL.pattern)
 B_DIRECT_BEFORE = re.compile(r"::\s*mkwvk\s*::\s*rec\s*::\s*boundary\s*\(\s*::\s*mkwvk\s*::\s*rec\s*::\s*B_DIRECT\s*\)\s*;\Z")
 
 
@@ -274,6 +275,11 @@ def check_sources():
         problems.append("vk_xess.cpp: no xessVKExecute call (l.execute) found: update XESS_RECORD_CALL")
     elif not direct_unbounded(xess.replace(B_DIRECT_STMT, "", 1), "vk_xess.cpp", XESS_RECORD_CALL):
         problems.append("the B_DIRECT check missed an xessVKExecute recording without its boundary")
+    # (ray tracing's levels are built into the driver's own command buffer: the same)
+    scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
+    problems += direct_unbounded(scene, "vk_rt_scene.cpp", AS_RECORD_CALL)
+    if not direct_unbounded(scene.replace(B_DIRECT_STMT, "", 1), "vk_rt_scene.cpp", AS_RECORD_CALL):
+        problems.append("the B_DIRECT check missed a level's build without its boundary")
     # (and any other recording vk_work.h does not see must be registered: every hand-written note_work() follows a known one)
     for path in sorted(VK.glob("*.cpp")):
         problems += opaque_unregistered(path.read_text(encoding="utf-8"), path.name)

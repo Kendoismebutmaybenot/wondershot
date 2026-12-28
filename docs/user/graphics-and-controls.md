@@ -57,6 +57,15 @@ Main settings are listed in menu order, followed by selected Debug, Cheats and C
 |  | Upscaling quality | Quality, Balanced, Performance or Ultra Performance. Native AA for AMD FSR; Ultra Quality and DLAA for NVIDIA DLSS when supported | Quality |
 |  | DLSS Model | Preset M, K, L or J; when the NVIDIA driver forces another, that preset is shown with your choice beside it (with DLSS on) | Preset M |
 |  | Sharpness | 0% to 100%, in steps of 10 (when supported by the scaler) | 0% |
+|  | Ray tracing | Off, Low, Medium, High, Custom (shown only on graphics cards with hardware ray tracing) | Off |
+|  | Ambient occlusion | Off, Low, Medium, High (shown with Ray tracing on) | Off |
+|  | Sunlight shadows | Off, On (shown with Ray tracing on) | Off |
+|  | Local light shadows | Off, On (shown with Ray tracing on) | Off |
+|  | Global illumination | Off, Low, Medium, High (shown with Ray tracing on) | Off |
+|  | Reflections | Off, Low, Medium, High (shown with Ray tracing on) | Off |
+|  | Emissive lighting | Off, On (shown with Ray tracing on) | Off |
+|  | Effect strength | Natural, Strong, Very strong (shown with Ray tracing on) | Strong |
+|  | Ray resolution | Half, Full (shown with Ray tracing on) | Half |
 |  | Game frame rate cap | 30, 60 (the console's), 90, 120, 144, 165, 240, Uncapped (changes at once) | 60 |
 |  | NVIDIA Reflex | Off, On, On + Boost (shown only on NVIDIA GPUs with `VK_NV_low_latency2`) | Off |
 |  | AMD Anti-Lag 2 | Off, On (shown only on AMD GPUs with `VK_AMD_anti_lag`) | Off |
@@ -214,6 +223,15 @@ helper asks you to.
   act as usual. Sprint is disabled while the instrument is waiting for a note. Turning the row on moves <kbd>Shift</kbd> from B
   to Sprint (B goes to <kbd>V</kbd>, when no control has V) and the left stick's press from LS to Sprint; turning it off
   puts them back. Controls you rebound yourself are left alone, and the Controls page's **Sprint** line rebinds it.
+
+### Ray tracing
+
+**Ray tracing** adds ray-traced lighting, shadows and reflections to the game's picture. It is **Off** by default, and its
+rows under **Graphics → Ray Tracing** appear only on a graphics card that supports hardware ray tracing. Choose a preset
+(**Low**, **Medium** or **High**), or **Custom** to set each effect yourself: **Ambient occlusion**, **Sunlight shadows**,
+**Local light shadows**, **Global illumination**, **Reflections**, **Emissive lighting** and **Ray resolution** (**Half** or
+**Full**). **Effect strength** says how far the result may move from the game's own look, whatever the preset: **Natural** stays
+closest to it, **Strong** deepens the shade and the bounced colour, and **Very strong** exaggerates them. Changes apply at once.
 
 ### Discord status
 
