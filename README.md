@@ -7,10 +7,10 @@
 
 ## Features
 
-- **Hardware ray tracing** (optional, off by default): ray-traced shadows, bounced light, reflections and glow on supported graphics cards. Turn it on under **Graphics → Ray Tracing**.
 - **[Online Campaign](#online-play) with rollback netcode**: two to four players on separate PCs play the campaign together with one shared camera. Your own character answers at once, at whatever frame rate each PC runs. Windows and Linux players can join each other, and guests' saves are never changed.
 - **High FPS** with an adjustable frame-rate cap. Jumps, input windows, the camera and the game's timers keep their 60 FPS timing at higher frame rates. 240 FPS is tested; switch to 60 FPS if a level misbehaves.
 - **Full resolution**: the game's own dynamic resolution is off, so the 3D never drops below the resolution you choose.
+- **Hardware ray tracing** (optional, off by default): ray-traced shadows, bounced light, reflections and glow on supported graphics cards. Turn it on under **Graphics → Ray Tracing**.
 - **The game's own Local Wireless, online (experimental)**, for main campaign levels and Bellabel Park activities, with optional room codes. Choose private relay or a direct connection.
 - **Local multiplayer** for up to four players.
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
