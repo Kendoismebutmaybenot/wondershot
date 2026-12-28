@@ -7,6 +7,7 @@
 
 ## Features
 
+- **Hardware ray tracing** (optional, off by default): ray-traced shadows, bounced light, reflections and glow on supported graphics cards. Turn it on under **Graphics → Ray Tracing**.
 - **[Online Campaign](#online-play) with rollback netcode**: two to four players on separate PCs play the campaign together with one shared camera. Your own character answers at once, at whatever frame rate each PC runs. Windows and Linux players can join each other, and guests' saves are never changed.
 - **High FPS** with an adjustable frame-rate cap. Jumps, input windows, the camera and the game's timers keep their 60 FPS timing at higher frame rates. 240 FPS is tested; switch to 60 FPS if a level misbehaves.
 - **Full resolution**: the game's own dynamic resolution is off, so the 3D never drops below the resolution you choose.
@@ -16,7 +17,6 @@
 - **[NVIDIA DLSS Super Resolution and DLAA](#optional-nvidia-dlss)** on supported GeForce RTX GPUs. Upscale from a lower resolution or use DLAA at native resolution. Requires the optional NVIDIA SDK at build time.
 - **[AMD FSR upscaling](#amd-fsr-upscaling)**: FSR 3.1 is built in on Windows and Linux. FSR 4 is optional on supported GPUs: an AMD download on Windows or an included community Vulkan provider on Linux.
 - **[Intel XeSS Super Resolution](#intel-xess-super-resolution-on-windows)** on supported GPUs on Windows, with six quality modes including Native AA. Optional verified runtime available through Build Tools or Easy Setup. Native Linux requires a separately supplied compatible runtime; Intel does not currently publish one.
-- **Hardware ray tracing** (optional, off by default) on graphics cards that support it: ambient occlusion, sunlight and local light shadows, bounced light, reflections and glowing surfaces, with Low, Medium, High and Custom settings under **Graphics → Ray Tracing**. Adapted from Longshot's ray tracing; works with or without DLSS, FSR and XeSS.
 - **PC Settings in the game's own Options menu**: display, graphics, performance, audio, controls, system and cheats, drawn in Wonder's style, from the world map's menu or the pause menu. Changes apply and save at once, and settings that need a restart ask for one when you leave.
 - **Quit Game in the game's own pause menus**: under Exit Course in a course and under Return to Title on the world map. It asks first, then closes the game.
 - **PC settings on the title screen**: a cogwheel where the Switch 2 Edition has "Launch Nintendo Switch edition". It opens the game's own Options menu on PC Settings, and B goes back to the title.
