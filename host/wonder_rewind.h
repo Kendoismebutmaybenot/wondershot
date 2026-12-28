@@ -13,6 +13,9 @@ void hos_rewind_begin(void);          /* before the game starts */
    one go, ask again at the next. back: to a kept one; 0: not possible, nothing changed */
 /* (whole: however much it is) */
 int hos_rewind_keep(uint32_t tick, int whole);
+/* All inputs through tick are confirmed, the guest parked; prime page baseline
+   only (no restorable tick, no host snapshot). Never call with guesses outstanding. */
+void hos_rewind_prime(uint32_t tick);
 int hos_rewind_back(uint32_t tick);
 void hos_rewind_pass(uint32_t tick);     /* this tick is not kept: what was set aside for those long before it goes all the same */
 void hos_rewind_forget(uint32_t tick);   /* nothing before this one is asked for any more */

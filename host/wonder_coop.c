@@ -426,10 +426,16 @@ static void step_set(float part_of_tick) {
 static int films(const char *name) { return !strncmp(name, "Movie", 5) || !strncmp(name, "Video", 5) || !strncmp(name, "Media", 5) || !strncmp(name, "\xe3\x83\xa0", 3); }
 static int frame_and_picture(const char *name) { return loads(name) || (frame(name) && strcmp(name, "sead::MainThread")); }
 /* the pictures a second there are to be now: 60, none but the ticks; 0: as many as there is time for */
-static int rate_now(void) {
+static int rate_now(int course) {
     const char *busy = NULL;
     if (parts_most < 0) parts_most = hos_rewind_on ? PARTS : 1;
-    if (settled < 0 || settled > 4000000 || hos_threads_settle(films, 0, &busy) < 0) calm = 0;
+    /* An expensive but completed settle during established, reversible play is
+       not a load. One such tick used to suppress fractional pictures for the
+       next 30 ticks. The per-picture budget below still skips pictures that
+       actually cannot be made in time. Keep the calm period around real scene
+       boundaries, loading, and movies. */
+    if (settled < 0 || (settled > 4000000 && (!course || calm < 30)) ||
+        hos_threads_settle(films, 0, &busy) < 0) calm = 0;
     calm++;
     const int asked = hos_vi_wanted();
     if (calm < 30 || tick < SEEDED || asked <= 60 || parts_most < 2) return 60;
@@ -878,6 +884,18 @@ static int in_course(void) {
     }
     return ok;
 }
+/* The map and title no longer build a large rollback baseline. Prime only
+   when entering a course (or loading another part of it), while all inputs
+   are confirmed. Spreading the bounded copies over the course load prevents
+   the first ordinary gameplay ticks from waiting for a cold baseline. */
+static void prime_course(int course) {
+    static int played;
+    if (!hos_wonder_course_scene()) { played = 0; return; }
+    if (course) { played = 1; return; }
+    if ((!played || loading()) && !over && tick >= SEEDED && tick == newest &&
+        sure > tick && tick % 4 == 0 && (wcn_guesses() || hos_vi_wanted() > 60))
+        hos_rewind_prime(tick);
+}
 /* A picture between two ticks is made with what is pressed by now, as the start of the next tick: the game is put back after
    it, so it decides nothing. Only in a course; and not for Plus or Minus, which open a menu */
 static int preview(void) {
@@ -947,7 +965,7 @@ void hos_wonder_coop_frame(Ctx *c) {
         if (!quiet()) { abort_workers(); return; }
         trace_picture(0, run_ns, &shown[tick % SHOWN]);
         hos_threads_aside_home();
-        rate = tick < newest ? rate : rate_now();
+        rate = tick < newest ? rate : rate_now(course);
         /* A fractional picture runs the real game's frame even with unchanged input. On the
            map/in a dialog this can schedule the same guest jobs twice. Never run these extra
            frames across a non-reversible boundary; keep the requested presentation rate in play. */
@@ -975,6 +993,7 @@ void hos_wonder_coop_frame(Ctx *c) {
                 if (early && own) copied = hos_now_ns() - from;
             }
             if (!kept) hos_rewind_pass(tick);
+            prime_course(course);
         } else {
             uncopied++;
             if (trace) fprintf(trace, "k %lld %u %u\n", (long long)hos_now_ns(), tick, known);
@@ -1044,7 +1063,7 @@ void hos_wonder_coop_frame(Ctx *c) {
         /* Keep the confirmed scene gate, but do not classify ordinary responsive menus
            as loading forever: otherwise Auto starts learning only after entering a course. */
         const int certain = tick <= SEEDED || loading() || hos_threads_settle(films, 0, &busy) < 0 ? WC_CERTAIN_LOAD :
-                            wcn_guesses() && (!course || !kept) ? WC_CERTAIN_SCENE :
+                            (!course || (wcn_guesses() && !kept)) ? WC_CERTAIN_SCENE :
                             tired ? WC_CERTAIN_TIRED : WC_CERTAIN_NONE;
         const int got = wcn_frame(lab_me < 0 ? player_local : lab_local, &f, certain);
         hos_threads_hold_away(0);

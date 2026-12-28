@@ -27,9 +27,10 @@ static uint32_t rng;
 static uint32_t draw(void) { rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5; return rng; }
 typedef struct {
     int players, redo[4], ping[4], jitter, loss, secs;
+    unsigned standard; int scenes; /* optional confirmed-menu/course transitions */
     int then, ping_then;   /* from `then` s on player 2's ping is ping_then */
 } Net;
-typedef struct { int delay[4], changes[4], gobacks, deeper, most[4]; double rate; } Got;
+typedef struct { int delay[4], changes[4], gobacks, deeper, most[4]; double rate, first_scene, second_scene, enters_again; } Got;
 static int one_way(const Net *o, int a, int b, int64_t now) {   /* a pair's: the mean of the two PCs' */
     const int pa = o->then && a == 1 && now >= (int64_t)o->then * SECOND_NS ? o->ping_then : o->ping[a];
     const int pb = o->then && b == 1 && now >= (int64_t)o->then * SECOND_NS ? o->ping_then : o->ping[b];
@@ -51,7 +52,7 @@ static int run(const char *name, Net o, Got *g) {
     memset(net, 0, sizeof net), memset(at, 0, sizeof at), memset(g, 0, sizeof *g), memset(ran, 0, sizeof ran), rng = 4321;
     for (int i = 0; i < o.players; i++) {
         wc_start(&pc[i], 5, i, (uint8_t)((1 << o.players) - 1), 1, 0);
-        pc[i].guesses = WC_GUESSES, wc_auto(&pc[i]), pc[i].redo = o.redo[i];
+        pc[i].guesses = (o.standard >> i & 1) ? 0 : WC_GUESSES, wc_auto(&pc[i]), pc[i].redo = o.redo[i];
         at[i].due = i * 3 * MS;
     }
     const int64_t end = (int64_t)o.secs * SECOND_NS, counted = end - 60LL * SECOND_NS;
@@ -72,6 +73,13 @@ static int run(const char *name, Net o, Got *g) {
                 if (now < at[i].due) { if (now - at[i].sent >= 16 * MS) send_all(&o, i, now); continue; }
                 at[i].began = at[i].counted = now, at[i].waiting = 1;
                 const int was = s->floor;
+                if (o.scenes) {
+                    const int scene = s->next < 600 || (s->next >= 1800 && s->next < 2400);
+                    wc_certain(s, s->next < 30 ? WC_CERTAIN_LOAD : scene ? WC_CERTAIN_SCENE : WC_CERTAIN_NONE);
+                    if (!i && s->next == 600) g->first_scene = now / 1e9;
+                    if (!i && s->next == 1800) g->second_scene = now / 1e9;
+                    if (!i && s->next == 2400) g->enters_again = now / 1e9;
+                }
                 wc_input(s, &in), send_all(&o, i, now);
                 if (s->floor != was && now >= counted) g->changes[i]++;
                 if (s->floor > g->most[i]) g->most[i] = s->floor;
@@ -89,6 +97,8 @@ static int run(const char *name, Net o, Got *g) {
             }
             if (wc_tick(s, &f) != WC_OK) continue;
             CHECK(s->next - 1 < LOG);
+            if (o.scenes && (s->next <= 600 || (s->next > 1800 && s->next <= 2400)))
+                for (int j = 0; j < o.players; j++) CHECK(s->have[j] >= s->next);
             ran[i][s->next - 1] = f.in[0].buttons | f.in[1].buttons | f.in[2].buttons | f.in[3].buttons;
             at[i].waiting = 0;
             if (now >= counted && !i) ticks++;
@@ -99,6 +109,7 @@ static int run(const char *name, Net o, Got *g) {
     }
     for (int i = 0; i < o.players; i++) {
         g->delay[i] = pc[i].floor;
+        if (o.scenes) CHECK(!pc[i].raised);
         const uint32_t sure = pc[i].sure < pc[0].sure ? pc[i].sure : pc[0].sure;
         CHECK(sure > (uint32_t)o.secs * 55);
         for (uint32_t t = 1; t < sure; t++) CHECK(ran[0][t] == ran[i][t]);
@@ -231,7 +242,47 @@ int main(void) {
 """
 
 
+SCENES = r'''
+/* In a mixed room even the Standard peer has to send far enough ahead when
+   the Rollback peer temporarily stops predicting in menus. The network below
+   averages 150 ms RTT, with 40 ms one-way jitter spread and 5% loss. */
+int main(void) {
+    const Net cases[] = {
+        {.players=2,.redo={1,1},.ping={55,55},.jitter=40,.loss=5,.secs=75,.standard=2,.scenes=1},
+        {.players=2,.redo={1,1},.ping={55,55},.jitter=40,.loss=5,.secs=75,.standard=1,.scenes=1},
+        {.players=4,.redo={1,1,1,1},.ping={55,55,55,55},.jitter=40,.loss=5,.secs=75,.standard=10,.scenes=1},
+        {.players=2,.redo={1,1},.ping={55,55},.jitter=40,.loss=5,.secs=75,.standard=0,.scenes=1},
+        {.players=2,.redo={1,1},.ping={55,55},.jitter=40,.loss=5,.secs=75,.standard=3,.scenes=1},
+    };
+    for (int i=0;i<5;i++) {
+        char name[32]; snprintf(name,sizeof name,"confirmed scene case %d",i);
+        Got g;
+        if (run(name,cases[i],&g)) return 1;
+        say(name,&cases[i],&g);
+        CHECK(g.rate >= 59.7);
+        /* Each menu has 600 ticks; allow the actual start handshake, not a
+           sustained wait caused by Standard forgetting the shared scene. */
+        CHECK(g.first_scene > 9.9 && g.first_scene < (i==4 ? 13.5 : 11.2));
+        CHECK(g.enters_again - g.second_scene >= 9.8 &&
+              g.enters_again - g.second_scene < 10.25);
+    }
+    return 0;
+}
+'''
+
+
 class Auto(unittest.TestCase):
+    def test_confirmed_scenes_in_mixed_and_single_mode_rooms(self):
+        # This smaller queue suffices for the specified 2-4 peers and link.
+        # Reuse the same real input transport, replay, and checksum simulator.
+        sim = SIM[:SIM.index("int main(void) {")].replace("NET = 8192", "NET = 1024")
+        with tempfile.TemporaryDirectory() as folder:
+            source, program = Path(folder, "scenes.c"), Path(folder, "scenes" + (".exe" if os.name == "nt" else ""))
+            source.write_text(sim + SCENES, encoding="utf-8")
+            subprocess.run([CC, "-std=gnu11", "-O2", "-Wall", "-Werror", "-Wno-unused-function", "-I", str(ROOT), str(source), "-o", str(program)], check=True)
+            done = subprocess.run([str(program)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_each_pc_finds_its_delay(self):
         with tempfile.TemporaryDirectory() as folder:
             source, program = Path(folder, "auto.c"), Path(folder, "auto" + (".exe" if os.name == "nt" else ""))

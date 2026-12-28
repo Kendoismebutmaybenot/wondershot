@@ -196,9 +196,8 @@ void hos_rewind_forget(uint32_t tick) {   /* the versions only an older tick wou
     hos_obj_undo_forget(tick);
 }
 
-static int keep_pages(uint32_t tick, int whole) {
+static int keep_found(uint32_t tick, int whole) {
     if (kept[tick % TICKS].valid) hos_rewind_forget(tick - TICKS + 1);
-    look();
     if (nfound > most_pages) most_pages = nfound;
     const int k = (int)(tick % TICKS), all = whole || nfound <= BUDGET;
     if (!all) hos_rewind_forget(tick);   /* (nothing older can be gone back to: the rest of the pages is not kept yet) */
@@ -224,6 +223,23 @@ static int keep_pages(uint32_t tick, int whole) {
     }
     return 1;
 }
+static int keep_pages(uint32_t tick, int whole) {
+    look();
+    return keep_found(tick, whole);
+}
+
+/* During a confirmed course load only, pay down a cold baseline's dirty backlog
+   in the existing bounded chunks. A partial keep has no valid tick and cannot
+   be restored. Leave the last small set for the first real checkpoint, so this
+   never creates a speculative snapshot or copies unchanged host state. */
+void hos_rewind_prime(uint32_t tick) {
+    if (!hos_rewind_on) return;
+    AcquireSRWLockExclusive(&marks_lock);
+    look();
+    if (nfound > BUDGET) (void)keep_found(tick, 0);
+    ReleaseSRWLockExclusive(&marks_lock);
+}
+
 void hos_rewind_pass(uint32_t tick) {
     const uint32_t oldest = tick < TICKS ? 0 : tick - TICKS;
     hos_fs_rewind(tick, oldest, 0);

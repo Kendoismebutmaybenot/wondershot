@@ -297,7 +297,10 @@ uint32_t wc_wrong(WcSync *s);
 static int in_hand(const WcSync *s, int i) { return (int)(s->have[i] - s->next) + (i == s->slot ? 0 : s->guesses); }
 static int lacks(const WcSync *s, int i) { return in_hand(s, i) <= (s->certain && i != s->slot ? s->guesses : 0); }
 void wc_certain(WcSync *s, int on) {
-    s->certain = s->guesses ? on : WC_CERTAIN_NONE;
+    /* Standard already waits for actual inputs, but its rollback peers also
+       need a temporary delay in confirmed scenes. Keep the scene reason on
+       every peer; lacks() still permits no guesses when guesses is zero. */
+    s->certain = s->guesses || on == WC_CERTAIN_SCENE ? on : WC_CERTAIN_NONE;
     if (on == WC_CERTAIN_LOAD) s->loads = s->next;   /* wc_input/adapt run on this tick, before wc_tick increments next */
 }
 int wc_guess(WcSync *s, int guesses) {

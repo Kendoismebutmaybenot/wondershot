@@ -46,7 +46,7 @@ static char done[128];
 static void did(const char *what) { strcat(done, what); }
 static int wcn_guess(int n) { guesses = n; did("guess "); return 1; }
 static int64_t hos_now_ns(void) { return copies ? 1000 : 0; }
-static int rate_now(void) { return rate; }
+static int rate_now(int course) { (void)course; return rate; }
 static int wcn_on(void) { return 1; }
 static int wcn_guesses(void) { return guesses; }
 static uint32_t state_sum(void) { return 7; }
@@ -54,6 +54,7 @@ static void wcn_check(uint32_t t, uint32_t sum) { (void)t, (void)sum; did("check
 static uint32_t look(void) { did("look "); sure = wrong_is == WC_NEVER ? tick + 1 : wrong_is; return wrong_is; }
 static int hos_rewind_keep(uint32_t t, int whole) { (void)t, (void)whole; did("keep "); copies++; return !fail_keep; }
 static void hos_rewind_pass(uint32_t t) { (void)t; did("pass "); }
+static void prime_course(int course) { (void)course; }
 static void state_trace(void) {}
 static void hos_threads_wakes(char *out, size_t n) { (void)n; *out = 0; }
 #define lap(x) (void)0
@@ -250,7 +251,7 @@ class CoopKeepTests(unittest.TestCase):
 
     def test_a_tick_known_wrong_is_not_copied(self):
         code = ORDER.replace("@SKIPS@", between("static int skips_wrong(void) {", "/* Waits until this tick's guesses are known"))
-        code = code.replace("@BLOCK@", between("        rate = tick < newest ? rate : rate_now();", "        laps();"))
+        code = code.replace("@BLOCK@", between("        rate = tick < newest ? rate : rate_now(course);", "        laps();"))
         with tempfile.TemporaryDirectory() as folder:
             exe = build(folder, code)
             for switch, says in ((None, "skips"), ("1", "skips"), ("0", "copies")):
