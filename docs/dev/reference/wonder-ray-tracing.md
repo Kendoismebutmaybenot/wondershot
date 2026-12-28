@@ -33,6 +33,9 @@ A frame may have a second depth prepass after its own (the world map's and Bella
 picture, and only the one the lit draws use is traced. `RX_VK_RT_LOG=1` says why a frame is not traced.
 
 The history starts again on a camera cut, a new size, a changed row or a missed frame.
+A pixel keeps its history while its surface is as deep as it was: both depths are of the surface's real place (`kept_depth`), not
+of where the draw order pushed it. What is kept is held against the last six frames of the neighbourhood, not against one: rare
+light (a lamp one ray in fifty meets) is missing from most single frames. `pair` spreads the rays evenly over neighbours and frames.
 
 What must hold for the GPU's sake, whatever the game draws:
 
@@ -84,5 +87,5 @@ holds it, or it is off) is kept in memory (`rt::code_keep`, `vk_rt_lit.cpp`), on
 
 `tests/test_wonder_rt_patch.py` (the light in small lit programs of our own, checked by spirv-val), `test_wonder_rt_shapes.py` (bending
 vertex programs and glows, the same way), `test_wonder_rt_options.py`,
-`test_wonder_rt_menu.py`; `python -I scripts/shaders.py wonder --check` holds the compiled passes to their sources.
+`test_wonder_rt_menu.py`, `test_wonder_rt_history.py` (the depth history is kept by, and how evenly rays spread); `python -I scripts/shaders.py wonder --check` holds the compiled passes to their sources.
 Never put a game shader, or anything made from one, into a test.

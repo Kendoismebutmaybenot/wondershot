@@ -53,7 +53,9 @@ void main() {
             f = Face(relief_at(h, length(unproject(vec2(px) + vec2(1.5, 0.5), z) - seen)), h.flat_normal, rough);
             // (its vertices in the frame before, through its matrix then)
             Points p = Points(i.before);
-            m = before(place(i.then, p.v[h.corner.x] * h.share.x + p.v[h.corner.y] * h.share.y + p.v[h.corner.z] * h.share.z) + vec3(0, 0, i.push));
+            const vec3 was = place(i.then, p.v[h.corner.x] * h.share.x + p.v[h.corner.y] * h.share.y + p.v[h.corner.z] * h.share.z);
+            m = before(was + vec3(0, 0, i.push));
+            m.z = kept_depth(scene.clip_before, was);   // (seen where it was drawn, but as deep as it was)
         } else {
             m = before(seen);   // (something the scene does not have: the camera's movement alone)
         }

@@ -12,6 +12,10 @@ layout(set = 0, binding = 4) uniform sampler2D kept[3];
 layout(set = 0, binding = 5) uniform usampler2D kept_guide;   // (guide_of: the frame before)
 layout(set = 0, binding = 6) uniform writeonly image2D result[3];
 layout(set = 0, binding = 7, rg32ui) uniform writeonly uimage2D guide_out;
+// (the last few frames alone, what the long gathering is held against: the sun's, occlusion, the lamps', the reflections' brightness;
+// the bounced light's is in its own picture's w)
+layout(set = 0, binding = 8) uniform sampler2D quick;
+layout(set = 0, binding = 9) uniform writeonly image2D quick_out;
 layout(push_constant, scalar) uniform Push { Scene scene; };
 
 void main() {
@@ -24,10 +28,11 @@ void main() {
     for (int i = 0; i < 3; i++) c[i] = wanted(scene.parts, i) ? texelFetch(now[i], low, 0) : vec4(0);
     if (at.w <= 0.0) {
         for (int i = 0; i < 3; i++) if (wanted(scene.parts, i)) imageStore(result[i], low, c[i]);
+        imageStore(quick_out, low, vec4(c[0].xyz, 0.0));
         imageStore(guide_out, low, uvec4(guide_of(vec2(0), 1.0, 0.0), 0u, 0u));
         return;
     }
-    const vec4 clip = scene.clip_of_world * vec4(at.xyz, 1.0);
+    const float depth = kept_depth(scene.clip_of_world, at.xyz);
     const uvec2 moved = texelFetch(motion, px, 0).xy;
     const float then = uintBitsToFloat(moved.y);
     const vec2 uv_then = (vec2(px) + 0.5) / vec2(scene.width, scene.height) + unpackHalf2x16(moved.x);
@@ -35,14 +40,16 @@ void main() {
     const vec2 screen = (vec2(px) + 0.5) / vec2(scene.width, scene.height);
     const vec4 eye = scene.world_of_clip * vec4(screen.x * 2.0 - 1.0, 1.0 - screen.y * 2.0, 0.0, 1.0);
     const vec4 near = scene.clip_of_world * vec4(at.xyz + normalize(at.xyz - eye.xyz / eye.w) * 0.07, 1.0);
-    const float slack = (abs(near.z / near.w - clip.z / clip.w) + 2e-7) * (1.0 + 2.0 * float(scene.scale) * (1.0 - abs(nr.z)));
+    const float slack = (abs(near.z / near.w - depth) + 2e-7) * (1.0 + 2.0 * float(scene.scale) * (1.0 - abs(nr.z)));
     float frames = 0.0;
-    vec4 old[3] = vec4[](vec4(0), vec4(0), vec4(0));
+    vec4 old[3] = vec4[](vec4(0), vec4(0), vec4(0)), soon = vec4(0);
+    ivec2 came = low;
     if (scene.reset == 0u && then >= 0.0) {
         const vec2 p = uv_then * vec2(size) - 0.5;
         const ivec2 b = ivec2(floor(p));
         const vec2 f = p - vec2(b);
         float sum = 0.0;
+        came = clamp(ivec2(floor(p + 0.5)), ivec2(0), size - 1);
         for (int k = 0; k < 4; k++) {
             const ivec2 q = b + ivec2(k & 1, k >> 1);
             if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
@@ -51,30 +58,55 @@ void main() {
             if (abs(guide_depth(g) - then) > slack) continue;   // (as far from the eye as this surface was)
             const float w = ((k & 1) == 1 ? f.x : 1.0 - f.x) * ((k >> 1) == 1 ? f.y : 1.0 - f.y) + 1e-4;
             for (int i = 0; i < 3; i++) if (wanted(scene.parts, i)) old[i] += texelFetch(kept[i], q, 0) * w;
-            frames += guide_frames(g) * w, sum += w;
+            soon += texelFetch(quick, q, 0) * w, frames += guide_frames(g) * w, sum += w;
         }
         if (sum > 0.02) {
             for (int i = 0; i < 3; i++) old[i] /= sum;
-            frames /= sum;
+            frames /= sum, soon /= sum;
         } else frames = 0.0;
     }
-    if (frames > 0.0) {   // (what the neighbours see now bounds what is kept: a shadow that moved goes within a few frames)
-        for (int i = 0; i < 3; i++) {
-            if (!wanted(scene.parts, i)) continue;
-            vec4 mean = vec4(0), square = vec4(0);
-            float n = 0.0;
-            for (int y = -2; y <= 2; y++)
-                for (int x = -2; x <= 2; x++) {
-                    const vec4 s = texelFetch(now[i], clamp(low + ivec2(x, y), ivec2(0), size - 1), 0);
-                    mean += s, square += s * s, n += 1.0;
-                }
-            mean /= n;
-            const vec4 wide = sqrt(max(square / n - mean * mean, vec4(0))) * (i == 0 ? 1.0 : 2.5) + 0.02;
-            old[i] = clamp(old[i], mean - wide, mean + wide);
+    // One frame's rays are too few to say what the light is: a lamp's glow that one ray in fifty meets is in none of a pixel's
+    // neighbours in most frames. So what is kept is held against the last few frames of the neighbourhood (a shadow that moved
+    // still goes within those), and a ray far brighter than all around it counts as the brightest of them.
+    const float few = 1.0 / min(frames + 1.0, 6.0);
+    vec4 mean[3] = vec4[](vec4(0), vec4(0), vec4(0)), ago = vec4(0), ago2 = vec4(0);
+    vec2 ago_b = vec2(0), now_b = vec2(0), now_m = vec2(0);   // (brightness and its square: the bounced light's before, both now)
+    for (int y = -2; y <= 2; y++)
+        for (int x = -2; x <= 2; x++) {
+            if (((x + y) & 1) != 0) continue;   // (every other one, 13: they say as much at half the cost)
+            const ivec2 q = clamp(low + ivec2(x, y), ivec2(0), size - 1), k = clamp(came + ivec2(x, y), ivec2(0), size - 1);
+            for (int i = 0; i < 3; i++) if (wanted(scene.parts, i)) mean[i] += texelFetch(now[i], q, 0) / 13.0;
+            if (wanted(scene.parts, 1)) {
+                const float l = luma(texelFetch(now[1], q, 0).rgb), b = texelFetch(kept[1], k, 0).w;
+                now_b += vec2(l, l * l) / 13.0, ago_b += vec2(b, b * b) / 13.0;
+            }
+            if (wanted(scene.parts, 2)) { const float l = luma(texelFetch(now[2], q, 0).rgb); now_m += vec2(l, l * l) / 13.0; }
+            const vec4 s = texelFetch(quick, k, 0);
+            ago += s / 13.0, ago2 += s * s / 13.0;
         }
+    if (wanted(scene.parts, 1)) c[1].rgb *= min(1.0, (now_b.x + 2.0 * sqrt(max(now_b.y - now_b.x * now_b.x, 0.0)) + 1e-4) / max(luma(c[1].rgb), 1e-4));
+    if (wanted(scene.parts, 2)) c[2] *= min(1.0, (now_m.x + 2.0 * sqrt(max(now_m.y - now_m.x * now_m.x, 0.0)) + 1e-4) / max(luma(c[2].rgb), 1e-4));
+    const float bright = luma(c[1].rgb);
+    float soon_b = old[1].w;
+    if (frames > 0.0) {
+        const vec4 mid = mix(ago, vec4(mean[0].xyz, now_m.x), few), wide = 2.0 * sqrt(max(ago2 - ago * ago, vec4(0))) + 0.03;
+        old[0].xyz = clamp(old[0].xyz, mid.xyz - wide.xyz, mid.xyz + wide.xyz);
+        const vec2 mid_b = vec2(mix(ago_b.x, now_b.x, few), mid.w), wide_b = 1.5 * vec2(2.0 * sqrt(max(ago_b.y - ago_b.x * ago_b.x, 0.0)), wide.w) + 0.25 * mid_b + 0.002;
+        for (int i = 1; i < 3; i++) {
+            if (!wanted(scene.parts, i)) continue;
+            const float l = luma(old[i].rgb), least = max(mid_b[i - 1] - wide_b[i - 1], 0.0), most = mid_b[i - 1] + wide_b[i - 1];
+            if (l > most) old[i] *= most / l;
+            else if (l < least) old[i] = mix(old[i], mean[i], clamp((least - l) / max(luma(mean[i].rgb) - l, 1e-4), 0.0, 1.0));
+        }
+        soon = mix(soon, vec4(c[0].xyz, luma(c[2].rgb)), few), soon_b = mix(soon_b, bright, few);
+    } else soon = vec4(c[0].xyz, luma(c[2].rgb)), soon_b = bright;
+    frames = min(frames + 1.0, 48.0);
+    for (int i = 0; i < 3; i++) {
+        if (!wanted(scene.parts, i)) continue;
+        vec4 v = mix(old[i], c[i], 1.0 / min(frames, i == 0 ? 32.0 : 48.0));   // (visibility may change sooner: a mover's shadow)
+        if (i == 1) v.w = soon_b;
+        imageStore(result[i], low, v);
     }
-    frames = min(frames + 1.0, 30.0);   // (visibility settles sooner and may change sooner: a mover's shadow)
-    for (int i = 0; i < 3; i++)
-        if (wanted(scene.parts, i)) imageStore(result[i], low, mix(old[i], c[i], 1.0 / min(frames, i == 0 ? 16.0 : 30.0)));
-    imageStore(guide_out, low, uvec4(guide_of(to_oct(nr.xyz), clip.z / clip.w, frames), 0u, 0u));
+    imageStore(quick_out, low, soon);
+    imageStore(guide_out, low, uvec4(guide_of(to_oct(nr.xyz), depth, frames), 0u, 0u));
 }

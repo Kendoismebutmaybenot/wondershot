@@ -30,7 +30,7 @@ vec3 above(vec3 to, vec3 flat_n) {
 // playfield it closes off: at their real places they shade each other not at all. Here the depth towards the eye is squeezed,
 // so that the playfield (z = 0) stands scene.layers before the surface, right over it in the picture: a soft shade around what
 // stands there. (Blocks and scenery are shells open at the back: these rays meet either side, past the surface's own folds.)
-float between_layers(uvec2 px, vec3 from, vec3 eye) {
+float between_layers(uvec2 low, vec3 from, vec3 eye) {
     const float deep = max(-from.z, 0.0), far = 1.0 - smoothstep(90.0, 180.0, deep);   // (the open distance has none)
     if (far <= 0.0 || eye.z < 0.2) return 1.0;
     const float squeeze = max(deep / scene.layers, 1.0);
@@ -38,7 +38,7 @@ float between_layers(uvec2 px, vec3 from, vec3 eye) {
     const float reach = 3.0 * scene.layers;
     float open = 0.0;
     for (uint k = 0u; k < scene.ao_rays; k++) {
-        const vec3 s = cosine(vec3(0, 0, 1), pair(px + 43u, scene.frame * scene.ao_rays + k));
+        const vec3 s = cosine(vec3(0, 0, 1), pair(low + 43u, scene.frame * scene.ao_rays + k));
         const float gap = max(0.75, deep * 0.25) / (squeeze * max(s.z, 0.05));
         const vec3 to = vec3(s.xy, 0.0) + ahead * s.z;
         if (!(gap < reach) || !a_ray(from, to)) { open += 1.0; continue; }
@@ -68,7 +68,7 @@ void main() {
         const vec3 from = at.xyz + face.flat_n * (0.008 + 2e-5 * length(at.xyz)) + eye * 0.004;
         seen.w = 1.0;
         if ((scene.parts & kSun) != 0u) {
-            const vec2 u = pair(px, scene.frame);
+            const vec2 u = pair(low, scene.frame);
             const float r = scene.sun_spread * sqrt(u.x), p = 2.0 * kPi * u.y;
             const vec3 to = normalize(basis(scene.sun_to) * vec3(r * cos(p), r * sin(p), 1.0));
             seen.x = dot(scene.sun_to, scene.sun_to) > 0.5 && dot(n, to) > 0.0 ? sunlit(from, to) : 1.0;
@@ -77,7 +77,7 @@ void main() {
             float open = 0.0;
             for (uint k = 0u; k < scene.ao_rays; k++) {
                 rayQueryEXT q;
-                const vec3 to = above(cosine(n, pair(px + 7u, scene.frame * scene.ao_rays + k)), face.flat_n);
+                const vec3 to = above(cosine(n, pair(low + 7u, scene.frame * scene.ao_rays + k)), face.flat_n);
                 if (!a_ray(from, to)) { open += 1.0; continue; }
                 rayQueryInitializeEXT(q, tlas, gl_RayFlagsCullBackFacingTrianglesEXT, 1u, from, 0.0, to, scene.ao_reach);
                 PROCEED(q)
@@ -85,7 +85,7 @@ void main() {
                 else { const float t = rayQueryGetIntersectionTEXT(q, true) / scene.ao_reach; open += t * t; }
             }
             seen.y = open / float(scene.ao_rays);
-            if (scene.layers > 0.0) seen.y *= between_layers(px, from, eye);
+            if (scene.layers > 0.0) seen.y *= between_layers(low, from, eye);
         }
         if ((scene.parts & kLocal) != 0u) {
             float sum = 0.0, count = 0.0;
@@ -94,7 +94,7 @@ void main() {
                 float all;
                 if (!pick_lamp(px, at.xyz, n, l, all)) break;
                 // (a lamp is a small ball: its shadow's edge softens with the distance)
-                const vec2 u = pair(px + 31u, scene.frame * scene.light_rays + k);
+                const vec2 u = pair(low + 31u, scene.frame * scene.light_rays + k);
                 const float p = 2.0 * kPi * u.y;
                 const vec3 to = normalize(l.to * l.far + basis(l.to) * vec3(0.15 * sqrt(u.x) * vec2(cos(p), sin(p)), 0.0));
                 sum += clear_to(from, to, max(l.far - 0.3, 0.0)), count += 1.0;
@@ -104,7 +104,7 @@ void main() {
         if ((scene.parts & (kGI | kEmissive)) != 0u) {
             for (uint k = 0u; k < scene.gi_rays; k++) {
                 Hit h;
-                if (!closest(from, above(cosine(n, pair(px + 13u, scene.frame * scene.gi_rays + k)), face.flat_n), scene.gi_reach, 1u, h)) continue;
+                if (!closest(from, above(cosine(n, pair(low + 13u, scene.frame * scene.gi_rays + k)), face.flat_n), scene.gi_reach, 1u, h)) continue;
                 vec3 c = leaving(px, h);
                 if ((scene.parts & kGI) == 0u) {
                     c = glow_at(scene.instances.v[h.which], h);
@@ -118,7 +118,7 @@ void main() {
         if ((scene.parts & kReflections) != 0u && shine > 0.0) {
             const float a = max(face.rough * face.rough, 0.002);
             for (uint k = 0u; k < scene.refl_rays; k++) {
-                const vec2 u = pair(px + 19u, scene.frame * scene.refl_rays + k);
+                const vec2 u = pair(low + 19u, scene.frame * scene.refl_rays + k);
                 const float c = sqrt((1.0 - u.x * 0.9) / (1.0 + (a * a - 1.0) * u.x * 0.9)), s = sqrt(max(0.0, 1.0 - c * c)), p = 2.0 * kPi * u.y;
                 const vec3 half_way = basis(n) * vec3(s * cos(p), s * sin(p), c);
                 vec3 to = reflect(-eye, half_way);

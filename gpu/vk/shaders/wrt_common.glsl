@@ -71,20 +71,38 @@ Face face_of(uvec2 w) {
 }
 // (which of the three answers the parts on ask for: the others' pictures are a texel each)
 bool wanted(uint parts, int i) { return (parts & (i == 0 ? kSun | kAO | kLocal : i == 1 ? kGI | kEmissive : kReflections)) != 0u; }
-// (a surface as the frames keep it: its normal; its depth, 24 bits, with the eighths of frames gathered over it)
+// (a surface as the frames keep it: its normal; its depth, 24 bits, with the quarters of frames gathered over it)
 uvec2 guide_of(vec2 oct, float z, float frames) {
-    return uvec2(packSnorm2x16(oct), uint(clamp(z, 0.0, 1.0) * 16777215.0) << 8 | uint(clamp(frames * 8.0 + 0.5, 0.0, 255.0)));
+    return uvec2(packSnorm2x16(oct), uint(clamp(z, 0.0, 1.0) * 16777215.0) << 8 | uint(clamp(frames * 4.0 + 0.5, 0.0, 255.0)));
 }
 float guide_depth(uvec2 g) { return float(g.y >> 8) / 16777215.0; }
-float guide_frames(uvec2 g) { return float(g.y & 255u) / 8.0; }
+float guide_frames(uvec2 g) { return float(g.y & 255u) / 4.0; }
+
+// A surface's depth as the frames keep and compare it: always of its real place, never of where the game's draw order pushed it
+// (often hundreds of units off: compared with that, no pushed surface would ever keep what it gathered)
+float kept_depth(mat4 clip, vec3 place) {
+    const vec4 c = clip * vec4(place, 1.0);
+    return c.w > 1e-6 ? clamp(c.z / c.w, 0.0, 1.0) : -1.0;
+}
 
 uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; return x ^ (x >> 16); }
 uint seed;
 float rnd() { seed = seed * 747796405u + 2891336453u; uint w = ((seed >> ((seed >> 28) + 4u)) ^ seed) * 277803737u; return float((w >> 22) ^ w) * (1.0 / 4294967296.0); }
-// (a low-discrepancy pair a frame, turned by a hash a pixel: the accumulation gets evenly spread directions)
+// (a low-discrepancy sequence along a Hilbert curve over the pixels, 12826 of its steps on with each frame: a pixel's own frames
+// and its neighbours in one frame are both evenly spread, so that little smoothing takes the noise away)
 vec2 pair(uvec2 px, uint n) {
-    const uint h = hash(px.x + hash(px.y));
-    return fract(vec2(h & 0xffffu, h >> 16) / 65536.0 + vec2(0.7548776662, 0.5698402910) * float(n));
+    uint x = px.x & 63u, y = px.y & 63u, at = 0u;
+    for (uint side = 32u; side > 0u; side >>= 1) {
+        const uint rx = (x & side) != 0u ? 1u : 0u, ry = (y & side) != 0u ? 1u : 0u;
+        at += side * side * ((3u * rx) ^ ry);
+        if (ry == 0u) {
+            if (rx == 1u) x = 63u - x, y = 63u - y;
+            const uint t = x;
+            x = y, y = t;
+        }
+    }
+    at += 12826u * n;   // (searched for: a pixel's next 8 to 192 frames, and 16 neighbours over 6, all lie well apart)
+    return vec2(uvec2(3242174889u, 2447445414u) * at >> 8) / 16777216.0;
 }
 mat3 basis(vec3 n) {
     const float s = n.z >= 0.0 ? 1.0 : -1.0, a = -1.0 / (s + n.z), b = n.x * n.y * a;

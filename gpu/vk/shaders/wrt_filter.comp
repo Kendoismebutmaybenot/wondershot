@@ -49,7 +49,8 @@ void main() {
             if (off > 3.0) continue;
             const vec3 bn = face_of(texelFetch(normals, qp, 0).xy).n;
             const float same = pow(max(dot(face.n, bn), 0.0), 24.0);
-            const vec2 d = vec2(qp - px) / float(scene.scale * uint(step));
+            // (from the ray pixels' middles: the one of the four that was traced changes every frame, and the weights would with it)
+            const vec2 d = whole ? (vec2(q * int(scene.scale) - px) + 0.5 * float(scene.scale - 1u)) / float(scene.scale * uint(step)) : vec2(x, y);
             const float w = same * exp(-off * off) * exp(-dot(d, d) * 0.5);
             if (w < 1e-4) continue;
             const vec4 s0 = take(0, q), s1 = take(1, q), s2 = take(2, q);

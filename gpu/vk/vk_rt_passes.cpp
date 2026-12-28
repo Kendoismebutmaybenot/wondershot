@@ -42,7 +42,7 @@ struct Slot { VkDescriptorType type; uint32_t count; };
 struct State {
     Pass surface, trace, gather, smooth;
     VkSampler point = VK_NULL_HANDLE;
-    Image place, normal, motion, raw[3], kept[2][3], guide[2], between[3], light[3];
+    Image place, normal, motion, raw[3], kept[2][3], guide[2], quick[2], between[3], light[3];
     VkDescriptorSetLayout light_layout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
@@ -139,7 +139,7 @@ bool make_once() {
         const bool ok = scene_make() && vkCreateSampler(dev.device, &si, nullptr, &s.point) == VK_SUCCESS &&
                         make(s.surface, BUILTIN_SPV(WRT_SURFACE_COMP_SPV), {{T, 1}, {S, 1}, {I, 1}, {I, 1}, {I, 1}}, true) &&
                         make(s.trace, BUILTIN_SPV(WRT_TRACE_COMP_SPV), {{T, 1}, {S, 1}, {S, 1}, {I, 1}, {I, 1}, {I, 1}}, true) &&
-                        make(s.gather, BUILTIN_SPV(WRT_ACCUMULATE_COMP_SPV), {{S, 1}, {S, 1}, {S, 1}, {S, 3}, {S, 3}, {S, 1}, {I, 3}, {I, 1}}, false) &&
+                        make(s.gather, BUILTIN_SPV(WRT_ACCUMULATE_COMP_SPV), {{S, 1}, {S, 1}, {S, 1}, {S, 3}, {S, 3}, {S, 1}, {I, 3}, {I, 1}, {S, 1}, {I, 1}}, false) &&
                         make(s.smooth, BUILTIN_SPV(WRT_FILTER_COMP_SPV), {{S, 1}, {S, 1}, {S, 3}, {S, 1}, {I, 3}}, false);
         logf("vk: rt: the passes %s", ok ? "are made" : "could not be made: no ray tracing in this run");
         state.store(ok ? 2 : 3, std::memory_order_release);
@@ -197,7 +197,7 @@ void columns(const double m[16], float out[16]) {
 
 struct Writer {   // one pass's descriptors, in its bindings' order
     VkDescriptorImageInfo images[24];
-    VkWriteDescriptorSet writes[8];
+    VkWriteDescriptorSet writes[10];
     VkWriteDescriptorSetAccelerationStructureKHR level{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     uint32_t n = 0, k = 0;
     VkWriteDescriptorSet& next(VkDescriptorType t, uint32_t count) {
@@ -261,7 +261,7 @@ void free_dead() {
 void rest() {
     State& s = st();
     if (s.place.image) {
-        for (Image* im : {&s.place, &s.normal, &s.motion, &s.guide[0], &s.guide[1]}) drop(*im);
+        for (Image* im : {&s.place, &s.normal, &s.motion, &s.guide[0], &s.guide[1], &s.quick[0], &s.quick[1]}) drop(*im);
         for (int i = 0; i < 3; i++)
             for (Image* im : {&s.raw[i], &s.kept[0][i], &s.kept[1][i], &s.between[i], &s.light[i]}) drop(*im);
         s.last_ok = false;
@@ -327,7 +327,7 @@ bool trace(VkCommandBuffer cmd, const FrameInput& in) {
              make(cmd, s.kept[0][i], F16, iw, ih, fresh) && make(cmd, s.kept[1][i], F16, iw, ih, fresh) &&
              make(cmd, s.light[i], F16, w, h, light_fresh);
     }
-    for (int i = 0; i < 2 && ok; i++) ok = make(cmd, s.guide[i], U32, lw, lh, fresh);
+    for (int i = 0; i < 2 && ok; i++) ok = make(cmd, s.guide[i], U32, lw, lh, fresh) && make(cmd, s.quick[i], F16, lw, lh, fresh);
     if (!ok) {
         static std::atomic<int> told{0};
         if (told++ < 5) logf("vk: rt: no memory for the pictures at %ux%u: the game's own light", w, h);
@@ -404,7 +404,7 @@ bool trace(VkCommandBuffer cmd, const FrameInput& in) {
     run(cmd, "rt: rays", s.trace, Writer().top(scene.top).read(s.place.view).read(s.normal.view).write(s.raw[0]).write(s.raw[1]).write(s.raw[2]),
         scene, true, lw, lh);
     run(cmd, "rt: gathering", s.gather, Writer().read(s.place.view).read(s.normal.view).read(s.motion.view).read3(s.raw).read3(s.kept[was])
-                           .read(s.guide[was].view).write3(s.kept[to]).write(s.guide[to]), scene, false, lw, lh);
+                           .read(s.guide[was].view).write3(s.kept[to]).write(s.guide[to]).read(s.quick[was].view).write(s.quick[to]), scene, false, lw, lh);
     const Image *from = s.kept[to], *into = s.between;
     for (const uint32_t stride : {1u, 2u, 4u, 8u}) {
         run(cmd, "rt: smoothing", s.smooth, Writer().read(s.place.view).read(s.normal.view).read3(from).read(s.guide[to].view).write3(into), scene, false,
