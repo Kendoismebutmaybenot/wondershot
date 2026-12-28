@@ -161,7 +161,25 @@ static void adapt(WcSync *s) {
             }
             return;
         }
-        if (s->raised) s->delay = s->delay - s->raised > s->floor ? s->delay - s->raised : s->floor, s->raised = 0, s->changed = s->next;
+        if (s->raised) {
+            int keep = s->delay - s->raised > s->floor ? s->delay - s->raised : s->floor;
+            /* A Standard sender that just left a confirmed scene still feeds
+               rollback peers. Its real measured reserve should not disappear
+               at once, making their first corrections as deep as the link.
+               Use the same offset and replay-budget calculation as Auto, then
+               let normal adaptation remove any spare delay during gameplay.
+               Rollback senders keep their existing immediate return. */
+            if (s->automatic && !s->guesses) {
+                for (int i = 0; i < WC_PLAYERS; i++) {
+                    const WcPeer *p = &s->peer[i];
+                    if (i == s->slot || !wc_active(s, i) || !p->guesses || p->spare == 255) continue;
+                    const int need = (int)p->guesses - p->spare + 1 + s->delay + before(s, i) - p->redo;
+                    if (need > keep) keep = need;
+                }
+            }
+            s->delay = keep < s->delay ? keep : s->delay;
+            s->raised = 0, s->changed = s->next;
+        }
     }
     if (guessing) {
         for (int i = 0; i < WC_PLAYERS; i++) if (s->peer[i].guesses && s->peer[i].spare != 255) s->late[i] = s->delay + s->peer[i].guesses + 2 - s->peer[i].spare;

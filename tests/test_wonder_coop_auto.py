@@ -30,7 +30,7 @@ typedef struct {
     unsigned standard; int scenes; /* optional confirmed-menu/course transitions */
     int then, ping_then;   /* from `then` s on player 2's ping is ping_then */
 } Net;
-typedef struct { int delay[4], changes[4], gobacks, deeper, most[4]; double rate, first_scene, second_scene, enters_again; } Got;
+typedef struct { int delay[4], changes[4], gobacks, deeper, most[4], entry_replay; double rate, first_scene, second_scene, enters_again; } Got;
 static int one_way(const Net *o, int a, int b, int64_t now) {   /* a pair's: the mean of the two PCs' */
     const int pa = o->then && a == 1 && now >= (int64_t)o->then * SECOND_NS ? o->ping_then : o->ping[a];
     const int pb = o->then && b == 1 && now >= (int64_t)o->then * SECOND_NS ? o->ping_then : o->ping[b];
@@ -67,6 +67,9 @@ static int run(const char *name, Net o, Got *g) {
             if (wrong != WC_NEVER) {
                 const int deep = (int)(s->next - wrong);
                 if (now >= counted) g->gobacks++, g->deeper += deep > o.redo[i];
+                if (o.scenes && ((s->next >= 601 && s->next <= 900) ||
+                                  (s->next >= 2401 && s->next <= 2700)))
+                    g->entry_replay += deep;
                 while (wc_again(s, &f)) ran[i][s->at - 1] = f.in[0].buttons | f.in[1].buttons | f.in[2].buttons | f.in[3].buttons;
             }
             if (!at[i].waiting) {
@@ -243,10 +246,33 @@ int main(void) {
 
 
 SCENES = r'''
+/* AUTO's loading reserve is measured, not blindly kept or abandoned.
+   Explicit input-delay floors, all-Standard rooms and rollback senders
+   keep their existing behavior. */
+static int reserve(void) {
+    const char *name = "Standard sender leaves confirmed scene";
+    for (int mode = 0; mode < 5; ++mode) {
+        WcSync *s = &pc[0];
+        wc_start(s, 7, 0, 3, 1200, 8);
+        wc_auto(s); s->floor = 3; s->raised = 6; s->changed = 1100;
+        s->peer[1].heard = 1; s->peer[1].guesses = 8;
+        s->peer[1].spare = 10; s->peer[1].delay = 10; s->peer[1].redo = 1;
+        s->spare[1] = 1;
+        if (mode == 1) s->automatic = 0;
+        if (mode == 2) s->guesses = 8;
+        if (mode == 3) s->peer[1].spare = 255;
+        if (mode == 4) s->fixed_delay = 1;
+        adapt(s);
+        CHECK(s->delay == (mode == 0 ? 7 : mode == 4 ? 8 : 3));
+        CHECK(s->raised == (mode == 4 ? 6 : 0));
+    }
+    return 0;
+}
 /* In a mixed room even the Standard peer has to send far enough ahead when
    the Rollback peer temporarily stops predicting in menus. The network below
    averages 150 ms RTT, with 40 ms one-way jitter spread and 5% loss. */
 int main(void) {
+    if (reserve()) return 1;
     const Net cases[] = {
         {.players=2,.redo={1,1},.ping={55,55},.jitter=40,.loss=5,.secs=75,.standard=2,.scenes=1},
         {.players=2,.redo={1,1},.ping={55,55},.jitter=40,.loss=5,.secs=75,.standard=1,.scenes=1},
@@ -265,6 +291,12 @@ int main(void) {
         CHECK(g.first_scene > 9.9 && g.first_scene < (i==4 ? 13.5 : 11.2));
         CHECK(g.enters_again - g.second_scene >= 9.8 &&
               g.enters_again - g.second_scene < 10.25);
+        /* The two 300-tick course-entry windows used to cost 138, 152
+           and 440 replayed ticks in mixed rooms. Require the improved
+           bound without changing all-Rollback or all-Standard behavior. */
+        const int max_entry_replay[] = {110, 100, 250, 117, 0};
+        printf("entry replay %d\n",g.entry_replay);
+        CHECK(g.entry_replay <= max_entry_replay[i]);
     }
     return 0;
 }
