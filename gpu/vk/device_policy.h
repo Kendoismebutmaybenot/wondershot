@@ -143,6 +143,13 @@ inline uint64_t mirror_budget(uint64_t vram) {
 /// hitches. Where the device has no strict sparse residency for buffers the mirrors are whole whatever this says
 inline bool mirror_sparse(uint64_t vram) { return vram < 14 * kGB; }
 
+/// Game memory is imported by chunks of this many MB (vk_memory.cpp import_chunk, RX_VK_IMPORT_CHUNK_MB unset). 4 with mirrors, as
+/// a mirror is its import's whole range; 16 without. 16 too on NVIDIA's Windows driver: with 4, a course's first frame in Wonder
+/// lost the device in about 1 start of 20 (RTX 5070 Ti, driver 621.47: 11 of 225, one of them with the mirrors off; 0 of 116 with
+/// 16). The GPU finished every submission before the one that first used the new imports, and never started that one. Why the
+/// driver does it is not known; fewer, larger imports do not set it off. The mirrors take 240 to 310 MB more there
+inline uint32_t import_chunk_mb(bool mirrors, bool windows, bool nvidia) { return mirrors && !(windows && nvidia) ? 4 : 16; }
+
 /// An integrated GPU's texture budget from its share of the allowance (texture_budget.h integrated_bytes) and the PC's
 /// RAM, which it draws from (vk_texture.cpp texture_frame): a third of the RAM is left to the game and the system (8 GB at
 /// least, 16 at most), then a cap by the RAM (1.5 GB at 8, 2 at 12, 2.5 at 16, 3.5 at 24, 4 at 32, 6 above; when ASTC is
@@ -424,8 +431,7 @@ struct DevicePolicy {
     // A discrete card: its buffer pools get a copy in VRAM, as it reads the game's memory over PCIe (110 ms of GPU time a
     // frame on a 3090 Ti in TOTK; an RX 580 28 to 54% faster). RX_VK_MIRROR. Read (vk_memory.cpp mirror_on)
     bool mirrors = false;
-    // Imports by chunks of 4 MB with mirrors (a mirror is its import's whole range), 16 without. RX_VK_IMPORT_CHUNK_MB.
-    // Site (vk_memory.cpp import_chunk), step 7
+    // Imports by chunks of this size (policy_rule::import_chunk_mb). RX_VK_IMPORT_CHUNK_MB. Read (vk_memory.cpp import_chunk)
     uint32_t import_chunk_mb = 16;
     // Intel: uniform buffers copied as submitted, as a GPU without mirrors reads memory the game has rewritten (and the
     // B580 for the renderer's own delta push). By the vendor until a GPU without mirrors that is not Intel's has been
@@ -642,7 +648,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
 
     // what the device can do
     p.mirrors = f.discrete();
-    p.import_chunk_mb = p.mirrors ? 4 : 16;
+    p.import_chunk_mb = policy_rule::import_chunk_mb(p.mirrors, f.windows, f.nvidia());
     p.ub_snapshot = f.intel();
     p.split_ub_flush = !f.intel() || p.mirrors;
     p.native_float_add = native_fadd_listed(f.driver_id, f.device_id, f.driver_version, f.windows) && f.float32_atomic_add;
@@ -741,7 +747,7 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
     };
     flag(Sw::mirrors, "RX_VK_MIRROR", p.mirrors);
     // (what goes by the mirrors goes by them as the run has them)
-    p.import_chunk_mb = p.mirrors ? 4 : 16;
+    p.import_chunk_mb = policy_rule::import_chunk_mb(p.mirrors, f.windows, f.nvidia());
     p.split_ub_flush = !f.intel() || p.mirrors;
     flag(Sw::split_ub_flush, "RX_VK_SPLIT_UBFLUSH", p.split_ub_flush);
     flag(Sw::ub_snapshot, "RX_VK_UB_SNAPSHOT", p.ub_snapshot);

@@ -4107,11 +4107,11 @@ void prefetch_chunks(uint64_t lo, uint64_t hi, uint64_t chunk) {
 /// went either way: 53.0 / 52.4 fps against 50.3 / 54.9). It takes ~50% more imports (91-94 against 59-65 in five minutes,
 /// 0.8 s of driver time in all against 0.7, each one shorter): span_game_pools still takes a pool across a chunk's end into
 /// one import. Only where the pools have mirrors (mirror_on): without them a chunk's padding costs no VRAM, and smaller chunks
-/// would only mean more imports. RX_VK_IMPORT_CHUNK_MB=16: as before
-bool mirror_on();
+/// would only mean more imports. Nor on NVIDIA's Windows driver, which lost the device with them (policy_rule::import_chunk_mb).
+/// RX_VK_IMPORT_CHUNK_MB=16: as before
 uint64_t import_chunk() {
     static const uint64_t chunk =
-        (uint64_t)(getenv("RX_VK_IMPORT_CHUNK_MB") ? std::max(0, atoi(getenv("RX_VK_IMPORT_CHUNK_MB"))) : mirror_on() ? 4 : 16) << 20;
+        (uint64_t)(getenv("RX_VK_IMPORT_CHUNK_MB") ? std::max(0, atoi(getenv("RX_VK_IMPORT_CHUNK_MB"))) : (int)dev.policy.import_chunk_mb) << 20;
     return chunk;
 }
 /// (longshot) A game pool across a chunk's end had each chunk imported on its own, at the first binding in it, and a later
