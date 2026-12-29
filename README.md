@@ -14,10 +14,8 @@
 - **The game's own Local Wireless, online (experimental)**, for main campaign levels and Bellabel Park activities, with optional room codes. Choose private relay or a direct connection.
 - **Local multiplayer** for up to four players.
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
-- **[NVIDIA DLSS Super Resolution and DLAA](#optional-nvidia-dlss)** on supported GeForce RTX GPUs. Upscale from a lower resolution or use DLAA at native resolution. Requires the optional NVIDIA SDK at build time.
+- **Upscaling and anti-aliasing** with [NVIDIA DLSS and DLAA](#optional-nvidia-dlss), [AMD FSR](#amd-fsr-upscaling) or [Intel XeSS](#intel-xess-super-resolution-on-windows), on supported GPUs. FSR 3.1 is built in on Windows and Linux; DLSS, FSR 4 and XeSS (on Windows) are optional extras you tick before building.
 - **[NVIDIA DLSS Ray Reconstruction](#optional-nvidia-dlss)** (optional, off by default) on supported GeForce RTX GPUs: NVIDIA's AI denoiser for the ray-traced lighting, shadows and reflections, with Presets F and E. Needs ray tracing on and DLSS or DLAA as the upscaler. Turn it on under **Graphics → Upscaling**.
-- **[AMD FSR upscaling](#amd-fsr-upscaling)**: FSR 3.1 is built in on Windows and Linux. FSR 4 is optional on supported GPUs: an AMD download on Windows or an included community Vulkan provider on Linux.
-- **[Intel XeSS Super Resolution](#intel-xess-super-resolution-on-windows)** on supported GPUs on Windows, with six quality modes including Native AA. Optional verified runtime available through Build Tools or Easy Setup. Native Linux requires a separately supplied compatible runtime; Intel does not currently publish one.
 - **PC Settings in the game's own Options menu**: display, graphics, performance, audio, controls, system and cheats, drawn in Wonder's style, from the world map's menu or the pause menu. Changes apply and save at once, and settings that need a restart ask for one when you leave.
 - **Quit Game in the game's own pause menus**: under Exit Course in a course and under Return to Title on the world map. It asks first, then closes the game.
 - **PC settings on the title screen**: a cogwheel where the Switch 2 Edition has "Launch Nintendo Switch edition". It opens the game's own Options menu on PC Settings, and B goes back to the title.
