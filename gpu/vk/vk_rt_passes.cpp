@@ -15,6 +15,7 @@
 #include "vk_jobs.h"
 #include "vk_menu.h"
 #include "vk_temporal.h"
+#include "wonder_camera.h"
 #include "wonder_rr.h"
 #include "shaders/wrt_guides_comp_spv.h"
 #include "shaders/wrt_rr_light_comp_spv.h"
@@ -495,11 +496,10 @@ bool trace(VkCommandBuffer cmd, const FrameInput& in) {
     const auto& look = looks[std::clamp(env_strength >= 0 ? env_strength : opts.rt_strength, 0, 2)];
     b.strength = look.strength, b.ao_reach = look.ao_reach, b.sun_reach = look.sun_reach, b.bounce = look.bounce, b.layers = look.layers;
     // (what stands in for a course's flatness goes as the camera turns from it: a course is faced squarely, the maps are whole
-    // places seen from above, by 22 to 25 degrees)
-    const double across = std::sqrt(clip[8] * clip[8] + clip[9] * clip[9] + clip[10] * clip[10]);
-    const float side_on = across > 0 ? std::clamp(((float)(std::fabs(clip[10]) / across) - 0.95f) / 0.03f, 0.f, 1.f) : 1.f;
-    b.bounce = std::lerp(1.f, look.bounce, side_on), b.layers = side_on > 0.5f ? look.layers : 0;
-    b.whole = side_on > 0.5f ? 0.f : 1.f, b.sun_reach = std::lerp(40.f, look.sun_reach, side_on);
+    // places seen from above: wonder_camera.h)
+    const float side_on = wonder_camera::side_on(clip[8], clip[9], clip[10]);
+    b.bounce = std::lerp(1.f, look.bounce, side_on), b.layers = side_on > 0 ? look.layers : 0;
+    b.whole = 1 - side_on, b.sun_reach = std::lerp(40.f, look.sun_reach, side_on);
     b.gi_reach = 12, b.sun_spread = 0.02f;
     const float* e = in.environment;
     const float l = std::sqrt(e[92] * e[92] + e[93] * e[93] + e[94] * e[94]);

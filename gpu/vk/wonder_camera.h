@@ -39,11 +39,33 @@ inline bool compatible(const Sample& a,const Sample& b) {
     for(int k=0;k<16;++k)if(!close(a.vp[k],b.vp[k]))return false;
     return true;
 }
+/// The two clip depths a cut is judged at. A flat (orthographic) camera moves every depth alike: its box's ends. A
+/// perspective one (the maps') moves what is at its near plane by screens at every step of a walk, and nothing is there:
+/// judged there, each frame of the walk was a cut and every upscaler began again. Fifty times as far, about where
+/// the maps' scenery is: their fastest pan is half of a cut there at 23 frames a second, and a warp is more than one.
+struct Depths { float front, back; };
+inline Depths cut_depths(const Sample& s) {
+    const float* p=s.projection;
+    if (!perspective(p)) return {-1.f,1.f};
+    const float low=s.minus_w ? -1.f : 0.f;   // (depth d's clip z is p11/d - p10)
+    const float a=p[11]/(p[10]+low), b=p[11]/(p[10]+1.f);
+    const bool reversed = !(a>0.f) || (b>0.f && b<a);
+    const float plane = reversed ? b : a;
+    if (!(plane>0.f) || !std::isfinite(plane)) return {-1.f,1.f};
+    return {p[11]/(50.f*plane)-p[10], reversed ? low : 1.f};
+}
+/// How squarely the view (its clip z row's direction) faces the playfield: 1 a course, 0 a map, seen from above by 14 to 25
+/// degrees. By degrees between 3 and 10, clear of both: a map's camera tilts on the way, and a switch there was a jump in light.
+inline float side_on(double x, double y, double z) {
+    const double across=std::sqrt(x*x+y*y+z*z);
+    return across>0 ? std::clamp((float(std::abs(z)/across)-.985f)/.0135f,0.f,1.f) : 1.f;
+}
 inline bool reprojection(const Sample& current,const Sample& previous,float output[16]) {
     if (!current.valid || !previous.valid || current.minus_w!=previous.minus_w ||
         !dlss_math::reprojection(current.vp,previous.vp,output)) return false;
     // A jump covering a large fraction of the view is a new camera, not motion history.
-    for (float x:{-.9f,.9f}) for(float y:{-.9f,.9f}) for(float z:{-1.f,1.f}) {
+    const Depths depths = cut_depths(current);
+    for (float x:{-.9f,.9f}) for(float y:{-.9f,.9f}) for(float z:{depths.front,depths.back}) {
         float tx=output[0]*x+output[1]*y+output[2]*z+output[3];
         float ty=output[4]*x+output[5]*y+output[6]*z+output[7];
         float w=output[12]*x+output[13]*y+output[14]*z+output[15];

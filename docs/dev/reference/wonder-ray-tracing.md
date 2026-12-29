@@ -33,6 +33,8 @@ A frame may have a second depth prepass after its own (the world map's and Bella
 picture, and only the one the lit draws use is traced. `RX_VK_RT_LOG=1` says why a frame is not traced.
 
 The history starts again on a camera cut, a new size, a changed row or a missed frame.
+A map's cut is judged at 50 near planes' distance (`cut_depths` in `wonder_camera.h`), not at the lens, where every step of a
+walk looks like one: that blurred the maps in motion, with Ray Reconstruction most.
 A pixel keeps its history while its surface is as deep as it was: both depths are of the surface's real place (`kept_depth`), not
 of where the draw order pushed it. What is kept is held against the last six frames of the neighbourhood, not against one: rare
 light (a lamp one ray in fifty meets) is missing from most single frames. `pair` spreads the rays evenly over neighbours and frames.
@@ -91,8 +93,9 @@ says why, and everything else is as before.
 - **Occlusion everywhere.** About half of the lit programs have no occlusion of their own. In those the patch puts it on the light
   from the sky and the ground, the irradiance and the glossy cube (`Found.around`).
 - **Side-on or from above.** The layers' shade, the raised bounce and the turned sun stand in for a course's flatness. The maps are
-  whole places seen from above: they fade out as the camera turns from the playfield (`side_on` in `vk_rt_passes.cpp`).
-  A course is faced squarely (1.00), the park's camera looks down by 22 degrees and the maps' by 25. There the sun's rays
+  whole places seen from above: they fade out as the camera turns from the playfield (`side_on` in `wonder_camera.h`).
+  A course is faced squarely (1.00), the park's camera looks down by 22 degrees and the maps' by
+  14 to 25, tilting on the way: nothing may switch between those, or the light jumps in mid-walk (it did, at 15). There the sun's rays
   also reach further and stop at a wall's back (`whole`): the pieces are hollow, and a line of light came through a bridge.
 - **Effect strength** (`looks` in `vk_rt_passes.cpp`). *Natural* is the light as the rays measure it, which a course of flat layers
   shows little of: a castle's wall is 50 to 100 blocks behind the playfield. *Strong*, the default, and *Very strong* deepen
