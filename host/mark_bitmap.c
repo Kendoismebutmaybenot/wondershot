@@ -3,8 +3,8 @@
    only, and OoT's GPU pools lie in the heap among its CPU data; a no-marks timing build ran the game's threads 2.2-2.7 ms a
    frame faster when moving (the chain run: that time is on the frame's critical path). A page's bit is set when a GPU mapping
    covering it is made (nvdrv.c map_add), before the mapping counts, and is never cleared: a page once GPU memory is marked
-   for good, the same as without the bitmap. Writes made before the mapping need no mark: the renderer imports a new pool's
-   memory as it is.
+   for good, the same as without the bitmap. A new pool can reuse a resident mirror, so its initial contents must also
+   reach the renderer on the first real mapping, even if no lifted store marked them.
    16 MB of zeroed static data for the 512 GB window, only the heap's part ever touched (~210 KB). HOS_MARK_BITMAP_ALL=1 sets
    every bit at the start: every store marks, as without the bitmap, plus the test's cost (the control of an A/B). */
 #include "hos.h"
@@ -29,9 +29,11 @@ void hos_gpu_pages_set(uint64_t guest, uint64_t size) {
     uint64_t p = guest >> 12 ? (guest >> 12) - 1 : 0;
     const uint64_t end = (guest + size + 0xFFF) >> 12;
     void hos_rewind_gpu_pages(uint64_t first, uint64_t end);
-    hos_rewind_gpu_pages(p, end);
     for (; p < end; p++) {
         const uint64_t i = p & (A64_DIRTY_PAGES - 1);
         __atomic_fetch_or(&a64_gpu_pages[i >> 3], (uint8_t)(1u << (i & 7)), __ATOMIC_RELEASE);
     }
+    /* Enable future stores (including straddling ones) before publishing the pool's initial contents.
+       The page before the pool is a store guard, not a mapping. */
+    hos_rewind_gpu_pages(guest >> 12, end);
 }

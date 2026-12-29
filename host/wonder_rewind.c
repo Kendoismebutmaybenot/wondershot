@@ -65,9 +65,25 @@ static uint32_t version_new(void) {
 }
 static void version_free(uint32_t i) { ver(i)->older = free_list, free_list = i, in_use--; }
 
-static int gpu_page(uint64_t p) { return gpu_real[p >> 3] >> (p & 7) & 1; }
+static int gpu_page(uint64_t p) { return __atomic_load_n(&gpu_real[p >> 3], __ATOMIC_RELAXED) >> (p & 7) & 1; }
 void hos_rewind_gpu_pages(uint64_t first, uint64_t end) {   /* (mark_bitmap.c: the pages the renderer looks at itself) */
-    for (; first < end && first < A64_DIRTY_PAGES; first++) __atomic_fetch_or(&gpu_real[first >> 3], (uint8_t)(1u << (first & 7)), __ATOMIC_RELEASE);
+    for (; first < end && first < A64_DIRTY_PAGES; first++) {
+        const uint8_t bit = (uint8_t)(1u << (first & 7));
+        const uint8_t old = __atomic_fetch_or(&gpu_real[first >> 3], bit, __ATOMIC_RELEASE);
+#if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
+        /* Only on the first actual mapping: the CPU may have filled the page before it
+           was tracked, inside an already resident mirror. Registering it is not a guest
+           write for rollback. Keep any existing write/ordering mark; never re-upload an
+           already mapped page merely because a second pool overlaps its GPU-owned data.
+           a64_gpu_pages is not this history: it includes guards, and rewind can fill it. */
+        if (!(old & bit)) {
+            uint8_t clean = 0;
+            __atomic_compare_exchange_n(&a64_dirty[first], &clean, HOS_MARK_SEEN, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+        }
+#else
+        (void)old;
+#endif
+    }
 }
 void hos_rewind_begin(void) {
     newest = calloc(A64_DIRTY_PAGES, sizeof *newest);
