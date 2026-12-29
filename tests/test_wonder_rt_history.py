@@ -52,6 +52,39 @@ int main() {
         need(now > 0 && now < 1, "its depth is one");
     }
     need(kept_depth(clip, vec3{0, 0, 70}) < 0, "a place behind the eye has no depth");
+    // The legacy wide ray picked the frontmost triangle even when its alpha cutout was empty.
+    // Move that cutout before/behind the rasterized blade while preserving the receiver's depth.
+    // BVH traversal order must not choose another surface, in either direction.
+    struct Candidate { float offset; bool covered; int id; };
+    auto recover = [](std::initializer_list<Candidate> hits, float footprint) {
+        float best = 1.001f; int id = -1;
+        for (const auto h : hits) {
+            const float d = std::fabs(h.offset);
+            if (receiver_better(d, best, footprint, h.covered)) { best = d; id = h.id; }
+        }
+        return id;
+    };
+    for (int k = -32; k <= 32; ++k) {
+        const float offset = k * 0.001f;
+        const Candidate hole = {-0.25f + offset, false, 1};
+        const Candidate blade = {0.035f + offset, true, 2};
+        const Candidate behind = {0.6f - offset, true, 3};
+        need(recover({hole,blade,behind},0.01f)==2 && recover({behind,blade,hole},0.01f)==2,
+             "panning across a transparent card keeps the depth-matched blade and its shadow");
+    }
+    need(recover({{-0.05f,false,4}},0.01f)==-1, "transparent triangles away from the written depth are not receivers");
+    need(recover({{0.002f,false,4}},0.01f)==4, "raster coverage wins at the depth-matched edge of a cutout");
+    need(recover({{-0.5f,true,3},{0.03f,true,4}},0.01f)==4, "a nearer-to-eye triangle must not beat the nearest-to-raster receiver");
+    // Nearly coplanar ground/grass can have identical depth and normal.
+    // Scrolling changes the TLAS slot, never the surface tag. Every payload
+    // (including extreme quantized normals) must still reject another surface.
+    for (uint tag = 0; tag < 4096; ++tag) {
+        for (uint normal : {0u, 517u, 0xfffffu}) {
+            const uint packed = (tag << 20) | normal;
+            need(guide_surface(packed, tag), "same surface survives instance slot changes");
+            need(!guide_surface(packed, (tag + 1) & 4095u), "other surface cannot inherit its light");
+        }
+    }
     // 256 samples in 16 x 16 cells: at random about 94 cells stay empty and one holds 5 or more
     const auto spread = [](auto sample) {
         int cell[256] = {}, empty = 0;
@@ -88,10 +121,33 @@ def main():
     now = re.search(r"float depth = kept_depth\(scene\.clip_of_world, (.+?)\);", (SHADERS / "wrt_accumulate.comp").read_text(encoding="utf-8"))
     then = re.search(r"m\.z = kept_depth\(scene\.clip_before, (.+?)\);", (SHADERS / "wrt_surface.comp").read_text(encoding="utf-8"))
     assert now and then, "both sides of the comparison take kept_depth"
+    surface = (SHADERS / "wrt_surface.comp").read_text(encoding="utf-8")
+    hit = (SHADERS / "wrt_hit.glsl").read_text(encoding="utf-8")
+    recovery = function(hit, "bool receiver_near_depth(")
+    assert "receiver_near_depth(seen, to, wide, raster_slack, h)" in surface and "gl_RayFlagsOpaqueEXT" not in surface
+    assert "gl_RayFlagsNoOpaqueEXT" in recovery and "solid(i, p, b)" in recovery and "receiver_better(" in recovery
+
+    accumulate = (SHADERS / "wrt_accumulate.comp").read_text(encoding="utf-8")
+    scene = (SHADERS.parent / "vk_rt_scene.cpp").read_text(encoding="utf-8")
+    assert "uint32_t history_tag; float before_push" in scene and "uint history_tag; float before_push" in common
+    assert "m = before(was + vec3(0, 0, i.before_push))" in surface
+    assert "i.before_push = tracked ? b.push : i.push" in scene and "if (!tracked) i.before = i.points" in scene
+    assert "if (guide_frames(g) <= 0.0 || !guide_surface(g.x, tag)" in accumulate
+    assert "turn4[(scene.frame - 1u) & 3u]" in accumulate and "face_of(texelFetch(normals, px, 0).xy).flat_n" in accumulate
+    assert "level_of(i, c, map, cutout_footprint)" in hit
+    assert "cutout_footprint = footprint" in surface
+    trace = (SHADERS / "wrt_trace.comp").read_text(encoding="utf-8")
+    anchor = function(trace, "uvec2 shadow_cell(")
+    assert "scene.frame" not in anchor and "gl_GlobalInvocationID" not in anchor and "uvec2(mod(" in anchor
+    assert "shadow_cell(at.xyz, face.flat_n, cutout_footprint)" in trace
+    for sample in ("pair(shadow_px, scene.frame)", "pair(shadow_px + 7u", "between_layers(shadow_px, from, eye)"):
+        assert sample in trace, "world-anchored shadow sequence: " + sample
     place = {"at.xyz": "at", "was": "was"}
     assert now[1] in place and then[1] in place, "the depths kept and compared are of the surface's real place: %s, %s" % (now[1], then[1])
     source = "\n".join(
-        [SHIM, function(common, "float kept_depth("), function(common, "vec2 pair("), CHECKS.replace("NOW", place[now[1]]).replace("THEN", place[then[1]])]
+        [SHIM, function(common, "float kept_depth("), function(hit, "bool receiver_better("),
+         function(common, "bool guide_surface("), function(common, "vec2 pair("),
+         CHECKS.replace("NOW", place[now[1]]).replace("THEN", place[then[1]])]
     )
     with tempfile.TemporaryDirectory(prefix="wonder-rt-history-") as tmp:
         src, exe = Path(tmp) / "history.cpp", Path(tmp) / "history.exe"

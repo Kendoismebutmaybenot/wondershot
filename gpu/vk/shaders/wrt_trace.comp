@@ -50,6 +50,17 @@ float between_layers(uvec2 low, vec3 from, vec3 eye) {
     }
     return 1.0 - 0.6 * far * (1.0 - open / float(scene.ao_rays));   // (never all of it: the colours stay clean)
 }
+// Keep the low-discrepancy sampling pattern attached to the surface instead of
+// the screen during a pan. Quantizing only the footprint (not the lighting)
+// prevents small perspective changes from continually re-seeding the grid.
+uvec2 shadow_cell(vec3 at, vec3 geom, float width) {
+    const vec3 n = abs(geom);
+    const vec2 plane = n.z >= max(n.x, n.y) ? at.xy : (n.y >= n.x ? at.xz : at.zy);
+    const float grid = exp2(floor(log2(clamp(width, 1.0 / 4096.0, 64.0)) + 0.5));
+    // pair() is periodic on 64x64 cells; modulo before converting avoids
+    // out-of-range integer conversion for a distant world origin.
+    return uvec2(mod(floor(plane / grid), 64.0));
+}
 void main() {
     const uvec2 low = gl_GlobalInvocationID.xy;
     if (low.x >= scene.low_width || low.y >= scene.low_height) return;
@@ -66,9 +77,14 @@ void main() {
         const vec3 n = dot(face.n, eye) < 0.0 ? normalize(face.n - eye * dot(face.n, eye) * 1.02) : face.n;
         // (off the surface by its distance's float step and a little along the normal and the eye: no self shadow on curves)
         const vec3 from = at.xyz + face.flat_n * (0.008 + 2e-5 * length(at.xyz)) + eye * 0.004;
+        // A projected shading pixel, independent of screen position. The same
+        // cutout coverage applies to all its ray types instead of aliasing mip zero.
+        cutout_footprint = 2.0 * length(scene.world_of_clip[0].xyz) *
+            abs((scene.clip_of_world * vec4(at.xyz, 1.0)).w) / float(scene.low_width);
+        const uvec2 shadow_px = shadow_cell(at.xyz, face.flat_n, cutout_footprint);
         seen.w = 1.0;
         if ((scene.parts & kSun) != 0u) {
-            const vec2 u = pair(low, scene.frame);
+            const vec2 u = pair(shadow_px, scene.frame);
             const float r = scene.sun_spread * sqrt(u.x), p = 2.0 * kPi * u.y;
             const vec3 to = normalize(basis(scene.sun_to) * vec3(r * cos(p), r * sin(p), 1.0));
             seen.x = dot(scene.sun_to, scene.sun_to) > 0.5 && dot(n, to) > 0.0 ? sunlit(from, to) : 1.0;
@@ -77,7 +93,7 @@ void main() {
             float open = 0.0;
             for (uint k = 0u; k < scene.ao_rays; k++) {
                 rayQueryEXT q;
-                const vec3 to = above(cosine(n, pair(low + 7u, scene.frame * scene.ao_rays + k)), face.flat_n);
+                const vec3 to = above(cosine(n, pair(shadow_px + 7u, scene.frame * scene.ao_rays + k)), face.flat_n);
                 if (!a_ray(from, to)) { open += 1.0; continue; }
                 rayQueryInitializeEXT(q, tlas, gl_RayFlagsCullBackFacingTrianglesEXT, 1u, from, 0.0, to, scene.ao_reach);
                 PROCEED(q)
@@ -85,7 +101,7 @@ void main() {
                 else { const float t = rayQueryGetIntersectionTEXT(q, true) / scene.ao_reach; open += t * t; }
             }
             seen.y = open / float(scene.ao_rays);
-            if (scene.layers > 0.0) seen.y *= between_layers(low, from, eye);
+            if (scene.layers > 0.0) seen.y *= between_layers(shadow_px, from, eye);
         }
         if ((scene.parts & kLocal) != 0u) {
             float sum = 0.0, count = 0.0;
@@ -94,7 +110,7 @@ void main() {
                 float all;
                 if (!pick_lamp(px, at.xyz, n, l, all)) break;
                 // (a lamp is a small ball: its shadow's edge softens with the distance)
-                const vec2 u = pair(low + 31u, scene.frame * scene.light_rays + k);
+                const vec2 u = pair(shadow_px + 31u, scene.frame * scene.light_rays + k);
                 const float p = 2.0 * kPi * u.y;
                 const vec3 to = normalize(l.to * l.far + basis(l.to) * vec3(0.15 * sqrt(u.x) * vec2(cos(p), sin(p)), 0.0));
                 sum += clear_to(from, to, max(l.far - 0.3, 0.0)), count += 1.0;

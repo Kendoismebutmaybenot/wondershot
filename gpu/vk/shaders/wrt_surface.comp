@@ -42,19 +42,22 @@ void main() {
         const float slack = 0.05 + far * 0.0005;
         Hit h;
         // (in the distance the depth picture's steps and a swaying mesh are further out: a wider look where the first finds nothing,
-        // past holes too: the game drew something there)
+        // matching the depth and coverage the game actually drew)
         const float wide = 0.05 + far * 0.01;
-        if (closest(seen - to * slack, to, slack * 2.0, 2u, h) || closest_as(gl_RayFlagsOpaqueEXT, seen - to * wide, to, wide * 2.0, 2u, h)) {
+        const float footprint = length(unproject(vec2(px) + vec2(1.5, 0.5), z) - seen);
+        cutout_footprint = footprint;
+        const float raster_slack = clamp(0.5 * footprint, 0.002, 0.025);
+        if (closest(seen - to * slack, to, slack * 2.0, 2u, h) || receiver_near_depth(seen, to, wide, raster_slack, h)) {
             const Instance i = scene.instances.v[h.which];
             const vec3 real = h.at;
             at = vec4(real, float(h.which + 1u));
             float rough = i.roughness;
             if (i.surface != kNoTexture) rough = clamp(rough * textureLod(maps[nonuniformEXT(i.surface)], h.uv, 1.0).r, 0.01, 1.0);
-            f = Face(relief_at(h, length(unproject(vec2(px) + vec2(1.5, 0.5), z) - seen)), h.flat_normal, rough);
+            f = Face(relief_at(h, footprint), h.flat_normal, rough);
             // (its vertices in the frame before, through its matrix then)
             Points p = Points(i.before);
             const vec3 was = place(i.then, p.v[h.corner.x] * h.share.x + p.v[h.corner.y] * h.share.y + p.v[h.corner.z] * h.share.z);
-            m = before(was + vec3(0, 0, i.push));
+            m = before(was + vec3(0, 0, i.before_push));
             m.z = kept_depth(scene.clip_before, was);   // (seen where it was drawn, but as deep as it was)
         } else {
             m = before(seen);   // (something the scene does not have: the camera's movement alone)

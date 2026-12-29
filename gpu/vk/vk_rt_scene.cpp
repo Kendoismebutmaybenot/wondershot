@@ -76,7 +76,7 @@ struct Held {   // a mesh kept
     bool moving = false, built = false, dressed = false;   // (dressed: its normals and uvs are known)
     uint64_t asked = 0;                                    // (the frame its level was last asked to be built in)
 };
-struct Before { float to[12]; uint64_t frame; };
+struct Before { float to[12], push; uint64_t frame; };
 struct Taken { Mesh mesh; uint64_t shape, owner; bool unseen = false; };
 
 /// (shaders/wrt_geometry.comp Job, wrt_common.glsl Instance: the same layouts)
@@ -102,7 +102,7 @@ struct Instance {
     float roughness, cut_at, push, metal;
     uint32_t surface, relief;
     float uv[6];
-    uint32_t spare[2];
+    uint32_t history_tag; float before_push;
 };
 static_assert(sizeof(Instance) == 224);
 enum : uint32_t { kCut = 1, kLitOnce = 2, kGlowByW = 4 };
@@ -658,9 +658,15 @@ bool scene_build(VkCommandBuffer cmd, const Texture* target, SceneBlock& block, 
         i.extra = h.extra, i.indices = h.indices;
         std::memcpy(i.now, now, sizeof now);
         Before& b = s.before[owner];
-        std::memcpy(i.then, b.frame + 1 == frame ? b.to : now, sizeof now);
-        std::memcpy(b.to, now, sizeof now), b.frame = frame;
         i.push = m.batch ? h.push : m.object[32];
+        const bool tracked = !fresh && b.frame + 1 == frame;
+        std::memcpy(i.then, tracked ? b.to : now, sizeof now);
+        i.before_push = tracked ? b.push : i.push;
+        if (!tracked) i.before = i.points;  // never reproject from a prior visit's animated pose
+        // Frame-local TLAS slots change as draws scroll on and off screen.
+        const uint64_t stable = mix(owner, 0x77d0ae47u);
+        i.history_tag = uint32_t(stable ^ (stable >> 32)) & 4095u;
+        std::memcpy(b.to, now, sizeof now), b.frame = frame, b.push = i.push;
         auto x = s.materials.find(d.owner);
         if (x == s.materials.end()) x = s.materials.find(d.shape);
         i.albedo = i.alpha = i.surface = i.glow_map = i.relief = ~0u, i.uv[0] = i.uv[3] = 1;

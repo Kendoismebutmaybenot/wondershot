@@ -23,15 +23,16 @@ void main() {
     if (low.x >= size.x || low.y >= size.y) return;
     const ivec2 turn4[4] = ivec2[](ivec2(0, 0), ivec2(1, 1), ivec2(1, 0), ivec2(0, 1));
     const ivec2 px = min(low * int(scene.scale) + (scene.scale > 1u ? turn4[scene.frame & 3u] : ivec2(0)), ivec2(scene.width, scene.height) - 1);
-    const vec4 at = texelFetch(places, px, 0), nr = vec4(face_of(texelFetch(normals, px, 0).xy).n, 0);
+    const vec4 at = texelFetch(places, px, 0), nr = vec4(face_of(texelFetch(normals, px, 0).xy).flat_n, 0);
     vec4 c[3];
     for (int i = 0; i < 3; i++) c[i] = wanted(scene.parts, i) ? texelFetch(now[i], low, 0) : vec4(0);
     if (at.w <= 0.0) {
         for (int i = 0; i < 3; i++) if (wanted(scene.parts, i)) imageStore(result[i], low, c[i]);
         imageStore(quick_out, low, vec4(c[0].xyz, 0.0));
-        imageStore(guide_out, low, uvec4(guide_of(vec2(0), 1.0, 0.0), 0u, 0u));
+        imageStore(guide_out, low, uvec4(guide_of(vec2(0), 1.0, 0.0, 0u), 0u, 0u));
         return;
     }
+    const uint tag = scene.instances.v[uint(at.w) - 1u].history_tag;
     const float depth = kept_depth(scene.clip_of_world, at.xyz);
     const uvec2 moved = texelFetch(motion, px, 0).xy;
     const float then = uintBitsToFloat(moved.y);
@@ -45,7 +46,9 @@ void main() {
     vec4 old[3] = vec4[](vec4(0), vec4(0), vec4(0)), soon = vec4(0);
     ivec2 came = low;
     if (scene.reset == 0u && then >= 0.0) {
-        const vec2 p = uv_then * vec2(size) - 0.5;
+        // Previous half-resolution texels were traced on the previous checker phase.
+        const ivec2 phase = scene.scale > 1u ? turn4[(scene.frame - 1u) & 3u] : ivec2(0);
+        const vec2 p = (uv_then * vec2(scene.width, scene.height) - 0.5 - vec2(phase)) / float(scene.scale);
         const ivec2 b = ivec2(floor(p));
         const vec2 f = p - vec2(b);
         float sum = 0.0;
@@ -54,7 +57,7 @@ void main() {
             const ivec2 q = b + ivec2(k & 1, k >> 1);
             if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
             const uvec2 g = texelFetch(kept_guide, q, 0).xy;
-            if (guide_frames(g) <= 0.0 || dot(oct(unpackSnorm2x16(g.x)), nr.xyz) < 0.8) continue;
+            if (guide_frames(g) <= 0.0 || !guide_surface(g.x, tag) || dot(guide_normal(g), nr.xyz) < 0.8) continue;
             if (abs(guide_depth(g) - then) > slack) continue;   // (as far from the eye as this surface was)
             const float w = ((k & 1) == 1 ? f.x : 1.0 - f.x) * ((k >> 1) == 1 ? f.y : 1.0 - f.y) + 1e-4;
             for (int i = 0; i < 3; i++) if (wanted(scene.parts, i)) old[i] += texelFetch(kept[i], q, 0) * w;
@@ -108,5 +111,5 @@ void main() {
         imageStore(result[i], low, v);
     }
     imageStore(quick_out, low, soon);
-    imageStore(guide_out, low, uvec4(guide_of(to_oct(nr.xyz), depth, frames), 0u, 0u));
+    imageStore(guide_out, low, uvec4(guide_of(to_oct(nr.xyz), depth, frames, tag), 0u, 0u));
 }

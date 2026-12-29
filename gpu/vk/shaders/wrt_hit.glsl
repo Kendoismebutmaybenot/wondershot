@@ -11,11 +11,17 @@ vec2 uv_at(Instance i, uvec3 c, vec3 b) {
     return t.x * i.uv_u + t.y * i.uv_v + i.uv_at;
 }
 vec3 bary(vec2 b) { return vec3(1.0 - b.x - b.y, b); }
+// A cone is supplied by the caller from the projected receiver footprint.
+float cutout_footprint;
+float level_of(Instance i, uvec3 c, uint map, float wide);
 /// A candidate on a surface with holes: whether it is solid there
 bool solid(uint which, uint prim, vec2 b) {
     const Instance i = scene.instances.v[which];
     if ((i.flags & kCut) == 0u || i.alpha == kNoTexture) return true;
-    const vec4 t = textureLod(maps[nonuniformEXT(i.alpha & 0xffffffu)], uv_at(i, corners(i, prim), bary(b)), 0.0);
+    const uint map = i.alpha & 0xffffffu;
+    const uvec3 c = corners(i, prim);
+    const float lod = cutout_footprint > 0.0 ? level_of(i, c, map, cutout_footprint) : 0.0;
+    const vec4 t = textureLod(maps[nonuniformEXT(map)], uv_at(i, c, bary(b)), lod);
     return t[(i.alpha >> 24) & 3u] >= i.cut_at;
 }
 // (a ray through more holes than this has met enough of them: no pixel may hold the GPU up)
@@ -47,18 +53,12 @@ float sunlit(vec3 from, vec3 to) {
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 1.0;
     return smoothstep(0.4, 1.0, rayQueryGetIntersectionTEXT(q, true) / scene.sun_reach);
 }
-/// (mask 2: what the game drew, for the picture's own surfaces, whichever side)
-bool closest_as(uint how, vec3 from, vec3 to, float reach, uint mask, out Hit h) {
-    if (!a_ray(from, to) || !(reach > 0.0)) return false;
-    rayQueryEXT q;
-    rayQueryInitializeEXT(q, tlas, how, mask, from, 0.0, to, reach);
-    PROCEED(q)
-    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
-    h.which = rayQueryGetIntersectionInstanceCustomIndexEXT(q, true);
-    h.far = rayQueryGetIntersectionTEXT(q, true);
+bool describe_hit(uint which, uint primitive, vec2 uv, float dist, vec3 to, out Hit h) {
+    h.which = which;
+    h.far = dist;
     const Instance i = scene.instances.v[h.which];
-    const uvec3 c = corners(i, rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
-    const vec3 b = bary(rayQueryGetIntersectionBarycentricsEXT(q, true));
+    const uvec3 c = corners(i, primitive);
+    const vec3 b = bary(uv);
     Points p = Points(i.points);
     const vec3 a0 = place(i.now, p.v[c.x]), a1 = place(i.now, p.v[c.y]), a2 = place(i.now, p.v[c.z]);
     h.at = a0 * b.x + a1 * b.y + a2 * b.z;
@@ -73,6 +73,47 @@ bool closest_as(uint how, vec3 from, vec3 to, float reach, uint mask, out Hit h)
     if (dot(h.normal, h.flat_normal) < 0.0) h.normal = -h.normal;
     h.uv = uv_at(i, c, b), h.corner = c, h.share = b;
     return true;
+}
+
+/// (mask 2: what the game drew, for the picture's own surfaces, whichever side)
+bool closest_as(uint how, vec3 from, vec3 to, float reach, uint mask, out Hit h) {
+    if (!a_ray(from, to) || !(reach > 0.0)) return false;
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, tlas, how, mask, from, 0.0, to, reach);
+    PROCEED(q)
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
+    return describe_hit(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true), rayQueryGetIntersectionPrimitiveIndexEXT(q, true),
+                        rayQueryGetIntersectionBarycentricsEXT(q, true), rayQueryGetIntersectionTEXT(q, true), to, h);
+}
+
+// Recovery for a raster receiver: depth is the center of this search, not
+// its far end. A transparent leaf in front of the depth-tested ground is
+// not a hit. If raster/texture LODs disagree, trust raster coverage only
+// within a subpixel uncertainty of the depth that was actually written.
+bool receiver_better(float error, float best, float pixel_slack, bool covered) {
+    return error < best && (covered || error <= pixel_slack);
+}
+bool receiver_near_depth(vec3 seen, vec3 to, float wide, float pixel_slack, out Hit h) {
+    vec3 from = seen - to * wide;
+    if (!a_ray(from, to)) return false;
+    rayQueryEXT q;
+    // Report even normally opaque surfaces; confirming a front hit would
+    // shorten the ray before the surface closest to the raster depth.
+    rayQueryInitializeEXT(q, tlas, gl_RayFlagsNoOpaqueEXT, 2u, from, 0.0, to, 2.0 * wide);
+    float best = wide + 1e-5, dist = 0.0;
+    uint id = 0u, prim = 0u; vec2 uv = vec2(0); bool found = false;
+    for (int met = 0; met < 256 && rayQueryProceedEXT(q); ++met) {
+        if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        float t = rayQueryGetIntersectionTEXT(q, false), err = abs(t - wide);
+        if (err >= best) continue;
+        uint i = rayQueryGetIntersectionInstanceCustomIndexEXT(q, false);
+        uint p = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
+        vec2 b = rayQueryGetIntersectionBarycentricsEXT(q, false);
+        if (!receiver_better(err, best, pixel_slack, solid(i, p, b))) continue;
+        best = err; dist = t; id = i; prim = p; uv = b; found = true;
+    }
+    if (!found) return false;
+    return describe_hit(id, prim, uv, dist, to, h);
 }
 
 bool closest(vec3 from, vec3 to, float reach, uint mask, out Hit h) {

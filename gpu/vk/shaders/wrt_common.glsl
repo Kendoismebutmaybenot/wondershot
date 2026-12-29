@@ -27,7 +27,7 @@ struct Instance {
     float roughness, cut_at, push, metal;
     uint surface, relief;       // (surface: roughness, metalness and occlusion, a texture; relief: its normal map)
     vec2 uv_u, uv_v, uv_at;     // (its uv: u * uv_u + v * uv_v + uv_at)
-    uint spare0, spare1;
+    uint history_tag; float before_push;
 };
 layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Instances { Instance v[]; };
 
@@ -72,8 +72,13 @@ Face face_of(uvec2 w) {
 // (which of the three answers the parts on ask for: the others' pictures are a texel each)
 bool wanted(uint parts, int i) { return (parts & (i == 0 ? kSun | kAO | kLocal : i == 1 ? kGI | kEmissive : kReflections)) != 0u; }
 // (a surface as the frames keep it: its normal; its depth, 24 bits, with the quarters of frames gathered over it)
-uvec2 guide_of(vec2 oct, float z, float frames) {
-    return uvec2(packSnorm2x16(oct), uint(clamp(z, 0.0, 1.0) * 16777215.0) << 8 | uint(clamp(frames * 4.0 + 0.5, 0.0, 255.0)));
+uvec2 guide_of(vec2 oct, float z, float frames, uint tag) {
+    const uvec2 n = uvec2(round(clamp(oct * 0.5 + 0.5, vec2(0), vec2(1)) * 1023.0));
+    return uvec2(n.x | (n.y << 10) | ((tag & 4095u) << 20), uint(clamp(z, 0.0, 1.0) * 16777215.0) << 8 | uint(clamp(frames * 4.0 + 0.5, 0.0, 255.0)));
+}
+vec3 guide_normal(uvec2 g) { return oct(vec2(g.x & 1023u, (g.x >> 10) & 1023u) / 511.5 - 1.0); }
+bool guide_surface(uint g, uint tag) {
+    return (g >> 20) == tag;
 }
 float guide_depth(uvec2 g) { return float(g.y >> 8) / 16777215.0; }
 float guide_frames(uvec2 g) { return float(g.y & 255u) / 4.0; }
