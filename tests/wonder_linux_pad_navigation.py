@@ -44,7 +44,7 @@ def run(tmp):
     build = next(b for b in page.findChildren(gui.QPushButton) if "Build" in b.text())
     # Down follows the left column, then Build, then Back, and Down from Back returns to where the page starts.
     for cycle in range(3):
-        for target in (terms, window.fsr4, build, window.home_button, window.dlss):
+        for target in (terms, window.dlssd, window.fsr4, build, window.home_button, window.dlss):
             assert_focus(send("down"), target)
             assert target.property("cues") is True
     assert_focus(send("up"), window.home_button)
@@ -52,7 +52,7 @@ def run(tmp):
     assert_focus(send("right"), window.portable)
     assert_focus(send("down"), build)
     assert_focus(send("up"), window.portable)
-    assert send("left") in (window.dlss, terms)
+    assert send("left") in (window.dlss, terms, window.dlssd, window.fsr4)
     window.dlss.setFocus()
     assert_focus(send("down"), terms)
     # Intercept Qt's normal external link action, rather than opening a browser.
@@ -63,6 +63,15 @@ def run(tmp):
     app.sendEvent(terms, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
     assert len(links) == 2 and links[0] == links[1] and links[0].endswith("/LICENSE.txt"), links
     assert not window.dlss.isChecked()
+    # Ray Reconstruction brings DLSS with it, and goes with it
+    assert_focus(send("down"), window.dlssd)
+    assert not window.dlssd.isChecked()
+    send("confirm")
+    assert window.dlssd.isChecked() and window.dlss.isChecked()
+    assert window.update_plan(window.version)["dlssd"]
+    window.dlss.click()
+    assert not window.dlssd.isChecked() and not window.dlss.isChecked()
+    window.dlssd.setFocus()
     assert_focus(send("down"), window.fsr4)
     assert not window.fsr4.isChecked()
     send("confirm")
