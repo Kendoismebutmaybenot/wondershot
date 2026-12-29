@@ -11,6 +11,12 @@ typedef int CRITICAL_SECTION;
 static void InitializeCriticalSection(int *lock) { *lock = 0; }
 static void EnterCriticalSection(int *lock) { CHECK(!*lock); *lock = 1; }
 static void LeaveCriticalSection(int *lock) { CHECK(*lock); *lock = 0; }
+/* The production lazy audio-lock initialization uses an SRW lock as its outer guard.
+   Give that guard the same checked single-threaded semantics as the mixer critical section. */
+typedef CRITICAL_SECTION SRWLOCK;
+#define SRWLOCK_INIT 0
+static void AcquireSRWLockExclusive(SRWLOCK *lock) { EnterCriticalSection(lock); }
+static void ReleaseSRWLockExclusive(SRWLOCK *lock) { LeaveCriticalSection(lock); }
 static void hos_log(const char *format, ...) { (void)format; }
 #define HLE(name) void imp_##name(Ctx *c)
 #define ARG(n) (c->x[n])
