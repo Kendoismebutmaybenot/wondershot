@@ -19,7 +19,8 @@
 #endif
 uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];
 
-__attribute__((constructor)) static void gpu_pages_all(void) {
+/* After longshot_env.txt is read, which may set it (host/hos_main.c), and before anything is mapped */
+void hos_gpu_pages_env(void) {
     if (env_on("HOS_MARK_BITMAP_ALL")) memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);
 }
 

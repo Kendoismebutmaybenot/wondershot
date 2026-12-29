@@ -2507,6 +2507,10 @@ static int game_main(int argc, char **argv) {
     }
     load_longshot_env();
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
+    {
+        void hos_gpu_pages_env(void);   /* (HOS_MARK_BITMAP_ALL=1, host/mark_bitmap.c: the same) */
+        hos_gpu_pages_env();
+    }
 #endif
     /* (the settings file, in the user folder: chosen before the crash window's helper, the Discord status and the renderer read
        it, and after longshot_env.txt, which may set HOS_OPTIONS_FILE; Linux's main chose it already: host/options_path.c) */
@@ -2994,6 +2998,10 @@ int main(int argc, char **argv) {
     }
     load_longshot_env();
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: after the file, which may set it) */
+    {
+        void hos_gpu_pages_env(void);   /* (HOS_MARK_BITMAP_ALL=1, host/mark_bitmap.c: the same) */
+        hos_gpu_pages_env();
+    }
     hos_options_choose(argc, argv);   /* (before the Discord status reads it, below: host/options_path.c) */
     driver_cache_room();
     driver_cache_folder();

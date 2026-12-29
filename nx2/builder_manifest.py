@@ -67,6 +67,12 @@ def generate(folder, tag):
              for p in folder.rglob("*") if p.is_file() and p != folder / MANIFEST}
     data = {"format": 1, "version": tag, "files": files}
     validate(data)
+    # (one of the two left at the release before: the Builder offered no update for a game folder, and the game it built said the
+    # old version. v0.6.2 went out like that, issue 86)
+    for stamp in sorted(STAMPS):
+        said = (folder / stamp).read_text(encoding="utf-8").strip()
+        if said != tag:
+            raise ValueError(f"{stamp} says {said}, not {tag}.")
     (folder / MANIFEST).write_bytes(json.dumps(data, sort_keys=True, separators=(",", ":")).encode())
 
 

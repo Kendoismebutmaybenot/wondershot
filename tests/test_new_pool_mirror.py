@@ -49,18 +49,28 @@ typedef long LONG;
 #define LOCK() ((void)0)
 #define UNLOCK() ((void)0)
 #define hos_log(...) ((void)0)
-static int env_on(const char *s) { (void)s; return 0; }
+static int all_bits;   /* (HOS_MARK_BITMAP_ALL, as longshot_env.txt sets it: after the constructors) */
+static int env_on(const char *s) { return !strcmp(s, "HOS_MARK_BITMAP_ALL") && all_bits; }
 void hos_rewind_marks_lock(int on) { (void)on; }
 static int hos_ab_value(const char *s, int fallback) { (void)s; return fallback; }
 static uint64_t hos_guest_size(void) { return 4096ull * A64_DIRTY_PAGES; }
 ''' + "\n".join((macros, block(rewind, "void hos_rewind_gpu_pages("),
-                     block(marks, "void hos_gpu_pages_set("), mapping,
+                     block(marks, "void hos_gpu_pages_env("), block(marks, "void hos_gpu_pages_set("), mapping,
                      block(backend, "static inline int marks_clear_256("),
                      block(backend, "static int64_t collect_in("),
                      read("tests/new_pool_mirror_cases.c")))
 
 
+def switch_after_file():
+    """HOS_MARK_BITMAP_ALL is looked at once longshot_env.txt was read, wherever that is"""
+    main = read("host/hos_main.c")
+    calls = main.split("    load_longshot_env();\n")[1:]
+    assert len(calls) == 2 and all("hos_gpu_pages_env();" in c[:500] for c in calls), "the switch is read after the file"
+    assert "constructor" not in read("host/mark_bitmap.c")
+
+
 if __name__ == "__main__":
+    switch_after_file()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="cc")
     with tempfile.TemporaryDirectory() as tmp:

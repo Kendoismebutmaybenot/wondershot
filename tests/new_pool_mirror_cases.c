@@ -37,7 +37,11 @@ int main(int argc, char **argv) {
     /* The page below the mapping must be gated for future straddling stores but
        is not part of this pool. It will get its own first mapping later. */
     fill_page(11, 0x64);
-    if (all_store_bits) memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages); /* rollback can prefill the store filter */
+    hos_gpu_pages_env();
+    assert(!(a64_gpu_pages[100] & 1));   /* (off: only GPU pages) */
+    all_bits = all_store_bits;
+    hos_gpu_pages_env();   /* (rollback can prefill the store filter too) */
+    assert(a64_gpu_pages[100] == (all_store_bits ? 0xff : 0));
     hos_gpu_track(12 * PAGE, 6 * PAGE, 1);
     int n = sync_mirror(0, end);
     if (n != 6 || memcmp(guest_mem + 12 * PAGE, mirror + 12 * PAGE, 6 * PAGE)) {
