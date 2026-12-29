@@ -160,6 +160,32 @@ int main(void) {
     for (int p = 0x240; p < 0x280; p++) left += a64_dirty[p] != 0;
     assert(left > 32);                     /* and is still there for it */
     kinds(tick);
+
+    /* A cold confirmed loading scene can pay down a large dirty backlog, but
+       no prime tick itself may be rewound. Writes to already primed memory
+       must still be captured by the first real checkpoint. */
+    tick += 4;
+    for (uint32_t p = 0x200; p < 0x300; ++p) touch(p);
+    for (uint32_t p = 0x380; p < 0x400; ++p) touch(p);
+    look(); const size_t cold = nfound;
+    assert(cold > BUDGET);
+    hos_rewind_prime(tick);
+    assert(!hos_rewind_back(tick));
+    look();
+    assert(nfound == cold - BUDGET);
+    touch(0x210); /* write again to a primed page */
+    while (nfound > BUDGET) {
+        hos_rewind_prime(++tick);
+        assert(!hos_rewind_back(tick));
+        look();
+    }
+    number = (int)++tick;
+    assert(hos_rewind_keep(tick, 0));
+    memcpy(whole[tick % TICKS], memory, sizeof memory);
+    writes(100), number = -1;
+    assert(hos_rewind_back(tick) && number == (int)tick &&
+           !memcmp(memory, whole[tick % TICKS], sizeof memory));
+
     puts("ok");
     return 0;
 }
@@ -313,6 +339,7 @@ static int64_t hos_vi_frames_later(void) { return 0; }
 static int hos_vi_wanted(void) { return cap; }
 static int wcn_on(void) { return 0; }
 static uint32_t wcn_look(uint32_t *s, int waits) { (void)s, (void)waits; return WC_NEVER; }
+static void hos_audio_coop_confirm(uint32_t sure) { (void)sure; }
 static int hos_wonder_coop_on(void) { return 1; }
 '''
 

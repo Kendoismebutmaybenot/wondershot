@@ -108,6 +108,7 @@ static int run(const char *name, Net o) {
     if (!o.stall && !o.gone) for (int k = 0; k < o.players; k++) CHECK(seen[k] + 20 > pressed[k] && seen[k] < pressed[k] + 40);
     if (o.gone) CHECK(ran[0][2200].active == (((1 << o.players) - 1) & ~4) && !ran[0][2200].in[2].buttons);
     CHECK(o.desync ? pc[0].desync_slot == 1 && pc[0].desync_tick >= 3000 && pc[0].desync_tick < 3010 : pc[0].desync_slot < 0);
+    if (o.desync) CHECK(pc[0].desync_local != pc[0].desync_remote);   /* record the actual conflicting confirmed pair */
     CHECK(pc[0].delay <= o.late + o.jitter + 3 + o.loss / 5 || pc[0].delay == floor_of(0));   /* (a lost datagram costs a step or more) */
     if (!o.stall && !o.gone && !o.cut && o.loss < 10) CHECK(now < TICKS + TICKS / 50);   /* under 2% of the time waiting */
     printf("%s: ok (%.1f%% waiting, delays", name, 100.0 * (now - TICKS) / TICKS);

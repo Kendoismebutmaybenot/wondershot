@@ -111,6 +111,7 @@ typedef struct {
 } Voice;
 
 static CRITICAL_SECTION lock;
+static SRWLOCK init_lock = SRWLOCK_INIT;
 static int lock_ready;
 static Voice voices[MAX_VOICES];
 static Mix mixes[MAX_MIXES];
@@ -122,7 +123,11 @@ static int lim_enabled;
 static int8_t sink_in[8];
 
 static void au_lock(void) {
-    if (!lock_ready) { InitializeCriticalSection(&lock); lock_ready = 1; }
+    if (!__atomic_load_n(&lock_ready, __ATOMIC_ACQUIRE)) {
+        AcquireSRWLockExclusive(&init_lock);
+        if (!lock_ready) { InitializeCriticalSection(&lock); __atomic_store_n(&lock_ready, 1, __ATOMIC_RELEASE); }
+        ReleaseSRWLockExclusive(&init_lock);
+    }
     EnterCriticalSection(&lock);
 }
 static void au_unlock(void) { LeaveCriticalSection(&lock); }
@@ -1761,45 +1766,95 @@ static void stream_mix(int16_t *pcm, int channels) {
     }
 }
 
+#include "wonder_coop_pcm.h"
+
 /* ---- by the game's ticks (Wondershot) ------------------------------------------------------------------------------
    An online campaign session runs the same game on every PC (host/wonder_coop.c), and the game goes by its sound: blocks move
    to the music's beat, and a scene waits for a jingle's end. So there the frames are mixed by the ticks, 800 samples each, and
    not by this PC's clock: the game's sound threads get the same number of them everywhere before a tick starts. What they give
    waits in a short ring for the device. A game that runs slow, or waits for another player, empties it: played slower then
    (down to half), with a fade where nothing is left, for a gap at every tick would crackle. */
-enum { TICK_RING = RATE, TICK_AIM = RATE / 20 };   /* (sample frames: the most kept, what is aimed for) */
+enum { TICK_RING = RATE, TICK_AIM = RATE / 20, TICK_AIM_MAX = RATE * 13 / 100 }; /* 50-130 ms confirmed PCM */
 static int16_t tick_ring[TICK_RING][OUT_MAX_CH];
 static int64_t tick_put, tick_got;   /* (with the lock held) */
-static int tick_channels, tick_dry = 1;
+static int tick_channels, tick_dry = 1, tick_aim = TICK_AIM, tick_gap, tick_stable, tick_fade;
+static int64_t tick_last_put;
 static double tick_part, tick_level = TICK_AIM;
 static volatile int by_ticks;
-static volatile int64_t last_tick_ns;
+static int64_t last_tick_ns;   /* accessed atomically by the sound device and simulation */
 static int64_t last_update_frame;
+static struct {
+    uint64_t played, dry, dropped, adjustments;
+    double rate_error;
+    int peak, low;
+} tick_stats = {.low = TICK_RING};
 
-/* How fast the ring is played, by how full it has been: as it comes for a third around the aim, so no pitch wavers */
+/* Playback follows sustained simulation speed, not every packet arrival. A resampling change
+   shifts pitch, so average over several ticks and vary the fill target only after a dry spell.
+   The extra reserve is local audio latency only; it never changes input delay or game time. */
 static double tick_speed(double level) {
-    const double off = level / TICK_AIM - 1.0, past = off > 0.35 ? off - 0.35 : off < -0.35 ? off + 0.35 : 0.0, speed = 1.0 + 2.0 * past;
+    const double off = level / tick_aim - 1.0, past = off > 0.35 ? off - 0.35 : off < -0.35 ? off + 0.35 : 0.0, speed = 1.0 + 2.0 * past;
     return speed < 0.5 ? 0.5 : speed > 1.5 ? 1.5 : speed;
 }
 /* With the lock held: the next 5 ms for the device, out of the ring */
 static void tick_play(int16_t *pcm, int channels) {
-    static float last[OUT_MAX_CH];
-    if (channels != tick_channels) tick_got = tick_put, tick_channels = channels, tick_dry = 1;
-    if (tick_put - tick_got > 6 * TICK_AIM) tick_got = tick_put - TICK_AIM;   /* (far behind: on from here) */
-    tick_level += ((double)(tick_put - tick_got) - tick_level) * 0.2;
-    if (tick_dry && tick_put - tick_got >= TICK_AIM) tick_dry = 0, tick_level = TICK_AIM;
-    const double speed = tick_speed(tick_level);
+    static float last[OUT_MAX_CH], from[OUT_MAX_CH];
+    if (channels != tick_channels) {
+        tick_got = tick_put, tick_channels = channels, tick_dry = 1;
+        tick_aim = TICK_AIM, tick_level = TICK_AIM, tick_part = 0;
+        tick_last_put = tick_put, tick_gap = tick_stable = tick_fade = 0;
+        memset(last, 0, sizeof last), memset(from, 0, sizeof from);
+    }
+    if (tick_gap < RATE) tick_gap += FRAME;
+    if (tick_put != tick_last_put) {
+        tick_last_put = tick_put;
+        tick_gap = 0;
+    }
+    /* Reduce the extra reserve slowly once playback has been uninterrupted for ten seconds.
+       Never add delay to a connection that is already producing clean sound. */
+    if (tick_stable < RATE * 10) tick_stable += FRAME;
+    else if (tick_aim > TICK_AIM) tick_aim -= tick_aim - TICK_AIM > 2 ? 2 : tick_aim - TICK_AIM;
+    int64_t level = tick_put - tick_got;
+    if (level > 6 * TICK_AIM) {
+        tick_stats.dropped += level - tick_aim;
+        tick_got = tick_put - tick_aim, tick_part = 0, level = tick_aim;
+        memcpy(from, last, sizeof from), tick_fade = FRAME;
+    }
+    if (level > tick_stats.peak) tick_stats.peak = (int)level;
+    if (level < tick_stats.low) tick_stats.low = (int)level;
+    tick_level += ((double)level - tick_level) * 0.08;
+    if (tick_dry && level >= tick_aim) {
+        tick_dry = 0, tick_level = tick_aim, tick_part = 0;
+        memcpy(from, last, sizeof from), tick_fade = FRAME;
+    }
+    double speed = tick_speed(tick_level);
+    /* A brief, late packet must not make the whole mix wobble. Only approach
+       the protective slow rate near starvation, and prevent skipping past available PCM. */
+    if (level < FRAME * 3 && speed > 0.75) speed = 0.75;
+    const uint64_t played = tick_stats.played;
     for (int f = 0; f < FRAME; f++) {
-        if (!tick_dry && tick_put - tick_got < 2) tick_dry = 1;
+        if (!tick_dry && tick_put - tick_got < 2) {
+            tick_dry = 1, tick_stable = 0, tick_fade = 0;
+            int want = tick_gap + 4 * FRAME; /* last delivery gap plus 20 ms safety margin */
+            if (want < tick_aim + 3 * FRAME) want = tick_aim + 3 * FRAME;
+            tick_aim = want > TICK_AIM_MAX ? TICK_AIM_MAX : want;
+        }
         const int16_t *a = tick_ring[tick_got % TICK_RING], *b = tick_ring[(tick_got + 1) % TICK_RING];
+        const float fade = tick_fade ? (float)(FRAME - tick_fade + 1) / FRAME : 1.0f;
         for (int ch = 0; ch < channels; ch++) {
-            last[ch] = tick_dry ? last[ch] * 0.98f : (float)a[ch] + ((float)b[ch] - (float)a[ch]) * (float)tick_part;
+            const float v = (float)a[ch] + ((float)b[ch] - (float)a[ch]) * (float)tick_part;
+            last[ch] = tick_dry ? last[ch] * 0.98f : tick_fade ? from[ch] + (v - from[ch]) * fade : v;
             pcm[f * channels + ch] = (int16_t)lrintf(last[ch]);
         }
-        if (tick_dry) continue;
+        if (tick_dry) { tick_stats.dry++; continue; }
+        if (tick_fade) tick_fade--;
+        tick_stats.played++;
         tick_part += speed;
         while (tick_part >= 1.0) tick_part -= 1.0, tick_got++;
     }
+    const uint64_t count = tick_stats.played - played;
+    tick_stats.rate_error += fabs(speed - 1.0) * count;
+    if (fabs(speed - 1.0) > 0.02) tick_stats.adjustments += count;
 }
 /* One frame of the game's sound, and its threads told */
 static void mix_frame(int16_t *pcm, int channels) {
@@ -1817,23 +1872,42 @@ static void mix_told(void) {
 /* (wonder_coop.c) A tick is about to start: from here on this PC's clock mixes nothing. What it mixed before the first is
    another number on every PC */
 void hos_audio_by_ticks(void) {
-    last_tick_ns = hos_now_ns();
-    if (by_ticks) return;
+    __atomic_store_n(&last_tick_ns, hos_now_ns(), __ATOMIC_RELEASE);
+    if (__atomic_load_n(&by_ticks, __ATOMIC_ACQUIRE)) return;
     au_lock();
-    by_ticks = 1, elapsed_frames = 0, last_update_frame = 0;
+    __atomic_store_n(&by_ticks, 1, __ATOMIC_RELEASE);
+    elapsed_frames = 0, last_update_frame = 0;
     au_unlock();
 }
-/* (wonder_coop.c, between two ticks; the mixer's thread for a frame that waits for a sound) 0: the renderer does not run */
-int hos_audio_tick_frame(int heard) {
-    static int16_t pcm[FRAME * OUT_MAX_CH];
-    if (!renderer_running) return 0;
+static WcPcm session_pcm;      /* simulation thread only; intentionally not part of the guest rewind snapshot */
+static void queue_committed(const int16_t *pcm, unsigned frames, unsigned channels) {
+    if (channels != (unsigned)tick_channels) return;   /* device has changed layout */
+    for (unsigned f = 0; f < frames; f++)
+        memcpy(tick_ring[tick_put++ % TICK_RING], pcm + f * channels, channels * sizeof *pcm);
+}
+void hos_audio_coop_begin(uint32_t tick) { wc_pcm_begin(&session_pcm, tick); }
+void hos_audio_coop_end(uint32_t tick) { wc_pcm_end(&session_pcm, tick); }
+void hos_audio_coop_back(uint32_t wrong) { wc_pcm_back(&session_pcm, wrong); }
+void hos_audio_coop_confirm(uint32_t sure) {
+    if (session_pcm.next >= sure || !session_pcm.slots[session_pcm.next % WC_PCM_SLOTS].complete) return;
+    au_lock();
+    wc_pcm_confirm(&session_pcm, sure, queue_committed);
+    au_unlock();
+}
+/* The game still gets every mixer event when its simulation is replayed. The rescue pump may
+   wake a guest thread stuck waiting for a sound, but must never add extra device samples. */
+int hos_audio_tick_frame(uint32_t tick, int rescue) {
+    int16_t pcm[FRAME * OUT_MAX_CH];
+    au_lock();
+    if (!renderer_running || (rescue && hos_now_ns() - __atomic_load_n(&last_tick_ns, __ATOMIC_ACQUIRE) <= 50000000)) {
+        au_unlock();
+        return 0;
+    }
     const int channels = out_channels;
     mix_frame(pcm, channels);
-    au_lock();
-    if (heard && channels == tick_channels)
-        for (int f = 0; f < FRAME; f++) memcpy(tick_ring[tick_put++ % TICK_RING], pcm + f * channels, (size_t)channels * sizeof *pcm);   /* (a tick that is run again was heard the first time) */
-    au_unlock();
+    if (!rescue) wc_pcm_add(&session_pcm, tick, pcm, FRAME, (unsigned)channels);
     mix_told();
+    au_unlock();
     return 1;
 }
 int hos_threads_frame_waits(void);   /* (hos_thread.c) */
@@ -1863,14 +1937,22 @@ static DWORD WINAPI renderer_main(void *p) {
                     "%u updates, voices %d used %d started %d with buffers, %d mixes",
                     renderer_running, out_played - stat_played, stat_peak, started, filled, (long long)elapsed_frames,
                     update_calls, vused, vstarted, vbuf, mused);
+            if (__atomic_load_n(&by_ticks, __ATOMIC_ACQUIRE)) {
+                AUT("audio: online buffer: target %.1f ms, queued %.1f..%.1f ms, dry %.1f ms, dropped %.1f ms, rate adjusted %.1f%%, mean rate error %.2f%%",
+                    tick_aim / 48.0, tick_stats.low / 48.0, tick_stats.peak / 48.0,
+                    tick_stats.dry / 48.0, tick_stats.dropped / 48.0,
+                    tick_stats.played ? 100.0 * tick_stats.adjustments / tick_stats.played : 0.0,
+                    tick_stats.played ? 100.0 * tick_stats.rate_error / tick_stats.played : 0.0);
+                memset(&tick_stats, 0, sizeof tick_stats), tick_stats.low = TICK_RING;
+            }
             stat_played = out_played, stat_peak = 0, update_calls = 0;
         }
         next = audio_mix_deadline(hos_now_ns(), next, period);
         if (!renderer_running) continue;
         output_route_update();
         /* (a frame of the game that waits for its sound threads, and they for the next of these) */
-        waits = by_ticks && hos_now_ns() - last_tick_ns > 50000000 && hos_threads_frame_waits() ? waits + 1 : 0;
-        if (waits > 5) hos_audio_tick_frame(1);
+        waits = __atomic_load_n(&by_ticks, __ATOMIC_ACQUIRE) && hos_now_ns() - __atomic_load_n(&last_tick_ns, __ATOMIC_ACQUIRE) > 50000000 && hos_threads_frame_waits() ? waits + 1 : 0;
+        if (waits > 5) hos_audio_tick_frame(0, 1);
         au_lock();
         if (by_ticks) tick_play(pcm, out_channels);
         else mix_frame(pcm, out_channels), mix_told();

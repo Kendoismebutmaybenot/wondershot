@@ -414,6 +414,7 @@ static uint32_t look(void) { return clock_ns >= wrong_at ? wrong_is : WC_NEVER; 
 static int wcn_on(void) { return 1; }
 static void wcn_leave(void) {}
 static void ends(void) {}
+static void hos_audio_coop_back(uint32_t t) { (void)t; }
 static int hos_rewind_back(uint32_t t) { (void)t; clock_ns += back_takes; return 1; }
 enum { LAP_REWIND };
 #define lap(x) (void)0

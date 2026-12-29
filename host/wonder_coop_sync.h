@@ -56,8 +56,8 @@ typedef struct WcSync {
     uint32_t sure;                  /* every tick below this ran with what was really pressed */
     uint32_t at;                    /* the tick to run again next (`next`: none) */
     int guesses;                    /* the most ticks run beyond the inputs that are here (0: none) */
-    int certain;                    /* the next tick runs only with all of its inputs (wc_certain) */
-    uint32_t loads;                 /* the last tick that was so, + 1 */
+    int certain;                    /* WC_CERTAIN_*: the next tick runs only with all its inputs */
+    uint32_t loads;                 /* the last tick that was so (first production tick is 1) */
     int raised;                     /* how much our delay is up for that */
     int late[WC_PLAYERS];           /* the delay they would have needed with no guesses, while there were any */
     WcFrame ran[WC_HISTORY];        /* what each tick was run with */
@@ -93,6 +93,7 @@ typedef struct WcSync {
     uint32_t window, changed;
     uint32_t desync_tick;           /* the first tick whose state differed from desync_slot's (desync_slot -1: none) */
     int desync_slot;
+    uint32_t desync_local, desync_remote;  /* checksums at the first confirmed mismatch; diagnostics only */
     uint32_t waits;                 /* for the log */
 } WcSync;
 
@@ -121,8 +122,9 @@ int wc_poll(WcSync *s, const WcInput *now);
 unsigned wc_write_early(WcSync *s, int to, uint8_t *out, unsigned cap);   /* that hint as a datagram (0: none) */
 /* What the next tick would run with by now, hints and our own latch counted. 1 when the last tick ran with something else */
 int wc_preview(const WcSync *s, WcFrame *out);
-/* A PC that guesses: whether the next tick may be a guess. When none may be (the game loads, on every PC at the same tick),
-   each of them would wait for the others' inputs tick by tick: those are sent further ahead for as long */
+/* A PC that guesses: whether the next tick may be a guess. Ordinary menu/scene ticks must be
+   confirmed too, but the real link can be measured there as opposed to a slow load or movie. */
+enum { WC_CERTAIN_NONE, WC_CERTAIN_LOAD, WC_CERTAIN_TIRED, WC_CERTAIN_SCENE };
 void wc_certain(WcSync *s, int on);
 /* From the next tick on that many ticks are guessed. To none only once nothing that ran is a guess any more (wc_certain(s, 2)
    for a tick brings that about: 1 also has every PC wait, for a load): 1 when it is so */

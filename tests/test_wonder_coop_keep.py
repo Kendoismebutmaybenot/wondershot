@@ -21,7 +21,7 @@ ORDER = r'''
 #define WC_NEVER 0xffffffffu
 enum { SEEDED = 2, WC_PLAYERS = 4, LAP_KEEP, WHOLE = 16666666 };
 static uint32_t tick, newest, sure, wrong_is, uncopied;
-static int early, over, rate, guesses, kept;
+static int early, over, rate, guesses, kept, course = 1;
 static FILE *trace;
 static int calm = 100, tired, copies, judged_copies, own = 1;
 static int64_t work, copied, lap_at, spent[LAP_KEEP + 1];
@@ -46,7 +46,7 @@ static char done[128];
 static void did(const char *what) { strcat(done, what); }
 static int wcn_guess(int n) { guesses = n; did("guess "); return 1; }
 static int64_t hos_now_ns(void) { return copies ? 1000 : 0; }
-static int rate_now(void) { return rate; }
+static int rate_now(int course) { (void)course; return rate; }
 static int wcn_on(void) { return 1; }
 static int wcn_guesses(void) { return guesses; }
 static uint32_t state_sum(void) { return 7; }
@@ -54,6 +54,7 @@ static void wcn_check(uint32_t t, uint32_t sum) { (void)t, (void)sum; did("check
 static uint32_t look(void) { did("look "); sure = wrong_is == WC_NEVER ? tick + 1 : wrong_is; return wrong_is; }
 static int hos_rewind_keep(uint32_t t, int whole) { (void)t, (void)whole; did("keep "); copies++; return !fail_keep; }
 static void hos_rewind_pass(uint32_t t) { (void)t; did("pass "); }
+static void prime_course(int course) { (void)course; }
 static void state_trace(void) {}
 static void hos_threads_wakes(char *out, size_t n) { (void)n; *out = 0; }
 #define lap(x) (void)0
@@ -92,6 +93,14 @@ int main(void) {
     fail_keep = 0;
     ends(1, WC_NEVER);
     CHECK(strstr(done, "keep guess ") && !tired && kept && guesses == 3);
+    /* Menu/map/transition: no rollback checkpoint or fractional guest frames, even at 120.
+       Returning to a playable course must restore high-rate presentation and rollback. */
+    course = 0; rate = 120; guesses = 8;
+    ends(1, WC_NEVER);
+    CHECK(!kept && !copies && rate == 60 && strstr(done, "pass ") && strstr(done, "check "));
+    course = 1; rate = 120;
+    ends(1, WC_NEVER);
+    CHECK(kept && copies == 1 && rate == 120 && strstr(done, "keep "));
     puts(skips ? "skips" : "copies");
     return 0;
 }
@@ -164,6 +173,8 @@ static void hos_threads_parked_still(int on) { still = on; }
 #define hos_threads_hold(...) (void)0
 #define hos_threads_late(...) (void)0
 #define hos_audio_by_ticks() (void)0
+#define hos_audio_coop_begin(t) (void)(t)
+#define hos_audio_coop_end(t) (void)(t)
 #define hos_audio_tick_frame(...) 0
 #define lap(...) (void)0
 static void wcn_leave(void) {}
@@ -224,7 +235,7 @@ def build(folder, code):
 
 class CoopKeepTests(unittest.TestCase):
     def test_worker_timeout_vetoes_restore_and_stays_an_error(self):
-        settle = between("static uint32_t heard;", "int hos_wonder_coop_loaded")
+        settle = between("/* A timed-out worker", "int hos_wonder_coop_loaded")
         quiet = between("static int quiet(", "static void presses_note(void);")
         picture = between("        if (!quiet())", "        const int64_t took = hos_now_ns() - began;")
         abort = between("static void abort_workers(void)", "/* Back to before `wrong`")
@@ -240,7 +251,7 @@ class CoopKeepTests(unittest.TestCase):
 
     def test_a_tick_known_wrong_is_not_copied(self):
         code = ORDER.replace("@SKIPS@", between("static int skips_wrong(void) {", "/* Waits until this tick's guesses are known"))
-        code = code.replace("@BLOCK@", between("        rate = tick < newest ? rate : rate_now();", "        laps();"))
+        code = code.replace("@BLOCK@", between("        rate = tick < newest ? rate : rate_now(course);", "        laps();"))
         with tempfile.TemporaryDirectory() as folder:
             exe = build(folder, code)
             for switch, says in ((None, "skips"), ("1", "skips"), ("0", "copies")):

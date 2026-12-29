@@ -81,6 +81,35 @@ int main(void) {
     for (int i = 0; i < 40; i++) tick(i);   /* many at once: not 700 ms late from then on */
     play(1, 60, &dry, &waves);
     assert(tick_put - tick_got < 4 * TICK_AIM);
+    /* A bursty confirmation stream gives the mixer the correct 60 ticks/s overall, but
+       the inputs arrive four to seven ticks at a time after a varying delay. This is an
+       independent synthetic 400Hz signal, not a recording of the game. */
+    tick_got = tick_put;
+    tick_dry = 1; tick_aim = TICK_AIM; tick_level = TICK_AIM;
+    tick_gap = tick_stable = 0; tick_last_put = tick_put;
+    memset(&tick_stats, 0, sizeof tick_stats);
+    const int gaps[] = {70, 110, 50, 95, 80, 105, 90, 120};
+    int due = 0, next = 0;
+    uint32_t number = 0;
+    for (int ms = 0; ms < 60000; ms += 5) {
+        if (ms >= due) {
+            while ((int)(number * 1000ULL / 60) <= ms) tick(number++);
+            due += gaps[next++ % (sizeof gaps / sizeof *gaps)];
+        }
+        tick_play(out, 2);
+        if (ms == 5000) memset(&tick_stats, 0, sizeof tick_stats);
+    }
+    printf("burst: dry %.2f ms, rate error %.2f%%, target %.2f ms, dropped %.2f ms\n",
+           tick_stats.dry / 48.0, 100.0 * tick_stats.rate_error / tick_stats.played, tick_aim / 48.0,
+           tick_stats.dropped / 48.0);
+    assert(tick_stats.dry < RATE / 5 && tick_stats.rate_error / tick_stats.played < .025);
+    assert(tick_stats.dropped == 0 && tick_aim <= TICK_AIM_MAX);
+    /* The adaptive reserve returns to normal after a clean link, rather than permanently
+       introducing additional latency. A layout change clears fractional and prior samples. */
+    play(170, 60, &dry, &waves);
+    assert(tick_aim == TICK_AIM && !dry);
+    tick_play(out, 1);
+    assert(tick_aim == TICK_AIM && tick_dry && tick_part == 0);
     puts("ok");
     return 0;
 }
@@ -96,7 +125,7 @@ class Sound(unittest.TestCase):
             c.write_text(CODE + ring + CHECK.replace("@FRAMES@", frames), encoding="utf-8")
             subprocess.run([CC, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused", str(c), "-o", str(exe), "-lm"], check=True)
             done = subprocess.run([str(exe)], capture_output=True, text=True)
-            self.assertEqual((done.stdout.strip(), done.returncode), ("ok", 0), done.stderr)
+            self.assertEqual((done.stdout.strip().splitlines()[-1:], done.returncode), (["ok"], 0), done.stdout + done.stderr)
 
 
 if __name__ == "__main__":

@@ -248,7 +248,7 @@ void wcn_check(uint32_t tick, uint32_t sum) {
     AcquireSRWLockExclusive(&lock);
     wc_check(&stream, tick, sum);
     if (stream.desync_slot >= 0 && state != WCN_OVER) {   /* (what each sees from here on is not the same game) */
-        hos_log("wonder-coop: out of step with player %d at tick %u", stream.desync_slot + 1, (unsigned)stream.desync_tick);
+        hos_log("wonder-coop: out of step with player %d at tick %u (local %08x, remote %08x; confirmed before %u, next %u)", stream.desync_slot + 1, (unsigned)stream.desync_tick, (unsigned)stream.desync_local, (unsigned)stream.desync_remote, (unsigned)stream.sure, (unsigned)stream.next);
         finish(WCN_ENDED_DESYNC);
     }
     ReleaseSRWLockExclusive(&lock);
@@ -266,12 +266,12 @@ static void report(int64_t now, int64_t waited) {   /* (locked) one line a while
 }
 uint32_t wcn_look(uint32_t *sure, int waits) {
     AcquireSRWLockExclusive(&lock);
-    if (waits) stream.loads = stream.next;
-    alone.now = waits;
+    if (waits == WC_CERTAIN_LOAD) stream.loads = stream.next;
+    alone.now = waits != WC_CERTAIN_NONE;
     read_all(hos_now_ns());
     uint32_t wrong = wrong_now();
-    if (alone.always && wrong == WC_NEVER && stream.at == stream.next && stream.next != alone.went && stream.next > 300 && stream.next > stream.loads + (uint32_t)alone.late + 1) wrong = found = stream.at = (alone.went = stream.next) - (uint32_t)alone.late;
-    if (sure) *sure = state == WCN_OVER || !stream.guesses ? WC_NEVER : stream.sure;
+    if (alone.always && !waits && !stream.certain && wrong == WC_NEVER && stream.at == stream.next && stream.next != alone.went && stream.next > 300 && stream.next > stream.loads + (uint32_t)alone.late + 1) wrong = found = stream.at = (alone.went = stream.next) - (uint32_t)alone.late;
+    if (sure) *sure = !stream.guesses && state != WCN_OVER ? WC_NEVER : stream.sure;   /* a disconnect does not confirm the pending predictions */
     ReleaseSRWLockExclusive(&lock);
     return wrong;
 }
@@ -338,6 +338,15 @@ int wcn_frame(void (*local)(WcInput *in), WcFrame *out, int certain) {
         if (trace) fprintf(trace, "a %lld %u %d %d %d\n", (long long)now, (unsigned)stream.next, floor_said, stream.depth, stream.depth_redo);
     }
     report(now, waiting ? now - began : 0);
+    if (trace && stream.next % 300 == 0) {
+        fprintf(trace, "w %u certain %d load %u floor %d delay %d held %d raised %d moved %u wanted %d/%d\n",
+                stream.next, stream.certain, stream.loads, stream.floor, stream.delay,
+                stream.held, stream.raised, stream.moved, stream.want_up, stream.want_down);
+        for (int i = 0; i < WC_PLAYERS; i++) if (i != stream.slot && wc_active(&stream, i))
+            fprintf(trace, "w %u peer %d spare %u theirs %u delay %u guesses %u redo %u\n",
+                    stream.next, i, stream.spare[i], stream.peer[i].spare, stream.peer[i].delay,
+                    stream.peer[i].guesses, stream.peer[i].redo);
+    }
     const int ahead = wc_ahead(&stream);
     int alone_waits = !stream.guesses;
     for (int i = 0; i < WC_PLAYERS; i++) if (i != stream.slot && wc_active(&stream, i) && !stream.peer[i].guesses) alone_waits = 0;
