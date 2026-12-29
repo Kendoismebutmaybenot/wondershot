@@ -22,7 +22,7 @@ namespace {
 constexpr VkBufferUsageFlags kMeshUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                                           VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                                           VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
-constexpr uint32_t kTextures = 1024, kMostDraws = 4096;
+constexpr uint32_t kTextures = 1024, kSkies = 16, kMostDraws = 4096;
 constexpr uint32_t kNewIndices = 1'500'000;   // (new meshes' a frame: a level's first frames spread their builds)
 constexpr uint32_t kFullEvery = 24;           // (a refitted level is built anew this often: refits alone loosen it)
 
@@ -103,8 +103,10 @@ struct Instance {
     uint32_t surface, relief;
     float uv[6];
     uint32_t history_tag; float before_push;
+    float sun[3]; uint32_t sky;
+    float above[3], below[3];
 };
-static_assert(sizeof(Instance) == 224);
+static_assert(sizeof(Instance) == 264);
 enum : uint32_t { kCut = 1, kLitOnce = 2, kGlowByW = 4 };
 
 struct State {
@@ -120,6 +122,7 @@ struct State {
     std::unordered_map<uint64_t, Held> held;            // (by shape; a moving one by its owner)
     std::unordered_map<uint64_t, Before> before;        // (by owner)
     std::unordered_map<uint64_t, Material> materials;   // (by owner, by shape and by kin)
+    std::unordered_map<uint64_t, rt_light::Pieces<Material>> pieces;   // (by the buffers it is drawn from)
     struct Dress { Attribute normal, tangent, uv; };
     std::unordered_map<uint64_t, Dress> dresses;        // (by shape: the depth prepass binds places alone)
     std::vector<Upload> uploads;
@@ -183,7 +186,7 @@ Upload* take_upload(uint64_t want) {
     if (!u) {
         if (s.uploads.size() >= 12) return nullptr;
         u = &s.uploads.emplace_back();
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kTextures + 1};
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kTextures + kSkies};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 1, pi.poolSizeCount = 1, pi.pPoolSizes = &ps;
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -355,7 +358,7 @@ VkDescriptorSetLayout scene_textures_layout() {
     if (s.textures) return s.textures;
     const VkDescriptorSetLayoutBinding b[2] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kTextures, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSkies, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     const VkDescriptorBindingFlags f[2] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT};
     VkDescriptorSetLayoutBindingFlagsCreateInfo fi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
     fi.bindingCount = 2, fi.pBindingFlags = f;
@@ -376,13 +379,17 @@ void scene_draw(const Texture* target, const Mesh& m) {
     if (v && v->draws.size() < kMostDraws) v->draws.push_back({m, m.shape(), m.owner(), m.kin()});
 }
 
+namespace {
+uint64_t drawn_from(const Mesh& m) { return mix(m.place.at, (uint64_t)(uint32_t)m.base_vertex << 32 | m.place.stride << 8 | m.index_size); }
+}   // namespace
 void scene_material(const Mesh& m, const Material& x) {
     State& s = st();
-    if (s.materials.size() > 8192) s.materials.clear(), s.dresses.clear();
+    if (s.materials.size() > 8192) s.materials.clear(), s.dresses.clear(), s.pieces.clear();
     s.dresses[m.shape()] = {m.normal, m.tangent, m.uv};
     s.materials[m.owner()] = x;
     s.materials[m.shape()] = x;
     s.materials[m.kin()] = x;
+    s.pieces[drawn_from(m)].put(m.index, m.index + (uint64_t)m.count * m.index_size, x);
 }
 
 void scene_caster(const Mesh& m) {
@@ -503,6 +510,9 @@ bool scene_build(VkCommandBuffer cmd, const Texture* target, SceneBlock& block, 
     work.clear(), instances.clear(), placed_levels.clear(), arena.clear(), twins.clear(), layer_tables.clear();
     Maps maps;
     maps.infos.clear();
+    rt_light::Cubes<VkImageView, kSkies> skies;
+    const auto cube_of = [&](const Picture& p) { return skies.of(p.view, [&] { return Maps::usable(p); }); };
+    block.sky = cube_of(sky) != rt_light::kNone;
     s.n_draws = (uint32_t)draws.size(), s.n_new = s.n_refit = s.n_left = s.n_lit = 0, s.triangles = 0;
     uint32_t new_indices = 0;
     s.n_casters = s.n_bent = 0;
@@ -675,13 +685,20 @@ bool scene_build(VkCommandBuffer cmd, const Texture* target, SceneBlock& block, 
         const uint64_t stable = mix(twin ? owner : d.kin, 0x77d0ae47u);
         i.history_tag = uint32_t(stable ^ (stable >> 32)) & 4095u;
         std::memcpy(b.to, now, sizeof now), b.frame = frame, b.push = i.push;
-        auto x = s.materials.find(d.owner);
-        if (x == s.materials.end()) x = s.materials.find(d.shape);
-        if (x == s.materials.end()) x = s.materials.find(d.kin);
+        const auto known = [&](uint64_t key) { const auto it = s.materials.find(key); return it == s.materials.end() ? nullptr : &it->second; };
+        const Material* x = known(d.owner);
+        if (!x) x = known(d.shape);
+        // (a range of its indices not lit yet: the piece it lies over. All the terrain's pieces are kin to each other)
+        if (const auto it = s.pieces.find(drawn_from(m)); !x && it != s.pieces.end()) x = it->second.find(m.index, m.index + (uint64_t)m.count * m.index_size);
+        if (!x) x = known(d.kin);
+        std::memcpy(i.sun, block.sun, sizeof i.sun), std::memcpy(i.above, block.above, sizeof i.above);
+        std::memcpy(i.below, block.below, sizeof i.below), i.sky = block.sky ? 0 : rt_light::kNone;
         i.albedo = i.alpha = i.surface = i.glow_map = i.relief = ~0u, i.uv[0] = i.uv[3] = 1;
         i.roughness = 1, i.tint[0] = i.tint[1] = i.tint[2] = 0.5f;
-        if (x != s.materials.end()) {
-            const Material& t = x->second;
+        if (x) {
+            const Material& t = *x;
+            if (t.grouped) std::memcpy(i.sun, t.sun, sizeof i.sun), std::memcpy(i.above, t.above, sizeof i.above), std::memcpy(i.below, t.below, sizeof i.below);
+            i.sky = cube_of(t.sky);
             std::memcpy(i.tint, t.tint, sizeof i.tint), std::memcpy(i.glow, t.glow, sizeof i.glow);
             i.roughness = t.roughness, i.cut_at = t.cut_at, i.flags = kLitOnce;
             i.albedo = maps.of(t.albedo), i.surface = maps.of(t.surface), i.glow_map = maps.of(t.glow_map);
@@ -727,8 +744,6 @@ bool scene_build(VkCommandBuffer cmd, const Texture* target, SceneBlock& block, 
         return false;
     }
     block.instances = u->at + instances_at, block.lights = lights_size ? u->at + lights_at : 0;
-    const uint32_t sky_at = Maps::usable(sky) ? 1 : 0;
-    block.sky = sky_at;
     std::memcpy(u->map, &block, sizeof block);
     std::memcpy(u->map + instances_at, instances.data(), instances.size() * sizeof(Instance));
     std::memcpy(u->map + levels_at, placed_levels.data(), placed_levels.size() * sizeof(VkAccelerationStructureInstanceKHR));
@@ -833,14 +848,15 @@ bool scene_build(VkCommandBuffer cmd, const Texture* target, SceneBlock& block, 
 
     // the textures
     VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-    const VkDescriptorImageInfo sky_info{s.sampler, sky.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo sky_info[kSkies];
+    for (uint32_t i = 0; i < skies.n; i++) sky_info[i] = {s.sampler, skies.views[i], VK_IMAGE_LAYOUT_GENERAL};
     uint32_t n = 0;
     if (!maps.infos.empty())
         w[n].dstSet = u->textures, w[n].dstBinding = 0, w[n].descriptorCount = (uint32_t)maps.infos.size(),
         w[n].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[n].pImageInfo = maps.infos.data(), n++;
-    if (sky_at)
-        w[n].dstSet = u->textures, w[n].dstBinding = 1, w[n].descriptorCount = 1,
-        w[n].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[n].pImageInfo = &sky_info, n++;
+    if (skies.n)
+        w[n].dstSet = u->textures, w[n].dstBinding = 1, w[n].descriptorCount = skies.n,
+        w[n].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[n].pImageInfo = sky_info, n++;
     if (n) vkUpdateDescriptorSets(dev.device, n, w, 0, nullptr);
     s.n_maps = (uint32_t)maps.infos.size();
 
@@ -859,7 +875,7 @@ bool scene_build(VkCommandBuffer cmd, const Texture* target, SceneBlock& block, 
 void scene_drop() {
     State& s = st();
     for (auto& [k, h] : s.held) let_go(h);
-    s.held.clear(), s.before.clear(), s.materials.clear(), s.dresses.clear();
+    s.held.clear(), s.before.clear(), s.materials.clear(), s.dresses.clear(), s.pieces.clear();
     for (State::View& v : s.views) v = {};
     if (s.top_level) later([l = s.top_level] { api().destroy(dev.device, l, nullptr); });
     s.top_level = VK_NULL_HANDLE, s.top_room = 0;

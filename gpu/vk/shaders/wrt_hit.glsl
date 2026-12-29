@@ -202,15 +202,20 @@ vec3 glow_at(Instance i, Hit h) {
     if ((i.flags & kGlowByW) != 0u) g *= textureLod(maps[nonuniformEXT(i.surface)], h.uv, level_of(i, h.corner, i.surface, wide)).a;
     return g;
 }
+/// The light around a surface, as its own group of the scene has it (terrain, characters, objects and backdrops each have theirs)
+vec3 around(Instance i, vec3 n) {
+    vec3 light = mix(i.below, i.above, n.y * 0.5 + 0.5) / kPi;
+    if (i.sky != kNoTexture) light += max(textureLod(skies[nonuniformEXT(i.sky)], vec3(n.x, n.y, -n.z), 0.0).rgb, vec3(0));
+    return light;
+}
 /// The light leaving a hit towards the ray's start: the sun and one local light, both shadowed, the game's ambient light, its glow
 vec3 leaving(uvec2 px, Hit h) {
     const Instance i = scene.instances.v[h.which];
     const vec3 from = h.at + h.flat_normal * 0.01;
     vec3 light = vec3(0);
     const float d = dot(h.normal, scene.sun_to);
-    if (d > 0.0 && dot(h.flat_normal, scene.sun_to) > 0.0) light += scene.sun * d / kPi * sunlit(from, scene.sun_to);
-    light += mix(scene.below, scene.above, h.normal.y * 0.5 + 0.5) / kPi;
-    if (scene.sky != 0u) light += max(textureLod(skies[0], vec3(h.normal.xy, -h.normal.z), 0.0).rgb, vec3(0));
+    if (d > 0.0 && dot(h.flat_normal, scene.sun_to) > 0.0) light += i.sun * d / kPi * sunlit(from, scene.sun_to);
+    light += around(i, h.normal);
     Lamp l;
     float all;
     if (pick_lamp(px, h.at, h.normal, l, all)) light += l.colour * all / max(luma(l.colour), 1e-6) / kPi * clear_to(from, l.to, l.far - 0.02);

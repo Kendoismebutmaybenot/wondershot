@@ -128,7 +128,7 @@ static void rt_trace_now(VkCommandBuffer cmd, CmdBound& cb, const NvnState& s, c
             if (memory_read_as_submitted(l.addr, lights.data(), lights.size())) in.lights = lights.data(), in.lights_size = lights.size();
         }
     // (its irradiance cube: known from the lit draws of the frame before, rt_note)
-    in.sky = rt::sky_picture;
+    in.sky = rt::sky_picture.value;
     end_pass(cmd);
     // (noisy for Ray Reconstruction or gathered and smoothed: chosen here, once a frame)
     in.rr = wonder_rr_choose(at.depth, at.width, at.height);
@@ -187,7 +187,7 @@ static void rt_note(const NvnState& s, const DrawArgs& d, const Program& p, cons
     rt::Mesh m;
     if (!rt_mesh_of(s, d, m)) return;
     // (descriptors kept from the draw before: so are the pictures, when it was this program's)
-    static struct { const Program* p = nullptr; bool alone = false; rt::Picture albedo, surface, mask, relief, glow; } last;
+    static struct { const Program* p = nullptr; bool alone = false; rt::Picture albedo, surface, mask, relief, glow, sky; } last;
     if (same_pictures && last.p != &p) return;
     rt::Material x;
     float w[128];
@@ -197,7 +197,6 @@ static void rt_note(const NvnState& s, const DrawArgs& d, const Program& p, cons
     // the material's own pictures, by what they are: the first colour one its albedo, the last of several its roughness,
     // metalness and occlusion
     if (!same_pictures) {
-    if (l.sky != ~0u) rt::sky_picture = rt_picture(rt_view_at(l.sky));
     rt::Picture colour[8], mask, relief;
     int n = 0;
     for (const VkWriteDescriptorSet& wr : dw().writes) {
@@ -218,13 +217,28 @@ static void rt_note(const NvnState& s, const DrawArgs& d, const Program& p, cons
         default: break;
         }
     }
-    last = {&p, n < 2, n ? colour[0] : rt::Picture{}, n > 1 ? colour[n - 1] : rt::Picture{}, mask, relief, {}};
+    last = {&p, n < 2, n ? colour[0] : rt::Picture{}, n > 1 ? colour[n - 1] : rt::Picture{}, mask, relief, {},
+            l.sky != ~0u ? rt_picture(rt_view_at(l.sky)) : rt::Picture{}};
     for (const uint32_t b : l.glow.pictures)   // (the first of its glow's that is a colour, not its shape or its strength)
         if (const rt::Picture g = rt_picture(rt_view_at(b)); !last.glow.view && g.view && g.texture->type == VK_IMAGE_TYPE_2D && !g.texture->cube &&
             g.texture->layers == 1 && g.view != relief.view && (!l.glow.by_w || g.view != last.surface.view))
             last.glow = g;
     }
-    x.albedo = last.albedo, x.surface = last.surface, x.relief = last.relief;
+    x.albedo = last.albedo, x.surface = last.surface, x.relief = last.relief, x.sky = last.sky;
+    if (x.sky.view) rt::sky_picture.note(texture_frame_no(), x.sky);
+    static float environment[224];
+    static uint64_t of = 0, of_frame = ~0ull;
+    static bool there = false;
+    if (const auto& e = s.ubo[1][l.environment]; of != e.addr || of_frame != texture_frame_no()) {
+        of = e.addr, of_frame = texture_frame_no();
+        const size_t n = std::min<size_t>(e.size, sizeof environment);
+        std::memset(environment, 0, sizeof environment);
+        there = e.addr && n >= sizeof(rt::FrameInput::environment) && memory_read_as_submitted(e.addr, environment, n);
+        if (!there) std::memset(environment, 0, sizeof environment);
+    }
+    x.grouped = there;
+    std::memcpy(x.sun, environment + 20, sizeof x.sun);
+    std::memcpy(x.above, environment + 4, sizeof x.above), std::memcpy(x.below, environment + 8, sizeof x.below);
     if (const auto& turn = s.ubo[0][2]; turn.addr && turn.size == 0x270) {
         float t[6];
         bool sane = memory_read_as_submitted(turn.addr, t, sizeof t);
@@ -236,13 +250,6 @@ static void rt_note(const NvnState& s, const DrawArgs& d, const Program& p, cons
     for (float& v : x.tint)
         if (!(v >= 0 && v < 64)) v = 0.5f;
     if (l.glow.any) {
-        static float environment[224];
-        static uint64_t of = 0, of_frame = ~0ull;
-        if (const auto& e = s.ubo[1][l.environment]; of != e.addr || of_frame != texture_frame_no()) {
-            of = e.addr, of_frame = texture_frame_no();
-            if (!e.addr || e.size < sizeof environment || !memory_read_as_submitted(e.addr, environment, sizeof environment))
-                std::memset(environment, 0, sizeof environment);
-        }
         x.glow_map = last.glow, x.glow_by_w = l.glow.by_w;
         for (int i = 0; i < 3; i++) {
             // (a colour that runs to its edge: mostly its middle's)

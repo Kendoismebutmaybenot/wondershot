@@ -168,7 +168,7 @@ def main():
     assert now[1] in place and then[1] in place, "the depths kept and compared are of the surface's real place: %s, %s" % (now[1], then[1])
     # The material is found, and the history tagged, by what the range of indices does not change
     assert "s.materials[m.kin()] = x;" in scene and "const uint64_t stable = mix(twin ? owner : d.kin, " in scene
-    assert re.search(r"find\(d\.owner\);\s*\n.*find\(d\.shape\);\s*\n.*find\(d\.kin\);", scene), "owner, shape, then kin"
+    assert re.search(r"known\(d\.owner\);\s*\n.*known\(d\.shape\);(?s:.*?)known\(d\.kin\);", scene), "owner, shape, then kin"
     mesh = (
         "static uint32_t word(float f) { uint32_t w; std::memcpy(&w, &f, 4); return w; }\n"
         + function(scene, "uint64_t mix(uint64_t h, uint64_t v) {").replace("uint64_t mix", "static uint64_t mix")

@@ -1,4 +1,4 @@
-// wrt_geometry.comp sha256 900687845538440f5b2e26eef83ca07a823111859dba2238f50e2884c556de80; wrt_common.glsl c072fb77f7c88fc1; wrt_hit.glsl 18beae268be0a393 (scripts/shaders.py wonder: glslangValidator -V --target-env vulkan1.2 --vn WRT_GEOMETRY_COMP_SPV)
+// wrt_geometry.comp sha256 900687845538440f5b2e26eef83ca07a823111859dba2238f50e2884c556de80; wrt_common.glsl 12a0e248906a5dfb; wrt_hit.glsl 0cc4c695cbb4c403 (scripts/shaders.py wonder: glslangValidator -V --target-env vulkan1.2 --vn WRT_GEOMETRY_COMP_SPV)
 	// 1116.6.0
 	 #pragma once
 const uint32_t WRT_GEOMETRY_COMP_SPV[] = {

@@ -89,6 +89,12 @@ says why, and everything else is as before.
 - **The sun is a painter's.** It often runs along the playfield or comes from behind it, and the scenery is flat layers, each
   lit for itself. The sun's rays keep its way across with a least slant in depth, and a shadow fades out with the way to what
   casts it. The game's own shadow map (a light nearly along the view, for backdrops far behind) stays, and the two multiply.
+- **Light in groups.** Terrain, characters, objects and backdrops each have an irradiance cube and a sun's colour of their own. What
+  a ray hits is lit by its own group's (`around` in `wrt_hit.glsl`, `wonder_rt_light.h`). One cube for all, the last one drawn,
+  made the bounced light jump as soon as something scrolled out of view and another group was drawn last. What has no known
+  material takes the frame's first.
+- **Terrain is culled by its indices.** As the camera pans, a piece is drawn with another range of one index buffer all its pieces
+  share. A range not lit yet takes the material of the piece it lies over (`rt_light::Pieces`).
 - **Reflections and occlusion reach a few blocks.** Beyond that the game's own cubes and picture hold.
 - **Occlusion everywhere.** About half of the lit programs have no occlusion of their own. In those the patch puts it on the light
   from the sky and the ground, the irradiance and the glossy cube (`Found.around`).
@@ -119,5 +125,5 @@ holds it, or it is off) is kept in memory (`rt::code_keep`, `vk_rt_lit.cpp`), on
 
 `tests/test_wonder_rt_patch.py` (the light in small lit programs of our own, checked by spirv-val), `test_wonder_rt_shapes.py` (bending
 vertex programs and glows, the same way), `test_wonder_rt_options.py`,
-`test_wonder_rt_menu.py`, `test_wonder_rt_history.py` (the depth history is kept by, and how evenly rays spread); `python -I scripts/shaders.py wonder --check` holds the compiled passes to their sources.
+`test_wonder_rt_menu.py`, `test_wonder_rt_history.py` (the depth history is kept by, and how evenly rays spread), `test_wonder_rt_light.py` (each group of the scene keeps its own light); `python -I scripts/shaders.py wonder --check` holds the compiled passes to their sources.
 Never put a game shader, or anything made from one, into a test.

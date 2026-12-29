@@ -20,6 +20,7 @@
 #include "vk_shader.h"
 #include "vk_texture.h"
 #include "wonder_camera.h"
+#include "wonder_rt_light.h"
 
 namespace mkwvk {
 struct RrFrame;        // (vk_temporal.h)
@@ -91,6 +92,9 @@ struct Material {
     float uv[6]{1, 0, 0, 1, 0, 0};         // (its uv's turn and place: columns)
     Picture albedo, alpha, surface, glow_map, relief;
     bool glow_by_w = false;                // (its glow is as strong as the surface texture's w)
+    Picture sky;                           // (the light its group of the scene stands in: its irradiance cube, its sun's colour,
+    float sun[3]{}, above[3]{}, below[3]{};   // and the light from the sky and from the ground)
+    bool grouped = false;                  // (those colours are known)
 };
 /// A draw of the depth prepass into target: what the rays meet this frame
 void scene_draw(const Texture* target, const Mesh& m);
@@ -120,7 +124,7 @@ struct SceneBlock {
     uint32_t ao_rays, gi_rays, refl_rays, light_rays;
     float ao_reach, gi_reach, sun_spread, sun_reach;
     float bounce, strength, layers, whole;
-    float sun_to[3]; uint32_t sky;
+    float sun_to[3]; uint32_t sky;     // (sky: the first cube is there)
     float sun[3]; uint32_t rr;         // (1: rays left noisy for DLSS Ray Reconstruction)
     float above[3]; uint32_t spare4;
     float below[3]; uint32_t spare5;
@@ -153,8 +157,8 @@ void rr_motion(VkCommandBuffer cmd, const TemporalImage& depth, const TemporalIm
 /// Before the first blended draw into a noisy frame's scene: whether its colour is still to be kept, and keeping it (outside a pass)
 bool opaque_wanted(const Texture* depth, const Texture* color);
 void keep_opaque(VkCommandBuffer cmd, const Texture* color);
-/// The lit programs' irradiance cube, as the last of them had it
-inline Picture sky_picture;
+/// The irradiance cube of the frame's first lit draw, whose light stands for what has no known material
+inline rt_light::FirstOf<Picture> sky_picture;
 /// (RX_VK_RT_VIEW) Which picture of the traced light to show in the scene's place, 0 none; and it drawn over the scene, once a frame
 int view();
 void show(VkCommandBuffer cmd, Texture* scene);

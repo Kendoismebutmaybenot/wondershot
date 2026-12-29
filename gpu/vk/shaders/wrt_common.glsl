@@ -28,6 +28,8 @@ struct Instance {
     uint surface, relief;       // (surface: roughness, metalness and occlusion, a texture; relief: its normal map)
     vec2 uv_u, uv_v, uv_at;     // (its uv: u * uv_u + v * uv_v + uv_at)
     uint history_tag; float before_push;
+    vec3 sun; uint sky;         // the light its group of the scene stands in: the sun's colour, its irradiance cube (kNoTexture: none),
+    vec3 above, below;          // the light from the sky and from the ground
 };
 layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Instances { Instance v[]; };
 
@@ -42,8 +44,8 @@ layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Sce
     uint ao_rays, gi_rays, refl_rays, light_rays;
     float ao_reach, gi_reach, sun_spread, sun_reach;
     float bounce, strength, layers, whole;   // (whole: 1 for a place seen from above, whose walls keep the sun out from behind too; strength: 1 the light as it is, more for deeper shade and clearer reflections; layers: how near the layers shade each other, 0 not: wrt_trace.comp)
-    vec3 sun_to; uint sky;      // towards the sun; whether the game's irradiance cube is there
-    vec3 sun; uint rr;          // the sun's colour; 1: rays left noisy for DLSS Ray Reconstruction (wonder_rr.h)
+    vec3 sun_to; uint sky;      // towards the sun; whether the first group's irradiance cube is there
+    vec3 sun; uint rr;          // the first group's sun's colour; 1: rays left noisy for DLSS Ray Reconstruction (wonder_rr.h)
     vec3 above; uint spare4;    // the game's light from the sky and from the ground
     vec3 below; uint spare5;
 } ;
