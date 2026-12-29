@@ -48,6 +48,14 @@ The Linux preview still needs gameplay, internet multiplayer and HDR display tes
 
 ## Updates
 
+For Batocera or EmulationStation, keep your existing AppImage name and game path. This example uses a renamed AppImage.
+
+```sh
+exec ./smbw-recomp.AppImage --play --update --out "/userdata/roms/ports/Super Mario Bros. Wonder (Switch 2 Edition)/smbw-recomp"
+```
+
+The update window closes when the game starts. Confirm **Skip update** twice to skip before installation. Without a display, progress goes to the terminal. Use **Users** on HOME to select a user, or append `--profile` followed by the ID shown there. Use `default` for your original saves.
+
 Extract the Linux ZIP first or use the standalone AppImage. Keep the AppImage in a writable folder you own. The desktop interface checks GitHub for newer releases, including alphas. Open **Update** in the HOME dock. Choose **Update Builder & Game** when both are older, or the single available action. **Advanced** lets you update either one separately. Close the game before rebuilding and keep your original game files available. Under RecompLauncher use its update controls.
 
 The desktop Builder verifies the AppImage against the release size and SHA-256. A combined update replaces the image, reopens the Builder and resumes the incremental build only for the selected installation and version. The local ticket expires in two hours and can only be used once. If only the game build fails, use **Retry game update**. Play stays a separate action.

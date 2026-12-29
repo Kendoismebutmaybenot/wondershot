@@ -41,7 +41,7 @@ PCS_LINES(kControls, {"controls_player"}, {"keyboard_player"}, {"player_controll
           {"compact_menu_key"});
 PCS_LINES(kSystem, {"game_language"}, {"menu_language"}, {"menu_size"}, {"#pcs_online"},
           {"wonder_online_enabled"}, {"wonder_playing_as"}, {"wonder_edit_profile"}, {"wonder_online_direct"}, {"wonder_online_status"},
-          {"#pcs_nfc"}, {"nfc_choose_folder"}, {"nfc_reset_folder"}, {"nfc_tag"}, {"tap_tag"}, {"remove_tag"}, {"scan_tag"}, {"#pcs_session"}, {"show_startup_splash"}, {"restart"}, {"quit"});
+          {"#pcs_nfc"}, {"nfc_choose_folder"}, {"nfc_reset_folder"}, {"nfc_tag"}, {"tap_tag"}, {"remove_tag"}, {"scan_tag"}, {"#pcs_session"}, {"show_startup_splash"}, {"user_choice"}, {"user_switch"}, {"user_add"}, {"restart"}, {"quit"});
 PCS_LINES(kCheats, {"yoshi_nabbit_damage"}, {"wonder_99_lives"}, {"wonder_invincibility"}, {"wonder_moon_jump"},
           {"wonder_double_movement_speed"}, {"wonder_super_speed_factor"}, {"wonder_duplicate_characters"});
 PCS_LINES(kCharacter, {"#skins"}, {"skin_mario"}, {"skin_luigi"}, {"skin_peach"}, {"skin_daisy"}, {"skin_rosalina"}, {"skin_duplicates"},

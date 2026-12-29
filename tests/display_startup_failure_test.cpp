@@ -122,6 +122,7 @@ static void WaitForSingleObject(HANDLE h, unsigned timeout) {
 static void load_longshot_env() {}
 static void hos_profiling_env() {}
 void hos_gpu_pages_env() {}   // (host/mark_bitmap.c)
+[[maybe_unused]] static int profiles_command(int, char**) { return -1; }   // (the Builders' users commands)
 static void hos_game_layout() {}   // (host/game_layout.c: the game folder's cache/ and logs/)
 static void hos_options_choose(int, char**) {}   // (host/options_path.c: the settings file, in the user folder)
 static void driver_cache_room() {}   // (host/hos_main.c: the drivers' shader caches' size, #2033)

@@ -5,7 +5,9 @@
    guest main thread, run every module's DT_INIT in rtld's order (the SDK crt's _init: TLS registration with musl,
    then the module's constructors), then nninitStartup and nnMain.
 
-   Usage: <game>.exe [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most]
+   Usage: <game>.exe [image.bin] [--romfs <dir>] [--user <dir>] [--profile <id>] [--trace] [--prepare-shaders]
+                     [--compile-shaders all|most]
+          <game>.exe [--user <dir>] --profiles <command> (the Builders' local users, host/wonder_profiles.h)
    Environment: HOS_TRACE=1 (log HLE calls), HOS_MEMORY_MB (memory the game is told it has),
                 HOS_NVN_CONTINUE=1 (go on past nvnBootstrapLoader). */
 #include "hos.h"
@@ -20,6 +22,10 @@
 #include "oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
 #include "game_layout.h"
 #include "options_path.h"
+#include "wonder_profiles.h"
+#ifdef WONDER_WITH_ONLINE
+#include "wonder_online/online_ui.h"
+#endif
 #include "romfs.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
@@ -449,6 +455,9 @@ static const char *saves_dir(const char *beside) {
         if (h == INVALID_HANDLE_VALUE) return dir;
         do {
             if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..") || (move && kept)) continue;
+            /* (the identity is read from the game folder's user/online, the working folder's: moved away, the next start
+               made a new one, and the one after that took the old place for the saves again) */
+            if (!strcmp(fd.cFileName, "online")) continue;
             char from[MAX_PATH], to[MAX_PATH];
             snprintf(from, sizeof from, "%s" SEP_S "%s", beside, fd.cFileName);
             snprintf(to, sizeof to, "%s" SEP_S "%s", dir, fd.cFileName);
@@ -2447,6 +2456,35 @@ static void mount_nup(const char *image) {
     }
 }
 
+/* `<game> [--user <dir>] --profiles <command>`: the Builders' local users (host/wonder_profiles.h), in the user folder a
+   start with nothing uses. -1 when the command line asks for none */
+static int profiles_command(int argc, char **argv) {
+    const char *user = NULL;
+    int at = 0;
+    for (int i = 1; i < argc && !at; i++) {
+        if (!strcmp(argv[i], "--user") && i + 1 < argc) user = argv[++i];
+        else if (!strcmp(argv[i], "--profiles")) at = i;
+    }
+    if (!at) return -1;
+    static char beside[MAX_PATH];
+    char dir[MAX_PATH];
+    const DWORD len = hos_game_path_a(dir, MAX_PATH);
+    char *slash = len ? strrchr(dir, SEP) : NULL;
+    if (slash) {
+        *slash = 0;
+        SetCurrentDirectoryA(dir);   /* (the first user's identity is in user/online of the game folder) */
+        snprintf(beside, MAX_PATH, "%s" SEP_S "user", dir);
+        if (!user) {
+#ifndef _WIN32
+            user = env_on("RECOMPLAUNCHER") ? beside : saves_dir(beside);
+#else
+            user = beside;
+#endif
+        }
+    }
+    return hos_profiles_command(user ? user : "user", argc - at - 1, argv + at + 1, stdout);
+}
+
 static void driver_env_log(void) {
     if (driver_env_said[0]) hos_log("%s", driver_env_said);
 }
@@ -2489,11 +2527,16 @@ int main(int argc, char **argv) {
 #else
 static int game_main(int argc, char **argv) {
 #endif
+    unsigned long restarted_from = 0;   /* (the process this start is a restart of: host/wonder_profiles.c) */
 #ifdef _WIN32
     {   /* (longshot) the crash window's helper of this run (host/hos_crash_dialog.c): first, so it starts nothing of the game */
         int hos_crash_helper_main(int argc, char **argv);
         const int helper = hos_crash_helper_main(argc, argv);
         if (helper >= 0) return helper;
+    }
+    {   /* (a Builder's users command: no game, no log moved on) */
+        const int users = profiles_command(argc, argv);
+        if (users >= 0) return users;
     }
     hos_console_start();   /* (Wondershot: the terminal that started the game, if there is one; none otherwise: host/hos_console.c) */
 #ifdef TRACY_ENABLE
@@ -2535,6 +2578,7 @@ static int game_main(int argc, char **argv) {
                it exits, so wait for it (up to 10 s) before the log moves to .1, or the move fails and its log is overwritten) */
             const char *of = getenv("HOS_RESTART_OF");
             if (of && *of) {
+                restarted_from = strtoul(of, NULL, 10);
                 HANDLE before = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)strtoul(of, NULL, 10));
                 if (before) WaitForSingleObject(before, 10000), CloseHandle(before);
                 SetEnvironmentVariableA("HOS_RESTART_OF", NULL);   /* (not passed on: a later restart sets its own) */
@@ -2659,10 +2703,12 @@ static int game_main(int argc, char **argv) {
 #endif
         }
     int romfs_given = 0;   /* (--romfs: that folder, whatever the game folder holds) */
+    const char *profile = NULL;   /* (--profile: the local user, host/wonder_profiles.c) */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) hos_romfs_dir = argv[++i], romfs_given = 1;
         else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;   /* (taken above) */
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) hos_user_dir = argv[++i];
+        else if (!strcmp(argv[i], "--profile") && i + 1 < argc) profile = argv[++i];
         else if (!strcmp(argv[i], "--trace")) hos_trace = 1;
         else if (!strcmp(argv[i], "--prepare-shaders")) {   /* (longshot) a build's last step: no game */
 #ifdef _WIN32
@@ -2711,7 +2757,7 @@ static int game_main(int argc, char **argv) {
         }
     }
     if (!image) {
-        fprintf(stderr, "usage: %s [image.bin] [--romfs <dir>] [--user <dir>] [--trace] [--prepare-shaders] [--compile-shaders all|most]\n",
+        fprintf(stderr, "usage: %s [image.bin] [--romfs <dir>] [--user <dir>] [--profile <id>] [--trace] [--prepare-shaders] [--compile-shaders all|most]\n",
                 argv[0]);
         return 2;
     }
@@ -2723,6 +2769,22 @@ static int game_main(int argc, char **argv) {
     if (!hos_user_dir) hos_user_dir = "user";
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);
+#ifndef _WIN32
+    restarted_from = (unsigned long)getpid();   /* (a restart is an exec: the same process) */
+#endif
+    if (!hos_profiles_start(hos_user_dir, profile, restarted_from)) {   /* (before anything reads the user's identity or saves) */
+        hos_log("users: %s", hos_profiles_error());
+        hos_log_flush();
+#ifdef _WIN32
+        MessageBoxA(NULL, hos_profiles_error(), "Wondershot", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+#endif
+        void hos_crash_clean_end(void);
+        hos_crash_clean_end();
+        return 4;
+    }
+#ifdef WONDER_WITH_ONLINE
+    wonder_profile_save_uid();   /* (read now, under the user's lock: it stays this run's identity) */
+#endif
     hos_options_carry();   /* (a game folder's settings from before into the user folder, once: host/options_path.c) */
     if (!romfs_given) mount_nup(image);
     if (!reserve_guest()) {
@@ -2980,6 +3042,10 @@ int main(int argc, char **argv) {
         int wonder_avatar_helper_main(int, char **);
         int helper = wonder_avatar_helper_main(argc, argv);
         if (helper >= 0) return helper;
+    }
+    {
+        const int users = profiles_command(argc, argv);
+        if (users >= 0) return users;
     }
     {   /* (longshot) the crash window's helper of this run (host/hos_crash_dialog.c): first, so it starts nothing of the game */
         int hos_crash_helper_main(int argc, char **argv);

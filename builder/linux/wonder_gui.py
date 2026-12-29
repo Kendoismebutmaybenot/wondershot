@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QFrame, QVBoxLayou
                                QDialog, QComboBox)
 
 from wonder_pad import Pads, Picker
+from wonder_users import UsersDialog
 from wonder_home import BuildTrack, Cues, DockAction, Tile, MenuMotion
 
 STYLE = """
@@ -276,6 +277,8 @@ class Builder(QWidget):
         banner.addStretch()
         self.alert = button(banner, "", lambda: self.show_setup("update"))
         self.alert.hide()
+        self.users_button = button(banner, "Users", self.show_users)
+        self.users_button.hide()
         self.preferences = button(banner, "Settings", lambda: self.show_setup("settings"))
         self.home_button = button(banner, "‹  Back", self.go_back)
         self.history = []
@@ -589,6 +592,7 @@ class Builder(QWidget):
         self.page_entry = None if returning else focus
         self.pages.setCurrentWidget(page)
         self.preferences.setVisible(page is self.home)
+        self.users_button.setVisible(page is self.home and self.has_install())
         self.pads.blocked = True
         self.motion.enter(page)
         if page is not self.home:
@@ -968,6 +972,7 @@ class Builder(QWidget):
         installed = self.has_install()
         self.installed.setVisible(installed)
         self.missing.setVisible(not installed)
+        self.users_button.setVisible(installed and self.pages.currentWidget() is self.home)
         self.settings_action.setEnabled(installed)
         self.tiles[3].set_caption("Installed" if installed else "Build first")
         if installed:
@@ -1343,10 +1348,25 @@ class Builder(QWidget):
         if self.game:
             self.check(self.game)
 
-    def play(self, settings=False):
-        import subprocess
+    @staticmethod
+    def game_env():
         env = {k: v for k, v in os.environ.items() if k not in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "LONGSHOT_TOOLS", "WONDERSHOT_TOOLS")}
         env["LONGSHOT_NO_UPDATE_CHECK"] = "1"
+        return env
+
+    def show_users(self):
+        if self.busy or not self.has_install():
+            return
+        dialog = UsersDialog(self, self.folder, self.game_env())
+        dialog.exec()
+        dialog.deleteLater()
+
+    def play(self, settings=False):
+        import subprocess
+        if not self.launcher.recover(self.folder):
+            QMessageBox.warning(self, "Could not start Wondershot", "The interrupted update could not be restored.")
+            return
+        env = self.game_env()
         if settings:
             env["WONDER_MENU_AT_START"] = "1"
         try:

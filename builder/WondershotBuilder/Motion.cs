@@ -169,7 +169,7 @@ static class Prompt
         var dialog = new Window
         {
             Title = title, Owner = owner, ShowInTaskbar = false, ResizeMode = ResizeMode.NoResize,
-            Background = new SolidColorBrush(Color.FromRgb(45,45,48)), Content = panel, Width = Math.Min(500, owner.ActualWidth),
+            Background = (Brush)owner.FindResource("WindowBrush"), Content = panel, Width = Math.Min(500, owner.ActualWidth),
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         Button Add(string label, MessageBoxResult value)

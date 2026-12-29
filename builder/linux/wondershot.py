@@ -123,7 +123,7 @@ def reconstruct(image, patch, candidate, tag, size, expected):
             os.fsync(out.fileno())
 
 
-def install(image, update, progress=lambda percent: None):
+def install(image, update, progress=lambda percent: None, phase=lambda name, size=0: None):
     """Replace just this AppImage after verification, with atomic full-image fallback."""
     tag, url, size, digest, *delta = update
     print(f"Downloading Wondershot {tag} for Linux…", flush=True)
@@ -135,14 +135,18 @@ def install(image, update, progress=lambda percent: None):
         if delta:
             try:
                 patch = Path(tmp) / "update"
+                phase("download", delta[0][1])
                 download(patch, delta[0], progress)
+                phase("extract")
                 start = time.perf_counter()
                 reconstruct(image, patch, candidate, tag, size, digest)
                 print(f"AppImage verification and assembly {time.perf_counter() - start:.3f}s", flush=True)
             except (ValueError, TypeError, OSError, KeyError, OverflowError, http.client.HTTPException):
                 candidate.unlink(missing_ok=True)
         if not candidate.exists():
+            phase("download", size)
             download(candidate, (url, size, digest), progress)
+        phase("verify")
         start = time.perf_counter()
         with candidate.open("rb") as f:
             if f.read(11) != b"\x7fELF\x02\x01\x01\x00AI\x02":
@@ -150,6 +154,7 @@ def install(image, update, progress=lambda percent: None):
         candidate.chmod((original.st_mode & 0o755) | 0o700)
         if not os.path.samestat(original, image.stat()):
             raise ValueError("Another process updated the AppImage")
+        phase("install")
         os.replace(candidate, image)
         print(f"AppImage replacement {time.perf_counter() - start:.3f}s", flush=True)
         start = time.perf_counter()
@@ -270,7 +275,8 @@ def relink(folder, game=None, check_only=False):
     return not failed, ""
 
 
-def rebuild_args(folder, have, *, include_fsr4=False):
+def pending(folder, have):
+    """The install's version file, when this Builder is newer than the install and can rebuild it; else None"""
     try:
         lines = (folder / "wondershot_version.txt").read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
@@ -279,6 +285,14 @@ def rebuild_args(folder, have, *, include_fsr4=False):
     version, mode = data.get("version", ""), data.get("files", "")
     if not (builder.BUILDER_TAG.fullmatch(version) and builder.newer(have, version) and mode in ("copy", "link", "direct")):
         return None
+    return data
+
+
+def rebuild_args(folder, have, *, include_fsr4=False):
+    data = pending(folder, have)
+    if not data:
+        return None
+    mode = data["files"]
     game = Path(data.get("game", ""))
     if mode == "direct" and data.get("game") and not game.is_absolute():
         game = folder / game   # (a .nup inside the install folder is named from it, wherever the folder is now)
@@ -295,6 +309,8 @@ def rebuild_args(folder, have, *, include_fsr4=False):
 
 
 def play(folder):
+    if not recover(folder):
+        raise SystemExit(1)
     if not all((folder / f).is_file() for f in ("wonder", "wonder_vk.so", "image.bin", "libSDL2-2.0.so.0")):
         raise SystemExit(f"No complete Wondershot build in {folder}. Run with --game first.")
     os.chdir(folder)
@@ -304,12 +320,49 @@ def play(folder):
     os.execv("./wonder", ["./wonder"])
 
 
+def build_command(a, folder, game, mode):
+    cmd = [sys.executable, "-I", "-B", "-u", str(ROOT / "nx2/make_wonder.py"), "--game", str(game),
+           "--out", str(folder), "--jobs", str(a.jobs), "--game-files", mode]
+    if a.enable_linux_fsr4:
+        cmd.append("--enable-linux-fsr4")
+    if a.accept_nvidia_license:
+        cmd.append("--accept-nvidia-license")
+    if a.work:
+        cmd.extend(["--work", str(a.work.resolve())])
+    return cmd
+
+
+def desktop():
+    return bool(os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY") or os.getenv("QT_QPA_PLATFORM"))
+
+
+def recover(folder):
+    """An install an update was stopped in the middle of is put back before anything reads it. False when it could not be"""
+    if not os.path.lexists(folder / ".wondershot-game.rollback"):
+        return True
+    try:
+        builder.recover_install(str(folder), builder.GAME_OUTPUTS, "game")
+    except SystemExit:
+        return False   # (fail() has said why, as its @@error line)
+    except OSError as exc:
+        print(f"The game could not be restored after an interrupted update ({exc}).", file=sys.stderr)
+        return False
+    return True
+
+
+def profile_id(value):
+    if not re.fullmatch(r"default|[0-9a-f]{16}", value):
+        raise argparse.ArgumentTypeError("Invalid Wondershot profile ID")
+    return value
+
+
 def main():
     ap = argparse.ArgumentParser(prog=ASSET, description=__doc__)
     action = ap.add_mutually_exclusive_group()
     action.add_argument("--game", type=Path, help="Build from a .nup or extracted game directory")
     action.add_argument("--play", action="store_true", help="Play the game in --out")
     ap.add_argument("--out", type=Path, default=DEFAULT, help="Game folder (default ~/Games/Wondershot)")
+    ap.add_argument("--profile", type=profile_id, help="Play as this Wondershot user ID")
     ap.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     ap.add_argument("--check", action="store_true", help="Check the dump without building")
     ap.add_argument("--update", action="store_true", help="Install a newer Builder release first, if there is one")
@@ -325,6 +378,8 @@ def main():
                          "without it the only copy inside --out)")
     ap.add_argument("--check-relink", action="store_true", help="only say whether --relink would work")
     a = ap.parse_args()
+    if a.profile:
+        os.environ["WONDERSHOT_PROFILE"] = a.profile   # (inherited by the game, and by a restart after an update)
     folder = a.out.expanduser().resolve()
     if a.relink or a.check_relink:
         if a.relink and a.check_relink:
@@ -339,7 +394,7 @@ def main():
         ap.error("--update cannot be combined with --no-update or --check")
     updates = (os.environ.get("RECOMPLAUNCHER") != "1" and not a.no_update and not a.check
                and builder.BUILDER_TAG.fullmatch(have))
-    if not a.game and not a.play and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY") or os.getenv("QT_QPA_PLATFORM")):
+    if not a.game and not a.play and desktop():
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import wonder_gui
         return wonder_gui.run(sys.modules[__name__], a, have, updates)
@@ -347,6 +402,18 @@ def main():
         # A desktop resume must never fall through to the command-line play path.
         print("Reopen the Builder on the desktop to finish updating the game.", file=sys.stderr)
         return 1
+    if not a.game and not a.check and not recover(folder):
+        return 1
+    # A front end shows nothing while --play updates: a progress window does, where there is a desktop for it
+    if a.play and updates and desktop() and (a.update or pending(folder, have)):
+        import importlib
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            ui = importlib.import_module("wonder_update_ui")
+            if ui.available():
+                return ui.run(sys.modules[__name__], a, folder, have, updates)
+        except ImportError as exc:
+            print(f"No progress window ({exc}).", file=sys.stderr)
     if a.update:
         update_now(have)
     resume = not a.game and (a.play or (folder / "wondershot_version.txt").is_file())
@@ -375,14 +442,7 @@ def main():
             if any(p.name not in ("build-workspace", "build.log") and not (direct and (p == game or p in game.parents))
                    for p in folder.iterdir()):
                 ap.error("Choose an empty folder or an existing Wondershot build")
-    cmd = [sys.executable, "-I", "-B", "-u", str(ROOT / "nx2/make_wonder.py"), "--game", str(game),
-           "--out", str(folder), "--jobs", str(a.jobs), "--game-files", a.game_files]
-    if a.enable_linux_fsr4:
-        cmd.append("--enable-linux-fsr4")
-    if a.accept_nvidia_license:
-        cmd.append("--accept-nvidia-license")
-    if a.work:
-        cmd.extend(["--work", str(a.work.resolve())])
+    cmd = build_command(a, folder, game, a.game_files)
     if a.check:
         checked = subprocess.run(cmd + ["--check"], stdout=subprocess.PIPE, text=True)
         print(checked.stdout, end="")

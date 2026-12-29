@@ -3,8 +3,20 @@ set -eu
 base=$(dirname "$(readlink -f "$0")")
 export LONGSHOT_TOOLS="$base/usr/share/longshot"
 export WONDERSHOT_TOOLS="$LONGSHOT_TOOLS"
+# (--cli --play --update is the Linux builder's own flow, the window or plain lines: make_wonder.py has no --update)
 if [ "${1:-}" = "--cli" ]; then
     shift
+    play=no
+    update=no
+    for arg do
+        case "$arg" in
+            --play) play=yes ;;
+            --update) update=yes ;;
+        esac
+    done
+    if [ "$play" = yes ] && [ "$update" = yes ]; then
+        exec "$base/usr/python/bin/python3.12" -I -B -u "$LONGSHOT_TOOLS/builder/linux/wondershot.py" "$@"
+    fi
     exec "$base/usr/python/bin/python3.12" -I -B -u "$LONGSHOT_TOOLS/nx2/make_wonder.py" "$@"
 fi
 exec "$base/usr/python/bin/python3.12" -I -B "$LONGSHOT_TOOLS/builder/linux/wondershot.py" "$@"

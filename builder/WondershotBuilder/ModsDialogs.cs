@@ -12,18 +12,20 @@ sealed class PadKeyboard : Window
     string text;
     string? result;
     const int Limit = 60;
+    readonly string done;
 
-    internal static string? Ask(Window owner, string title, string start)
+    internal static string? Ask(Window owner, string title, string start, string done = "Search")
     {
-        var keyboard = new PadKeyboard(owner, title, start);
+        var keyboard = new PadKeyboard(owner, title, start, done);
         var opener = Keyboard.FocusedElement;
         keyboard.ShowDialog();
         opener?.Focus();
         return keyboard.result;
     }
 
-    PadKeyboard(Window owner, string title, string start)
+    PadKeyboard(Window owner, string title, string start, string done)
     {
+        this.done = done;
         text = start;
         Owner = owner;
         Title = title;
@@ -32,7 +34,7 @@ sealed class PadKeyboard : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Width = Math.Min(owner.ActualWidth, 560);
         SizeToContent = SizeToContent.Height;
-        Background = new SolidColorBrush(Color.FromRgb(45, 45, 48));
+        Background = (Brush)owner.FindResource("WindowBrush");
         var panel = new StackPanel { Margin = new Thickness(18) };
         panel.Children.Add(typed);
         Button? first = null;
@@ -51,7 +53,7 @@ sealed class PadKeyboard : Window
         bottom.Children.Add(Make("Space", () => Add(" ")));
         bottom.Children.Add(Make("Delete", Delete));
         bottom.Children.Add(Make("Clear", () => { text = ""; Show(); }));
-        bottom.Children.Add(Make("Search", () => { result = text; Close(); }));
+        bottom.Children.Add(Make(done, () => { result = text; Close(); }));
         panel.Children.Add(bottom);
         Content = panel;
         PreviewTextInput += (_, e) => { Add(e.Text); e.Handled = true; };
@@ -92,7 +94,7 @@ sealed class PadKeyboard : Window
         Show();
     }
 
-    new void Show() => typed.Text = text.Length == 0 ? "Type to search" : text;
+    new void Show() => typed.Text = text.Length == 0 ? done == "Search" ? "Type to search" : "Type a name" : text;
 }
 
 /// A mod's pictures, large: left and right, and Close.

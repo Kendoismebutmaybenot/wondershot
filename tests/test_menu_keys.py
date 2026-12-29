@@ -196,6 +196,7 @@ static void refresh_monitors() {}  // Monitor discovery is covered by test_fulls
 static bool can_outputs() { return false; }
 static bool can_monitors() { return false; }
 static void refresh_nfc() {}
+static void refresh_users(bool = false) {}
 static void remember_tab_selection(int) {}
 // TX_MENU_SHORTCUT
 

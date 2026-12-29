@@ -144,6 +144,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "ultrawide": "&opts.ultrawide",
     "ultrawide_menus": "&opts.wide_menus",
     "upscaling": "&opts.upscale",
+    "user_choice": "&users_choice",
     "version_and_hardware_at_every_level": "&opts.fps_version_always",
     "vibration": "&opts.vibration",
     "volume": "&opts.volume",

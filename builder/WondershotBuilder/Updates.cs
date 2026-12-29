@@ -11,6 +11,45 @@ public partial class MainWindow
     sealed record UpdatePlan(string Builder, string Target, string Install, string Previous,
         string Source, string Mode, string Work, bool Dlss, DateTime Created, bool Fsr4Sdk240 = false, bool XessSdk20268 = false);
     UpdatePlan? currentUpdate, waiting;
+
+    internal static bool IsNewer(string tag, string have) => Newer(tag, have);
+    internal static string InstalledAppVersion() => AppVersion();
+
+    static Settings? SavedSettings()
+    {
+        try
+        {
+            var path = File.Exists(SettingsPath) ? SettingsPath : LegacySettingsPath;
+            return File.Exists(path) ? JsonSerializer.Deserialize<Settings>(File.ReadAllText(path)) : null;
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// The folder and workspace the Builder's window uses, for --play without a window
+    internal static string SavedInstallFolder() =>
+        SavedSettings()?.Out is { } saved && !string.IsNullOrWhiteSpace(saved) ? saved
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Games", "Wondershot");
+
+    internal static string SavedWorkspace(string install) =>
+        Path.Combine(SavedSettings()?.PortableWorkspace ?? true ? install : AppContext.BaseDirectory, WorkspaceDirectory);
+
+    /// The resume ticket when it is a --play's. A window's update plan is left where it is for the window
+    internal static PlayPlan? TakePlayPlan()
+    {
+        var token = Environment.GetEnvironmentVariable("WONDER_UPDATE_TICKET");
+        if (Managed || !Guid.TryParseExact(token, "N", out _)) return null;
+        try
+        {
+            var file = Path.Combine(AppContext.BaseDirectory, ".resume-" + token);
+            if (!File.Exists(file) || new FileInfo(file).Length > 65536) return null;
+            var plan = JsonSerializer.Deserialize<PlayPlan>(File.ReadAllBytes(file));
+            if (plan is not { Play: true }) return null;
+            File.Delete(file);
+            Environment.SetEnvironmentVariable("WONDER_UPDATE_TICKET", null);
+            return plan.Created <= DateTime.UtcNow && DateTime.UtcNow - plan.Created < TimeSpan.FromHours(2) ? plan : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
     bool checkFailed;
     static bool Managed => Environment.GetEnvironmentVariable("RECOMPLAUNCHER") == "1";
 

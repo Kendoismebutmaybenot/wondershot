@@ -70,6 +70,23 @@ class ShippedManifestTests(unittest.TestCase):
     def setUp(self):
         self.manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
 
+    def test_profile_appended_to_manifest_start(self):
+        # RecompLauncher appends the player's launch options after the manifest args.
+        with tempfile.TemporaryDirectory() as folder:
+            args = [a.replace("{data}", folder) for a in self.manifest["start"]["args"][1:]]
+            for profile in ("default", "0123456789abcdef", "../default", "", "unregistered name"):
+                with self.subTest(profile=profile), patch.object(wonder, "LINUX", False), \
+                        patch.object(wonder, "playable", return_value=True), \
+                        patch("sys.argv", ["make_wonder.py", *args, "--profile", profile]), \
+                        patch.object(wonder.subprocess, "call", return_value=0) as play:
+                    if profile in ("default", "0123456789abcdef"):
+                        self.assertEqual(wonder.main(), 0)
+                        self.assertEqual(play.call_args.kwargs["env"]["WONDERSHOT_PROFILE"], profile)
+                    else:
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                            wonder.main()
+                        play.assert_not_called()
+
     def test_settings_write_wondershot_ini_choices_and_defaults(self):
         manifest = self.manifest
         self.assertEqual(manifest["repo"], "Kendoismebutmaybenot/wondershot")

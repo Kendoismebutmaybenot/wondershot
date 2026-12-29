@@ -101,6 +101,7 @@ def pack(tar, deps, version, fsr4_bundle=None):
     Image.open(ROOT / "builder/setup/wonder.ico").save(icon, format="PNG")
     put("wondershot.png", icon.getvalue())
     put(".DirIcon", b"", 0o777, "wondershot.png")
+    put("builder_version.txt", (version + "\n").encode())
     put(T + "VERSION", (version + "\n").encode())
     put(T + "version.txt", (version + "\n").encode())
     pack_renhdrum(put, deps)
@@ -120,6 +121,7 @@ def pack(tar, deps, version, fsr4_bundle=None):
                                      "requirements.txt", "builder/linux/linux_tools.py"], cwd=ROOT).decode().split("\0")
     art = {"builder/art/" + name for name in ("game.png", "tools.png", "build.png", "play.png", "runner.png", "castle.png", "victory-flag.png")}
     for p in sorted(set(paths) | art | {"builder/linux/wondershot.py", "builder/linux/wonder_gui.py",
+                                       "builder/linux/wonder_users.py", "builder/linux/wonder_update_ui.py",
                                        "builder/linux/wonder_home.py", "builder/linux/wonder_pad.py", "builder/linux/wonder_mods_page.py", "builder/setup/wonder.bmp",
                                        "host/wonder_online/linux_http.inc", "scripts/linux/wonder_online_archive.py"}):
         if not p or p.startswith(("third_party/sdl2/", "scripts/linux/wonder_appimage.py")):

@@ -102,6 +102,9 @@ Main settings are listed in menu order, followed by selected Debug, Cheats and C
 |  | Menu size | Small, Medium, Large | Medium |
 |  | Game language | Game text and voice language (Polish and Thai have no voices of their own: the game plays the English (US) ones) | English (US) if no language was saved |
 |  | Menu language | Separate language for the Insert menu, or follow the game language | Auto |
+|  | User | Choose a local user when more than one exists | Current user |
+|  | Switch user | Confirm twice to restart as the chosen user. Save first. | Requires confirmation |
+|  | Add user | Confirm twice to create a user with fresh saves and restart. Save first. | Requires confirmation |
 | Controls | Controller in background | Off, On | Off |
 |  | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
 |  | Vibration | Auto, Basic, Off | Auto |

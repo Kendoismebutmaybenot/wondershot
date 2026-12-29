@@ -59,7 +59,10 @@ void online_profile_show() {
 }
 const char *online_name_apply() {
     auto fn = online_call();
-    if (!fn || !fn(WONDER_UI_NAME, online_name_field.text, (unsigned)strlen(online_name_field.text) + 1))
+    const bool saved = host && host->version >= 60 && host->users
+        ? host->users(5, 0, online_name_field.text, sizeof online_name_field.text) == 1
+        : fn && fn(WONDER_UI_NAME, online_name_field.text, (unsigned)strlen(online_name_field.text) + 1);
+    if (!saved)
         return "Enter a name with 1 to 32 printable characters. The profile must be writable.";
     return nullptr;
 }

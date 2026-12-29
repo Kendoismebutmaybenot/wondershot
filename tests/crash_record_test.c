@@ -142,6 +142,7 @@ volatile int hos_control_on;
 void hos_control_log(const char *line) { (void)line; }
 void hos_log_flush(void) {}
 void hos_coop_bye(void) {}
+void hos_profiles_restarting(void) {}   // (host/wonder_profiles.c)
 static void hos_ab_end(void) {}   /* (host/hos_ab.c: no A/B here) */
 static void log_flush(void) {}
 void hos_backtrace(void) {}

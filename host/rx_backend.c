@@ -70,6 +70,7 @@ const char *hos_mic_name(int index);
 void hos_mic_select(int mode, const char *name, int index);
 int hos_mic_test(int enabled, int gain, int *levels);
 void hos_sdl_rumble_test(void);   /* pad_sdl.c */
+#include "wonder_profiles.h"
 int hos_nfc_count(void);            /* nn_nfp.c: the player's NFC tags, for the Insert menu's NFC tab */
 const char *hos_nfc_name(int index);
 int hos_nfc_tap(int index);
@@ -600,6 +601,7 @@ static const MkwVkHost vk_host = {
     hos_native_thai,    /* (version 57: nn_applet.c) */
     hos_nvn_own_copy,   /* (version 58, Wondershot: nvn_native.c) */
     host_page_written, host_mark_older,   /* (version 59, longshot) */
+    hos_profiles_menu,   /* (version 60, Wondershot: local users, wonder_profiles.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

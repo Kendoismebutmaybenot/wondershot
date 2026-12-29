@@ -12,6 +12,7 @@
 #include <fstream>
 #include <mutex>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include "online_ui.h"
 
@@ -85,8 +86,19 @@ void load() {
     loaded = true;
 }
 void loadSafe() {
-    try { load(); }
+    const char *own = std::getenv("HOS_PROFILE_SAVE_ID");   // another local user (host/wonder_profiles.c)
+    try {
+        load();
+        uint64_t expected[2];
+        if (own && (!decode(own, expected) || expected[0] != saveUid[0] || expected[1] != saveUid[1]))
+            throw std::runtime_error("The local user's identity changed");
+    }
     catch (...) {
+        // That user never continues as anyone else: not with the first user's saves, not with a made-up identity.
+        if (own) {
+            std::fprintf(stderr, "users: this user's profile.json cannot be read: the game stops\n");
+            std::_Exit(4);
+        }
         // Offline play can retain the original account/save mapping. Never invent
         // a replacement online identity when its existing file cannot be read.
         saveUid[0] = 1; saveUid[1] = 0x5a3c9e1f0b7d2468ULL;

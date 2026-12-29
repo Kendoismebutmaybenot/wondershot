@@ -17,6 +17,7 @@
 #include <string.h>
 #include <windows.h>
 #include "hos_relaunch.h"
+#include "wonder_profiles.h"
 
 static volatile LONG relaunch_asked;
 
@@ -203,6 +204,6 @@ void hos_window_closed_exit(void) {
     const int again = relaunch_asked != 0;
     hos_log(again ? "display: window closed for a restart (the Insert menu's Restart now)" : "display: window closed, exiting");
     hos_close_finish();
-    if (again) relaunch();
+    if (again) hos_profiles_restarting(), relaunch();   /* (the same local user, or the menu's choice) */
     ExitProcess(0);
 }

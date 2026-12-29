@@ -75,6 +75,18 @@ The first build with the box checked downloads AMD's verified runtime and keeps 
 ### Amiibo
 Choose the folder containing your own .bin or .nfc tag dumps in **Insert / F1 → NFC** or **PC Settings → System**. Select a tag, then choose **Tap tag**. Longshot Launcher isn't required. If a Linux desktop has no Zenity or KDialog folder picker, put the files in the active user profile's nfc folder (normally user/nfc), or set WONDERSHOT_NFC_DIR to the folder before launching.
 
+## Local users
+
+After rebuilding, open **Users** on the Builder home screen. **Play as this user** sets the user for the next launch. Select a row to see its launch ID, rename it or change its picture. Your original user is **default**. Existing saves stay in place. New users start with empty saves and their own online identity. The game files, build, settings and shader caches are shared.
+
+In the game, open **PC Settings → System** or **Insert → Gameplay**. Choose **Add user**, or choose a **User** and then **Switch user**. Save first. Confirm twice to restart the game with that user. This also works in RecompLauncher. The game remembers the selection. You can have up to 16 users. Deleting a user requires confirmation and sets their files aside under `profiles-deleted`. You cannot delete the original user.
+
+For Playnite, EmulationStation or a shortcut, use the ID shown in **Users**. For example, `wonder.exe --profile default` opens the original user. On Linux use `./wonder --profile default`. Run the game with `--profiles list` to list IDs without starting gameplay. RecompLauncher's launch options also accept `--profile ID`.
+
+### Updating before play
+
+Standalone Builders accept `--play --update --out "path to your game folder"`. You can append `--profile ID`. The progress window shows the update and any rebuild, then starts the game. To skip an update, confirm **Skip update** twice before installation starts. Without a desktop, progress goes to the terminal. RecompLauncher manages its own updates.
+
 ## Mods
 
 Open the Builder and choose **Mods**.

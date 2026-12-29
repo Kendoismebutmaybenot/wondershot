@@ -82,6 +82,7 @@
 #include "menu/sprint.h"   // (the Sprint module's, still used here: the Controls page's Reset lays Sprint out again)
 #include "menu/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
 #include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
+#include "menu/users.h"   // (the local users, read when the menu opens)
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "menu/yoshi.h"   // (the Yoshi colour rows', used here: their hex fields, swatch and line of the options file)
 #include "auto_settings.h"
@@ -5247,7 +5248,10 @@ void pcs_fill(const PcsLine& l, MkwVkPcItem* out) {
     if (pcs_locked(r)) out->flags |= MKWVK_PCM_GREY;
     if (r.value && row_needs_restart(r)) out->flags |= MKWVK_PCM_RESTART;
     if (restart_changed(r)) out->flags |= MKWVK_PCM_PENDING;
-    if (pcs_pending == &r) out->flags |= MKWVK_PCM_CONFIRM;
+    if (pcs_pending == &r) {   // (the row itself asks for the second press: the game's list has no other place for it)
+        out->flags |= MKWVK_PCM_CONFIRM;
+        pcs_copy(out->label, sizeof out->label, i18n::tr("Press again to confirm"));
+    }
     if (locked) note = i18n::tr(locked);
     else if (r.help) note = i18n::tr(r.help);
     if (!locked && r.hint)
@@ -5259,7 +5263,7 @@ int pc_menu_item(int page, int index, MkwVkPcItem* out) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
     restart_init();
-    if (index == 0 && page >= 0 && page < pcs::kCategoryCount && !strcmp(pcs::kCategories[page].id, "system")) refresh_nfc(false);
+    if (index == 0 && page >= 0 && page < pcs::kCategoryCount && !strcmp(pcs::kCategories[page].id, "system")) refresh_nfc(false), refresh_users(true);
     const std::vector<PcsLine> lines = pcs_lines(page);
     if (index < 0 || index >= (int)lines.size()) return 0;
     pcs_fill(lines[(size_t)index], out);
@@ -5908,6 +5912,7 @@ void menu_tick() {
         if (open_now.load()) refresh_outputs();
         if (open_now.load()) refresh_monitors();
         if (open_now.load()) refresh_nfc();    // (and the NFC tags of the player's folder)
+        if (open_now.load()) refresh_users();
     }
     if (open_now.load() && debug_warning) {
         if (press[3] || press[4]) debug_warning_choice = 1 - debug_warning_choice, changed = true;

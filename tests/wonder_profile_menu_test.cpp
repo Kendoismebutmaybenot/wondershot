@@ -44,6 +44,8 @@ static HostCall GetProcAddress(void*, const char* key) { return resolve(key); }
 static constexpr void* RTLD_DEFAULT = nullptr;
 static HostCall dlsym(void*, const char* key) { return resolve(key); }
 #endif
+struct UserHost { int version; int (*users)(int, int, char*, int); };
+static UserHost* host = nullptr;
 #include "../host/wonder_online/menu.inc"
 MENU_MODULE(core) {
     menu::tab("online", "Online");

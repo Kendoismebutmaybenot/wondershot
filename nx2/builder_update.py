@@ -1,5 +1,6 @@
 """Finish a verified Builder update after its running process exits."""
 import argparse
+import contextlib
 import ctypes
 import filecmp
 import os
@@ -307,10 +308,16 @@ def main():
     source = Path(__file__).resolve().parents[2]
     target = Path(args.target).resolve()
     plan = os.environ.pop('WONDER_UPDATE_PLAN', None)
+    headless = os.environ.get('WONDERSHOT_HEADLESS') == '1'
     try:
-        with subprocess.Popen([str(source / 'WondershotBuilder.exe'), '--update-progress'],
-                              stdin=subprocess.PIPE, text=True) as viewer:
+        with (contextlib.nullcontext() if headless else
+              subprocess.Popen([str(source / 'WondershotBuilder.exe'), '--update-progress'],
+                               stdin=subprocess.PIPE, text=True)) as viewer:
             def report(percent):
+                if viewer is None:
+                    if sys.stdout:
+                        print('Installing Builder %d%%' % percent, flush=True)
+                    return
                 try:
                     viewer.stdin.write(str(percent) + '\n')
                     viewer.stdin.flush()
@@ -321,11 +328,12 @@ def main():
                 timings = {}
                 exe = replace_files(source, target, report, timings)
             finally:
-                try:
-                    viewer.stdin.close()
-                except OSError:
-                    pass
-                viewer.stdin = None
+                if viewer is not None:
+                    try:
+                        viewer.stdin.close()
+                    except OSError:
+                        pass
+                    viewer.stdin = None
         # The reopened Builder removes this temporary download after we exit.
         (source / 'builder_update_target.txt').write_text(str(target), encoding='utf-8')
         env = os.environ.copy()
@@ -342,6 +350,10 @@ def main():
     except Exception as error:
         log = source / 'builder-update.log'
         log.write_text(traceback.format_exc(), encoding='utf-8')
+        if headless:
+            if sys.stderr:
+                print('Builder update failed:', error, file=sys.stderr)
+            return 1
         ctypes.windll.user32.MessageBoxW(None, f'The Builder update could not be completed.\n\n{error}\n\nDetails: {log}',
                                         'Wondershot Builder', 0x10)
         return 1

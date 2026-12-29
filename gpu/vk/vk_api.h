@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 59
+#define MKWVK_API_VERSION 60
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
@@ -496,6 +496,8 @@ typedef struct MkwVkHost {
        written before what the GPU has drawn there since: a mark set again, or the renderer's own write. A store after it makes
        it a store's mark. The collections give a page with no store's mark with bit 31 set. Any thread */
     void (*mark_older)(const void *p);
+    /* Version 60 (Wondershot): the local users (host/wonder_profiles.h hos_profiles_menu). */
+    int (*users)(int op, int index, char *name, int cap);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

@@ -86,6 +86,7 @@
                 </Border>
             </StackPanel>
             <Button x:Name="SettingsButton" DockPanel.Dock="Right" Content="Settings" Tag="settings" Click="Tile_Click" Style="{StaticResource GlassButton}" VerticalAlignment="Center"/>
+            <Button x:Name="UsersButton" DockPanel.Dock="Right" Content="Users" Visibility="Collapsed" Margin="0,0,8,0" Click="Users_Click" Style="{StaticResource GlassButton}" VerticalAlignment="Center"/>
             <Button x:Name="HomeButton" DockPanel.Dock="Right" Content="‹  Back" VerticalAlignment="Center" Style="{StaticResource GlassButton}" Click="Home_Click"/>
         </DockPanel>
         <Grid Grid.Row="1" x:Name="Body" SizeChanged="Body_SizeChanged">

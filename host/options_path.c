@@ -87,6 +87,7 @@ void hos_options_choose(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if ((!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--compile-shaders")) && i + 1 < argc) i++;
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) user = argv[++i];
+        else if (!strcmp(argv[i], "--profile") && i + 1 < argc) i++;
         else if (!strcmp(argv[i], "--trace") || !strcmp(argv[i], "--prepare-shaders")) continue;
         else if (!image) image = argv[i];
     }

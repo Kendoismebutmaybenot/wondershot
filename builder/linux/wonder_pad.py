@@ -180,7 +180,7 @@ class Pads:
             return
         active = QApplication.activePopupWidget() or QApplication.activeModalWidget() or QApplication.activeWindow()
         if (QApplication.applicationState() != Qt.ApplicationActive or not active or not self.owner.isVisible() or self.game and self.game.poll() is None or
-                not (active is self.owner or self.owner.isAncestorOf(active))):
+                not self.owns(active)):
             self.blocked = True
             return
         key = None
@@ -203,6 +203,12 @@ class Pads:
         self.blocked = key in ("back", "confirm", "select", "menu", "lb", "rb")
         QTimer.singleShot(0, lambda: self.dispatch(active, key) if active is
                           (QApplication.activePopupWidget() or QApplication.activeModalWidget() or QApplication.activeWindow()) else None)
+
+    def owns(self, widget):
+        """The Builder or a dialog over it. isAncestorOf stops at the dialog, which is a window of its own."""
+        while widget is not None and widget is not self.owner:
+            widget = widget.parentWidget()
+        return widget is self.owner
 
     def dispatch(self, active, key):
         from wonder_home import Cues

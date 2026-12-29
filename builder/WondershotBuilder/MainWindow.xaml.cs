@@ -550,6 +550,7 @@ public partial class MainWindow : Window
         if (which == "home") history.Clear();
         else UpdateAlert.Visibility = Visibility.Collapsed;
         SettingsButton.Visibility = Visible(which == "home");
+        UsersButton.Visibility = Visible(which == "home" && HasInstall);
         if (which != "settings") WorkspaceChoice.IsDropDownOpen = false;
         view = which;
         HomeButton.Visibility = which == "home" || building || updatingBuilder ? Visibility.Collapsed : Visibility.Visible;
@@ -880,6 +881,7 @@ public partial class MainWindow : Window
         InstalledStrip.Visibility = Visible(stamp != null);
         NoInstall.Visibility = Visible(stamp == null);
         DockSettings.IsEnabled = stamp != null;
+        UsersButton.Visibility = Visible(view == "home" && stamp != null);
         steps[3].Sub = stamp == null ? "Build first" : "Installed";
         InstallLocation.Text = outDir;
         if (stamp != null)
@@ -1097,15 +1099,33 @@ public partial class MainWindow : Window
         updater.Start();
     }
 
+    void Users_Click(object sender, RoutedEventArgs e)
+    {
+        if (!building && !updatingBuilder) ProfilesWindow.Show(this, outDir);
+    }
+
     void Play_Click(object sender, RoutedEventArgs e) => Launch(false);
 
     /// The game's settings are its Insert menu, which a key opens in the game: this starts the game with it open already
     /// (WONDER_MENU_AT_START, read by the renderer's menu), so they can be set without going through the title first
     void GameSettings_Click(object sender, RoutedEventArgs e) => Launch(true);
 
-    void Launch(bool openMenu)
+    async void Launch(bool openMenu)
     {
         var folder = builtFolder ?? outDir;
+        if (Directory.Exists(Path.Combine(folder, ".wondershot-game.rollback")))
+        {
+            try
+            {
+                var flow = new PlayFlow(new PlayRequest(false, true, folder, null), false, _ => { });
+                await flow.Recover();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+            {
+                Prompt.Show(this, ex.Message);
+                return;
+            }
+        }
         var exe = Path.Combine(folder, "wonder.exe");
         if (!File.Exists(exe)) { Prompt.Show(this, "wonder.exe is not in " + folder, "Wondershot Builder"); return; }
         var psi = new ProcessStartInfo(exe) { WorkingDirectory = folder, UseShellExecute = false };

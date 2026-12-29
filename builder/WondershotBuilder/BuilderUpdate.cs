@@ -23,6 +23,7 @@ static class BuilderUpdate
                                    "--wait-pid", Environment.ProcessId.ToString() })
             info.ArgumentList.Add(arg);
         if (resume != null) info.Environment["WONDER_UPDATE_PLAN"] = resume;
+        if (!Environment.UserInteractive) info.Environment["WONDERSHOT_HEADLESS"] = "1";
         using var started = Process.Start(info);
         if (started == null) throw new IOException("The Builder updater could not be started.");
     }

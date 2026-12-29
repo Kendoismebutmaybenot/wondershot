@@ -8,9 +8,24 @@ public partial class App : Application
 {
     protected override void OnStartup(StartupEventArgs e)
     {
-        if (e.Args is ["--cli", .. var args])
+        var cli = e.Args is ["--cli", ..];
+        var args = cli ? e.Args[1..] : e.Args;
+        // --play is this app's own; --cli --play without --update stays make_wonder.py's, as it always was
+        if (PlayRequest.Parse(args) is { } request && (!cli || request.Update))
+        {
+            StartPlay(e, request, cli, null);
+            return;
+        }
+        if (cli)
         {
             Shutdown(RunCli(args));
+            return;
+        }
+        // The Builder reopened by its own update, in the middle of a --play --update
+        if (WondershotBuilder.MainWindow.TakePlayPlan() is { } plan)
+        {
+            BuilderUpdate.Cleanup(e.Args);
+            StartPlay(e, new PlayRequest(false, false, plan.Out, plan.Profile), plan.Cli, plan);
             return;
         }
         Motion.Register();
@@ -46,6 +61,61 @@ public partial class App : Application
             Console.Error.WriteLine(e.Message);
             return 1;
         }
+    }
+
+    async void StartPlay(StartupEventArgs e, PlayRequest request, bool cli, PlayPlan? resume)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        Motion.Register();
+        base.OnStartup(e);
+        Shutdown(await Play(request, cli, resume));
+    }
+
+    static async Task<int> Play(PlayRequest request, bool cli, PlayPlan? resume)
+    {
+        try
+        {
+            if (request.Error != null) throw new ArgumentException(request.Error);
+            using var log = OpenPlayLog();
+            var flow = new PlayFlow(request, cli, line =>
+            {
+                Console.Out.WriteLine(line);
+                Console.Out.Flush();
+                log?.WriteLine(line);
+            }, resume);
+            await flow.Recover();
+            if (flow.HasWork)
+            {
+                // Without a desktop the same work runs with its lines alone
+                var outcome = Desktop ? await new PlayWindow(flow, Tools.Find()?.Root).Run() : await flow.Update();
+                if (outcome != PlayOutcome.Play) return 0;
+                if (flow.Problem.Length > 0) Console.Error.WriteLine(flow.Problem);
+                // (with no one to ask, a game an update may have left incomplete is not started)
+                if (!Desktop && !flow.Intact) return 1;
+                if (flow.Cancelled || !flow.Intact) await flow.Recover();
+            }
+            log?.Flush();
+            return await Task.Run(flow.Launch);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
+        {
+            Console.Error.WriteLine(e.Message);
+            if (Desktop) MessageBox.Show(e.Message, "Wondershot", MessageBoxButton.OK, MessageBoxImage.Error);
+            return 1;
+        }
+    }
+
+    static bool Desktop => Environment.UserInteractive && Environment.GetEnvironmentVariable("WONDERSHOT_HEADLESS") != "1";
+
+    static StreamWriter? OpenPlayLog()
+    {
+        try
+        {
+            var folder = Path.Combine(AppContext.BaseDirectory, "logs");
+            Directory.CreateDirectory(folder);
+            return new StreamWriter(Path.Combine(folder, "play-update.log")) { AutoFlush = true };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     async void ShowUpdateProgress()

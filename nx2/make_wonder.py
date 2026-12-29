@@ -35,6 +35,7 @@ own line of stdout:
     @@error <text>           stopped
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -492,8 +493,10 @@ def _stage_builder(app, tag, asset, base=None):
             if attempt == 2:
                 raise
     with download as temp:
+        say("@@builder-staging", os.path.basename(temp))
         archive = os.path.join(temp, "builder.zip")
         req = urllib.request.Request(url, headers={"User-Agent": "WondershotBuilder"})
+        say("@@phase download")
         digest, got = hashlib.sha256(), 0
         with urllib.request.urlopen(req, timeout=60) as response, open(archive, "wb") as output:
             address = urlparse(response.geturl())
@@ -507,14 +510,17 @@ def _stage_builder(app, tag, asset, base=None):
                     raise ValueError("The Builder ZIP is larger than GitHub reported.")
                 digest.update(chunk)
                 output.write(chunk)
+                say("@@bytes", got, size)
                 percent = got * 100 // size
                 if percent != last:
                     say("@@builder-progress", "Downloading", str(percent) + "%")
                     last = percent
+        say("@@phase verify")
         if got != size or digest.hexdigest() != expected_hash:
             raise ValueError("The Builder ZIP did not match GitHub's SHA-256 and size.")
         staged = os.path.join(temp, "unpacked")
         start = time.perf_counter()
+        say("@@phase extract")
         extract_builder(archive, staged)
         say("@@builder-timing unpack %.3fs" % (time.perf_counter() - start))
         needed = ["WondershotBuilder.dll", "WondershotBuilder.runtimeconfig.json", "tools/nx2/make_wonder.py"]
@@ -536,6 +542,127 @@ def _stage_builder(app, tag, asset, base=None):
     say("@@builder-ready", os.path.join(dest, "WondershotBuilder.exe"))
 
 
+SOURCE_OUTPUTS = UPDATE_DIRS + UPDATE_FILES + ("version.txt",)
+# Only Builder-owned outputs. Never roll back saves, profiles, options, mods or shared caches.
+GAME_OUTPUTS = (
+    "wonder.exe", "wonder_vk.dll", "wonder", "wonder_vk.so", "image.bin", "wondershot.bmp",
+    "SDL2.dll", "SDL3.dll", "libSDL2-2.0.so.0", "renhdrum.dll", "renhdrum.so", "ngx",
+    "wondershot_romfs.idx", "wondershot_dlc.idx", "romfs", "dlc", ".wondershot-assets-v1.json",
+    "prompts", "wide_ui", "quit_ui", "title_ui", "thai", "shader_overrides/hdr",
+    "amd_fidelityfx_upscaler_vk.so", "LICENSES-Wondershot-FSR4-Linux.txt",
+    "amd_fidelityfx_upscaler_vk.dll", "amd_fidelityfx_upscaler_dx12.dll", "libxess.dll",
+    "wondershot_pipeline_states_shipped.bin", "wondershot_version.txt",
+)
+
+
+@contextmanager
+def install_lock(folder, kind):
+    # A second Builder must never mistake a live transaction for an interrupted one.
+    with open(os.path.join(folder, ".wondershot-" + kind + ".lock"), "a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if os.name == "nt" or isinstance(error, BlockingIOError):   # (some network shares have no locks at all)
+                fail("Another Builder is installing this update. Try again when it finishes.")
+        yield
+
+
+def snapshot_file(src, dst):
+    # apply_assets and layer_romfs replace files instead of writing through links.
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def restore_outputs(folder, names, backup):
+    if not os.path.isfile(os.path.join(backup, "owned")):
+        fail("Unrecognized update backup. No files were changed.")
+    if not os.path.isfile(os.path.join(backup, "ready")):
+        return
+    for name in names:
+        old, dest = os.path.join(backup, name), os.path.join(folder, name)
+        if "/" in name and (is_link(os.path.dirname(old)) or is_link(os.path.dirname(dest))):
+            fail("An update destination is redirected: " + name)
+        missing = old + ".absent"
+        if not os.path.lexists(old) and not os.path.isfile(missing):
+            continue  # Already put back before a second interruption.
+        if os.path.isfile(old) and not is_link(old) and not is_link(dest):
+            os.replace(old, dest)
+            continue
+        if os.path.lexists(dest):
+            if os.path.isjunction(dest):
+                os.rmdir(dest)
+            elif os.path.islink(dest) or not os.path.isdir(dest):
+                os.unlink(dest)
+            else:
+                shutil.rmtree(dest)
+        if os.path.lexists(old):
+            os.replace(old, dest)
+        else:
+            os.unlink(missing)
+    os.unlink(os.path.join(backup, "ready"))
+
+
+def recover_install(folder, names, kind):
+    backup = os.path.join(folder, ".wondershot-" + kind + ".rollback")
+    if not os.path.lexists(backup):
+        return
+    with install_lock(folder, kind):
+        if is_link(backup):
+            fail("The update backup folder is redirected.")
+        restore_outputs(folder, names, backup)
+        if os.path.isdir(backup) and os.path.isfile(os.path.join(backup, "owned")):
+            shutil.rmtree(backup)
+
+
+@contextmanager
+def install_transaction(folder, names, kind, enabled=True):
+    if not enabled:
+        yield
+        return
+    backup = os.path.join(folder, ".wondershot-" + kind + ".rollback")
+    with install_lock(folder, kind):
+        os.mkdir(backup)
+        try:
+            open(os.path.join(backup, "owned"), "xb").close()
+            for name in names:
+                src, dst = os.path.join(folder, name), os.path.join(backup, name)
+                if "/" in name and is_link(os.path.dirname(src)):
+                    fail("An update destination is redirected: " + name)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if not os.path.lexists(src):
+                    open(dst + ".absent", "xb").close()
+                elif is_link(src):
+                    if name not in ("romfs", "dlc") or not junction(dst, os.path.realpath(src)):
+                        fail("Cannot safely update a redirected file: " + name)
+                elif os.path.isdir(src):
+                    copy = snapshot_file if name in ("romfs", "dlc") else shutil.copy2
+                    shutil.copytree(src, dst, symlinks=True, copy_function=copy)
+                else:
+                    shutil.copy2(src, dst)
+            say("@@phase install")
+            ready = os.path.join(backup, "ready")
+            open(ready, "xb").close()
+            try:
+                yield
+                os.unlink(ready)
+            except BaseException:
+                restore_outputs(folder, names, backup)
+                say("@@phase restored")
+                raise
+        finally:
+            if not os.path.exists(os.path.join(backup, "ready")):
+                shutil.rmtree(backup, ignore_errors=True)
+
+
+
 def apply_update(tools, tag, url):
     """The release's sources over the tools folder's (the compiler and libraries stay), then its tag as the version"""
     from urllib.parse import urlparse
@@ -543,9 +670,12 @@ def apply_update(tools, tag, url):
     if host.scheme != "https" or host.hostname not in UPDATE_HOSTS or REPO.lower() not in url.lower():
         fail("The update's address is not a Wondershot release on GitHub.")
     stage("update", "Downloading Wondershot %s" % tag)
-    tmp = os.path.join(tools, ".update")
-    shutil.rmtree(tmp, ignore_errors=True)
-    os.makedirs(tmp)
+    with tempfile.TemporaryDirectory(dir=tools, prefix=".update-") as tmp:
+        _install_sources(tools, tag, url, tmp)
+
+
+def _install_sources(tools, tag, url, tmp):
+    say("@@phase download")
     archive = os.path.join(tmp, "release.zip")
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "WondershotBuilder"})
@@ -562,16 +692,21 @@ def apply_update(tools, tag, url):
                 f.write(chunk)
                 if total:
                     progress("update", 0.8 * got / total)
+                say("@@bytes", got, total)
     except OSError as error:
         fail("Wondershot %s could not be downloaded (%s). Check the internet connection and try again." % (tag, error))
+    say("@@phase verify")
+    if total and got != total:
+        fail("The release download was incomplete.")
     new = os.path.join(tmp, "new")
     with zipfile.ZipFile(archive) as z:
+        say("@@phase extract")
         names = z.namelist()
         top = names[0].split("/")[0] + "/" if names else ""
         for name in names:
             rel = name[len(top):] if name.startswith(top) else ""
             parts = rel.split("/")
-            if not rel or rel.endswith("/") or ".." in parts or os.path.isabs(rel) or ":" in rel:
+            if not rel or rel.endswith("/") or "\\" in rel or any(p in ("", ".", "..") for p in parts) or os.path.isabs(rel) or ":" in rel:
                 continue   # (nothing outside the folder it unpacks into)
             if not (any(rel == d or rel.startswith(d + "/") for d in UPDATE_DIRS) or rel in UPDATE_FILES):
                 continue
@@ -583,33 +718,30 @@ def apply_update(tools, tag, url):
     if not os.path.isfile(os.path.join(new, "nx2", "make_wonder.py")):
         shutil.rmtree(tmp, ignore_errors=True)
         fail("That release has no nx2/make_wonder.py: it is not a release this builder can build.")
-    for rel in UPDATE_DIRS:
-        src, dst = os.path.join(new, *rel.split("/")), os.path.join(tools, *rel.split("/"))
-        if not os.path.isdir(src):
-            continue
-        if rel == "third_party":
+    with install_transaction(tools, SOURCE_OUTPUTS, "sources"):
+        for rel in UPDATE_DIRS:
+            src, dst = os.path.join(new, rel), os.path.join(tools, rel)
+            if not os.path.isdir(src):
+                continue
+            if rel == "nx2" and os.path.isdir(dst):
+                # Keep the recovery entry point runnable throughout the swap.
+                for entry in os.listdir(dst):
+                    if entry == "make_wonder.py":
+                        continue
+                    path = os.path.join(dst, entry)
+                    if os.path.islink(path) or not os.path.isdir(path):
+                        os.unlink(path)
+                    else:
+                        shutil.rmtree(path)
+                os.replace(os.path.join(src, "make_wonder.py"), os.path.join(dst, "make_wonder.py"))
+            elif rel != "third_party" and os.path.isdir(dst):
+                shutil.rmtree(dst)
             shutil.copytree(src, dst, dirs_exist_ok=True)
-            continue
-        old = dst + ".old"
-        shutil.rmtree(old, ignore_errors=True)
-        had = os.path.isdir(dst)
-        if had:
-            os.rename(dst, old)
-        try:
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copytree(src, dst)
-        except OSError as error:
-            shutil.rmtree(dst, ignore_errors=True)
-            if had:
-                os.rename(old, dst)
-            fail("The update could not be put in place (%s). Nothing was changed." % error)
-        shutil.rmtree(old, ignore_errors=True)
-    for f in UPDATE_FILES:
-        if os.path.isfile(os.path.join(new, f)):
-            shutil.copyfile(os.path.join(new, f), os.path.join(tools, f))
-    with open(os.path.join(tools, "version.txt"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(tag + "\n")
-    shutil.rmtree(tmp, ignore_errors=True)
+        for name in UPDATE_FILES:
+            if os.path.isfile(os.path.join(new, name)):
+                shutil.copyfile(os.path.join(new, name), os.path.join(tools, name))
+        with open(os.path.join(tools, "version.txt"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(tag + "\n")
     progress("update", 1.0)
     say("Wondershot %s's sources are in place" % tag)
 
@@ -1206,27 +1338,28 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xe
     progress("compile", 1.0)
 
     # the folder
-    stage("assemble", "Putting your game folder together")
-    if files == "copy":
-        stage("files", "Placing your game's files into the folder")
-        apply_assets(copy_assets)
-    if layered and files != "copy":
-        stage("layer", "Putting the Switch 2 Edition's files over your romfs")
-        layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy", share_private=share_private)
-    assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk)
-    if direct:
-        direct.nup.f.close()  # The remaining steps open the finished indexes themselves.
-    if LINUX and runtime:
-        install_fsr4(runtime, out)
-    make_wide_ui(out)
-    fit_mods(out, work)
-    make_hdr(out, tools)
-    make_shaders(out)
-    if not LINUX and runtime:
-        install_fsr4(runtime, out)
-    if intel_runtime:
-        install_xess(intel_runtime, out)
-    write_stamp(out, tools, files, layered, direct, sdk, fsr4, xess)
+    with install_transaction(out, GAME_OUTPUTS, "game", enabled=playable(out)):
+        stage("assemble", "Putting your game folder together")
+        if files == "copy":
+            stage("files", "Placing your game's files into the folder")
+            apply_assets(copy_assets)
+        if layered and files != "copy":
+            stage("layer", "Putting the Switch 2 Edition's files over your romfs")
+            layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy", share_private=share_private)
+        assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk)
+        if direct:
+            direct.nup.f.close()  # The remaining steps open the finished indexes themselves.
+        if LINUX and runtime:
+            install_fsr4(runtime, out)
+        make_wide_ui(out)
+        fit_mods(out, work)
+        make_hdr(out, tools)
+        make_shaders(out)
+        if not LINUX and runtime:
+            install_fsr4(runtime, out)
+        if intel_runtime:
+            install_xess(intel_runtime, out)
+        write_stamp(out, tools, files, layered, direct, sdk, fsr4, xess)
     if prepare_title is None:
         stage("finish", "All set")
         say("@@progress", "1")
@@ -2463,6 +2596,8 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--prepare", action="store_true", help="Build with RecompLauncher progress")
     mode.add_argument("--play", action="store_true", help="Run the built game in --out")
+    mode.add_argument("--recover-install", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--profile", help="Use this Wondershot user ID with --play")
     mode.add_argument("--shaders-only", action="store_true", help="Prepare shaders for an already built game in --out")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--relink", action="store_true", help="a direct-read folder whose .nup moved: name it again, build nothing")
@@ -2483,12 +2618,24 @@ def main():
     ap.add_argument("--update-to")
     ap.add_argument("--update-url")
     a = ap.parse_args()
+    if a.profile is not None:
+        if not a.play:
+            ap.error("--profile requires --play")
+        if not re.fullmatch(r"default|[0-9a-f]{16}", a.profile):
+            ap.error("Invalid Wondershot profile ID")
     if a.accept_intel_license and LINUX:
         fail("--accept-intel-license installs Intel's Windows runtime, not a native Linux provider.")
     if a.accept_amd_license and LINUX:
         fail("--accept-amd-license is for the Windows FSR 4 runtime. FSR 3.1 is already included on Linux.")
     prepare_title = "Starting the build" if a.prepare else None
     tools = a.tools or os.environ.get("WONDERSHOT_TOOLS") or default_tools()
+    recover_install(tools, SOURCE_OUTPUTS, "sources")
+    if a.out:
+        recover_install(os.path.abspath(a.out), GAME_OUTPUTS, "game")
+    if a.recover_install:
+        if not a.out:
+            ap.error("--recover-install requires --out")
+        return 0
     work = a.work or (os.path.join(a.out, "build-workspace") if a.out else None)
     if a.shaders_only:
         if not a.out or not playable(a.out):
@@ -2504,6 +2651,9 @@ def main():
         if os.path.isfile(os.path.join(out, "wondershot_romfs.idx")):
             launcher_archive(out, None, play=True)
         env = dict(os.environ, LONGSHOT_NO_UPDATE_CHECK="1", RECOMPLAUNCHER="1")
+        if a.profile is not None:
+            # The game resolves the ID against the same users as its own selector.
+            env["WONDERSHOT_PROFILE"] = a.profile
         for key in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "LONGSHOT_TOOLS", "WONDERSHOT_TOOLS"):
             env.pop(key, None)
         if LINUX:
