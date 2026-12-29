@@ -28,7 +28,7 @@ int wonder_render_size();
 bool wonder_available(int quality); // NGX qualities (legacy callers)
 bool wonder_upscaler_available(int renderer, int quality = -1);
 bool wonder_active();
-bool wonder_matched_scene_camera(); // include validated perspective map cameras for FSR 3.1 and XeSS
+bool wonder_matched_scene_camera(); // FSR and XeSS: only a depth whose own draws gave the camera (DLSS runs without one too)
 bool wonder_waiting_for_scene(); // native fallback; observe a matched camera before resuming FSR
 bool wonder_smaa_locked();
 int wonder_effective_model();
@@ -56,6 +56,23 @@ void dlss_instance_extensions(std::vector<const char*>& want, const std::vector<
 void dlss_device_extensions(std::vector<const char*>& want, const std::vector<VkExtensionProperties>& all);
 /// DLSS as the temporal upscaler's engine (DLSS and DLAA on the Upscaler row); nullptr in a build without it
 const TemporalEngine* dlss_engine();
+
+// NVIDIA DLSS Ray Reconstruction (vk_dlss.cpp): a second NGX feature beside Super Resolution's, run in its place for a frame
+// whose rays were left noisy. vk_temporal.cpp says when; these calls are made with its chain's lock held.
+struct RrFrame;
+/// unknown until NGX has started
+enum class RrWhy { unknown, ok, needs_rtx, needs_driver, no_runtime };
+RrWhy dlssd_why();
+/// NGX's render size for this output and Wonder quality index; false: none (or Ray Reconstruction is not available)
+bool wonder_rr_optimal(uint32_t w, uint32_t h, int index, WonderMode& mode);
+/// Whether the feature for this render size, output, NGX quality and asked preset is there
+bool dlssd_ready(uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, int quality, int preset);
+/// Makes it (cmd: its creation's work). 0 refused (fail says why), 1 it was there, 2 made now
+int dlssd_prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, int quality, int preset, const char** fail);
+bool dlssd_evaluate(VkCommandBuffer cmd, const RrFrame& f);
+void dlssd_release();
+/// The preset NGX's log said it took (its letter's number), 0 not said
+int dlssd_reported_preset();
 
 // NVIDIA DLSS Frame Generation through NGX (vk_dlss.cpp): the renderer's frame generation (vk_framegen.cpp) shows and paces
 // the frames DLSS-G makes from the temporal chain's depth, motion and camera. Asked for with RX_VK_DLSS_FG=1 for a run.

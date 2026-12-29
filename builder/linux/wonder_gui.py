@@ -252,6 +252,7 @@ class Builder(QWidget):
         self.game = saved.get("game") or ""
         self.busy = self.valid = self.cancelled = self.current = False
         self.relink_ready = self.relink_offered = False   # (see check_relink)
+        self.rr_only = False   # (only Ray Reconstruction differs from the install: added or removed, no build)
         self.relink_tried = None   # (the install folder whose own .nup was looked for inside it already: once each)
         self.process = None
         self.setWindowTitle("Wondershot Builder")
@@ -452,7 +453,7 @@ class Builder(QWidget):
         label(compiler, "The Builder checks the compiler and libraries when you start a build.", "soft", True)
         self.dlss = QCheckBox("NVIDIA DLSS and DLAA (RTX)")
         self.dlss.setChecked(saved.get("dlss310916") is True)
-        self.dlss.clicked.connect(self.set_dlss)
+        self.dlss.clicked.connect(self.clicked_dlss)
         compiler.addWidget(self.dlss)
         terms = label(compiler, "", "soft", True, cls=LicenceLabel)
         terms.url = ("https://github.com/NVIDIA/DLSS/blob/"
@@ -464,6 +465,11 @@ class Builder(QWidget):
         terms.setText('Checking this accepts the <a style="color:#98c8ff" '
                       f'href="{terms.url}">'
                       'NVIDIA RTX SDKs licence</a> and downloads the required files on the first build.')
+        self.dlssd = QCheckBox("DLSS Ray Reconstruction (RTX, about 48 MB)")
+        self.dlssd.setChecked(saved.get("dlssd310916") is True and self.dlss.isChecked())
+        self.dlssd.clicked.connect(self.set_dlssd)
+        compiler.addWidget(self.dlssd)
+        label(compiler, "NVIDIA's denoiser for the ray traced light. Needs DLSS: checking it checks DLSS too.", "soft", True)
         self.fsr4 = QCheckBox("AMD FSR 4 Super Resolution")
         self.fsr4.setChecked(saved.get("fsr4") is True)
         self.fsr4.clicked.connect(self.set_dlss)
@@ -805,7 +811,8 @@ class Builder(QWidget):
 
     def update_plan(self, target):
         return dict(version=target, old=self.read_stamp().get("version"), out=str(self.folder), game=self.game,
-                    mode=self.files_choice(), work=str(self.work()), dlss=self.dlss.isChecked(), fsr4=self.fsr4.isChecked(), jobs=self.args.jobs)
+                    mode=self.files_choice(), work=str(self.work()), dlss=self.dlss.isChecked(), fsr4=self.fsr4.isChecked(), jobs=self.args.jobs,
+                    dlssd=self.dlssd.isChecked())
 
     def refresh_updates(self, installed, version):
         target = self.found[1][0] if self.found else self.version
@@ -948,6 +955,17 @@ class Builder(QWidget):
         key = hashlib.sha256(os.fsencode(self.folder)).hexdigest()[:20]
         return Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "wondershot" / key / "build-workspace"
 
+    def set_dlssd(self):
+        # (Ray Reconstruction needs DLSS: its box ticks DLSS, whose text beside it is the licence accepted)
+        if self.dlssd.isChecked():
+            self.dlss.setChecked(True)
+        self.set_dlss()
+
+    def clicked_dlss(self):
+        if not self.dlss.isChecked():
+            self.dlssd.setChecked(False)
+        self.set_dlss()
+
     def set_dlss(self):
         self.save()
         self.refresh_buttons()
@@ -958,7 +976,7 @@ class Builder(QWidget):
             self.config.mkdir(mode=0o700, parents=True, exist_ok=True)
             data = dict(game=self.game, out=str(self.folder), copy=self.modes.checkedId() == 1,
                         files=self.picked, portable=self.portable.isChecked(), dlss310916=self.dlss.isChecked(),
-                        fsr4=self.fsr4.isChecked())
+                        fsr4=self.fsr4.isChecked(), dlssd310916=self.dlssd.isChecked())
             temp = self.settings.with_suffix(".tmp")
             temp.write_text(json.dumps(data), encoding="utf-8")
             temp.replace(self.settings)
@@ -1041,6 +1059,10 @@ class Builder(QWidget):
                        or self.fsr4.isChecked() and not (self.folder / "amd_fidelityfx_upscaler_vk.so").is_file()
                        or files and files != self.files_choice()
                        or self.valid and source and source.resolve() != Path(self.game).resolve())
+        rr_differs = ((stamp.get("dlssd") == "1") != self.dlssd.isChecked()
+                      or self.dlssd.isChecked() and not (self.folder / "ngx/libnvidia-ngx-dlssd.so.310.9.16").is_file())
+        self.rr_only = bool(installed and not outdated and not changed and rr_differs and stamp.get("dlss") == "1")
+        changed = changed or rr_differs
         self.current = installed and not outdated and not changed
         # (the install lost track of its .nup, and the chosen one is the very one it was built from: link it, build nothing)
         self.relink_offered = bool(self.relink_ready and installed and not outdated and self.valid)
@@ -1049,19 +1071,20 @@ class Builder(QWidget):
         self.choose_missing_nup = lost
         self.build.setText("BUILD WONDERSHOT" if not installed else "UPDATE WONDERSHOT" if outdated else
                            "RELINK .NUP" if self.relink_offered else "CHOOSE YOUR .NUP" if lost else
-                           "REBUILD WONDERSHOT" if changed else "PLAY")
+                           "APPLY CHANGE" if self.rr_only else "REBUILD WONDERSHOT" if changed else "PLAY")
         self.hint.setText("The first build takes a while (your PC recompiles the whole game). After that, just press Play." if not installed else
                           "Update recompiles only what changed." if outdated else
                           "This is the .nup Wondershot was built from, but it is not where the install looks. Relink it: nothing is built."
                           if self.relink_offered else
                           "Wondershot cannot find the .nup it was built from. Choose it above: when it is the same game, it is linked "
                           "again and nothing is built." if lost else
+                          "Ray Reconstruction is added or removed without building the game again." if self.rr_only else
                           "Your choices differ from this install: rebuild to apply them." if changed else
                           "Wondershot is up to date.")
-        self.build.setEnabled(self.current or self.relink_offered or self.valid)
+        self.build.setEnabled(self.current or self.relink_offered or self.rr_only or self.valid)
         self.strip.setVisible(self.current and not lost)
         self.strip.setEnabled(self.valid)
-        self.requirements.setText("Choose a supported game dump in Your Game." if not self.valid and not self.current else "")
+        self.requirements.setText("Choose a supported game dump in Your Game." if not self.valid and not self.current and not self.rr_only else "")
         self.requirements.setVisible(bool(self.requirements.text()))
         self.tiles[2].set_caption("Update available" if installed and outdated else "Relink your .nup" if self.relink_offered
                                   else "Up to date" if self.current else "Rebuild" if installed and changed else "Recompile the game")
@@ -1165,7 +1188,7 @@ class Builder(QWidget):
         self.execute(["--check", "--game", self.game], True)
 
     def start(self):
-        if self.busy or not self.game:
+        if self.busy or not (self.game or self.rr_only):
             return
         if self.launcher.game_running(self.folder):
             QMessageBox.warning(self, "Wondershot Builder", "Close Wondershot, then try again.")
@@ -1194,9 +1217,13 @@ class Builder(QWidget):
             self.file = (self.config / "build.log").open("w", encoding="utf-8")
         except OSError:
             pass
+        rr = ["--ray-reconstruction"] if self.dlssd.isChecked() else []
+        if self.rr_only:
+            self.execute(["--ray-reconstruction-only", "--out", str(self.folder), "--accept-nvidia-license"] + rr, False)
+            return
         self.execute(["--game", self.game, "--out", str(self.folder), "--work", str(self.work()),
                       "--jobs", str(self.args.jobs), "--game-files", self.files_choice()] +
-                     (["--accept-nvidia-license"] if self.dlss.isChecked() else []) +
+                     (["--accept-nvidia-license"] + rr if self.dlss.isChecked() else []) +
                      (["--enable-linux-fsr4"] if self.fsr4.isChecked() else []), False)
 
     def execute(self, args, checking):

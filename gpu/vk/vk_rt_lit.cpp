@@ -172,6 +172,7 @@ Lit* lit_of(const Program& p) {
         binding += (uint32_t)st.info.image_descriptors.size();
     }
     if (where.irradiance != rt_patch::kNone) l->sky = where.irradiance;
+    l->where = where;
     if (!fragment || p.compute || p.mesh || p.fallback || where.irradiance == rt_patch::kNone || where.environment == rt_patch::kNone) {
         l->state.store(2, std::memory_order_release);
         return l;
@@ -195,6 +196,31 @@ Lit* lit_of(const Program& p) {
         l->state.store(ok ? 1 : 2, std::memory_order_release);
     });
     return l;
+}
+
+Program* lit_guided(Lit& l, const Program& p) {
+    const int state = l.guided_state.load(std::memory_order_acquire);
+    if (state) return state == 1 ? l.guided.get() : nullptr;
+    // (a stage that writes images, in a fragment stage)
+    if (!dev.features.fragmentStoresAndAtomics) return l.guided_state.store(2), nullptr;
+    l.guided_state.store(3);
+    auto v = std::make_shared<std::unique_ptr<Program>>(copy_of(p, 0x776f6e6467756964ull));
+    jobs_push([&l, v] {
+        Program& c = **v;
+        const bool ok = make_modules(c, VK_SHADER_STAGE_FRAGMENT_BIT, [&](std::vector<uint32_t>& code) {
+            std::vector<uint32_t> patched;
+            rt_patch::Found found;
+            if (!rt_patch::patch(code, l.where, 1, patched, found, true)) return false;
+            code = std::move(patched);
+            return true;
+        });
+        static std::atomic<int> told{0};
+        if (!ok && told++ < 40)
+            logf("vk: rt: lit program %016llx writes no guides: they come from the picture", (unsigned long long)c.key_base);
+        if (ok) l.guided = std::move(*v), l.guided->ready.store(true, std::memory_order_release);
+        l.guided_state.store(ok ? 1 : 2, std::memory_order_release);
+    });
+    return nullptr;
 }
 
 }   // namespace mkwvk::rt

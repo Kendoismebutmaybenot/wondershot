@@ -130,7 +130,10 @@ static void rt_trace_now(VkCommandBuffer cmd, CmdBound& cb, const NvnState& s, c
     // (its irradiance cube: known from the lit draws of the frame before, rt_note)
     in.sky = rt::sky_picture;
     end_pass(cmd);
+    // (noisy for Ray Reconstruction or gathered and smoothed: chosen here, once a frame)
+    in.rr = wonder_rr_choose(at.depth, at.width, at.height);
     if (!rt::trace(cmd, in)) rt_why("the tracer took none of it");
+    if (in.rr && !rt::traced_rr(at.depth)) wonder_rr_withdraw();
     descriptors_disturbed();
     cb.reset();
 }
@@ -145,6 +148,11 @@ static RtUse rt_before(VkCommandBuffer cmd, CmdBound& cb, const NvnState& s, con
         if (rt_mesh_of(s, d, m)) rt::scene_caster(m);
         return use;
     }
+    // (Ray Reconstruction is told what was there before anything see-through: kept at the frame's first blended draw)
+    const auto opaque = [&] {
+        if (at.depth && at.n && s.color.blend_en && rt::opaque_wanted(at.depth, at.color[0])) end_pass(cmd), rt::keep_opaque(cmd, at.color[0]);
+    };
+    opaque();
     if (rt::view() && at.depth && at.n && s.color.blend_en && rt::traced(at.depth) && at.color[0])   // (diag: over the opaque scene)
         end_pass(cmd), rt::show(cmd, at.color[0]);
     if (!rt_scene_target(s, at)) return use;
@@ -162,9 +170,15 @@ static RtUse rt_before(VkCommandBuffer cmd, CmdBound& cb, const NvnState& s, con
     if (l->state.load(std::memory_order_acquire) != 1) return use;
     use.lit = l;
     rt_trace_now(cmd, cb, s, at, *l);
+    opaque();   // (the frame's first lit draw may be a blended one)
     if (!rt::traced(at.depth) || !rt_layout(*l->program, rt::light_layout())) return use;
     use.set = rt::light_set();
     if (PipeEntry* e = rt_pipeline(*l->program, s, at, topo)) use.program = l->program.get(), use.pipe = e;
+    // (a noisy frame's draw also writes its material's guides, by its other copy once that is there. That copy tests depth and
+    // stencil before it shades: not for a draw that writes either and cuts holes. Lit draws here write no depth and do not blend)
+    if (rt::traced_rr(at.depth) && !(l->cuts && s.ds.st))
+        if (Program* g = rt::lit_guided(*l, p); g && rt_layout(*g, rt::guide_layout()))
+            if (PipeEntry* e = rt_pipeline(*g, s, at, topo)) use.program = g, use.pipe = e, use.set = rt::guide_set();
     return use;
 }
 

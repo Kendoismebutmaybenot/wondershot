@@ -79,6 +79,7 @@
 #include "pre_bloom.h"
 #include "temporal_jitter.h"
 #include "wonder_camera.h"
+#include "wonder_rr.h"
 #include "wonder_shape_replay.h"
 #include "shaders/wonder_shape_rigid_vert_spv.h"
 #include "shaders/wonder_shape_skin_vert_spv.h"
@@ -120,6 +121,7 @@ int env_switch(const char* name) {   // (-1: unset)
 }  // namespace
 
 namespace {
+std::atomic<bool> rr_failed{false};   // (Ray Reconstruction refused: conventional until a setting or the output changes)
 int env_dlss() { static const int v = env_switch("RX_VK_DLSS"); return v; }   // (read at the first ask, as the others)
 int env_fsr4() { static const int v = env_switch("RX_VK_FSR4"); return v; }
 int env_xess() { static const int v = xess_rules::env_mode(getenv("RX_VK_XESS")); return v; }
@@ -1072,6 +1074,7 @@ void temporal_reset_failure() {
     s.reason = nullptr;
     s.reason_repeats = 0;
     s.last_frame = 0;
+    rr_failed = false;
     dlss_retry();   // (and a DLSS feature that was not made, which is held off there, not by `failed`)
 }
 
@@ -1085,6 +1088,9 @@ struct WonderChain {
     WonderMode selected{};
     int quality = -1, model = 0;
     bool valid = false, debug = false;
+    bool rr = false;         // (the row, for DLSS: bit 13 of the settings)
+    bool last_rr = false;    // (the newest resolve was Ray Reconstruction's)
+    wonder_rr::Frames rr_frames;
     wonder_camera::Sample previous_camera{};
     unsigned missing = 0;
     uint64_t last = 0;
@@ -1099,6 +1105,7 @@ struct WonderChain {
 std::atomic<bool> accept_matched_scene_camera{};
 std::atomic<unsigned> requested{}, supported{}, supported3{}, supported4{}, supportedXess{}, renderSize{}, resumeSize{}, cuts{}, phases{8}, coverageJitter{};
 std::atomic<int> modelOverride{-1};
+std::atomic<uint64_t> rr_evaluated{0};       // (the newest frame it was evaluated in)
 constexpr unsigned presets[] = {13, 11, 12, 10};
 constexpr const char* qualities[] = {"Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance", "DLAA"};
 
@@ -1154,7 +1161,64 @@ void wonder_missing_scene(const char* why) {
 
 void wonder_settings() {
     menu_smaa_changed(opts.anti_aliasing);
-    requested = opts.wonder_renderer | (opts.wonder_quality << 4) | (opts.wonder_model << 8) | (opts.wonder_motion << 12);
+    requested = opts.wonder_renderer | (opts.wonder_quality << 4) | (opts.wonder_model << 8) | (opts.wonder_motion << 12) |
+                ((opts.wonder_rr != 0) << 13) | ((opts.wonder_rr_model & 3) << 14);
+}
+
+// ---- DLSS Ray Reconstruction: whether it runs, and each frame's one choice (wonder_rr.h) ----
+RrState wonder_rr_state() {
+    if (!dlss_built()) return RrState::not_built;
+    static const bool env_off = env_switch("RX_VK_RR") == 0;
+    if (env_off) return RrState::off_by_env;
+    const DlssWhy dlss = dlss_why();
+    const RrWhy why = dlssd_why();
+    if (dlss == DLSS_NEEDS_RTX || why == RrWhy::needs_rtx) return RrState::needs_rtx;
+    if (dlss == DLSS_NEEDS_DRIVER || why == RrWhy::needs_driver) return RrState::needs_driver;
+    if (why == RrWhy::no_runtime) return RrState::no_runtime;
+    if (dlss != DLSS_OK || !wu::is_dlss(opts.wonder_renderer)) return RrState::needs_dlss;
+    if (!rt::supported() || !rt::mode()) return RrState::needs_rt;
+    if (wonder_rr::quality_of(wu::quality(opts.wonder_renderer, opts.wonder_quality)) < 0) return RrState::bad_mode;
+    return rr_failed.load() ? RrState::failed : RrState::ok;
+}
+bool wonder_rr_offered() {
+    static const bool env_off = env_switch("RX_VK_RR") == 0;
+    return dlss_built() && !env_off && dlss_why() == DLSS_OK && dlssd_why() == RrWhy::ok;
+}
+bool wonder_rr_running() {
+    const uint64_t at = rr_evaluated.load();
+    return at && texture_frame_no() - at <= 2;
+}
+int wonder_rr_effective_model() { return dlssd_reported_preset(); }
+
+bool wonder_rr_choose(const Texture* depth, uint32_t w, uint32_t h) {
+    if (!opts.wonder_rr) return false;
+    const RrState state = wonder_rr_state();
+    if (state != RrState::ok) {   // (a line for each reason, once)
+        static unsigned told = 0;
+        static const char* const why[] = {"", "not in this build", "RX_VK_RR=0", "needs DLSS upscaling", "needs ray tracing",
+                                          "needs an RTX card", "needs a newer NVIDIA driver", "its runtime is not installed",
+                                          "not for Ultra Quality", "it failed"};
+        if (!(told & 1u << (int)state)) told |= 1u << (int)state, logf("vk: Wonder RR unavailable: %s", why[(int)state]);
+        return false;
+    }
+    auto& s = st();
+    std::lock_guard lock(s.mu);
+    // (only for a frame the resolve will take: the size and depth it upscales, the feature already made for them, and the
+    // tone mapper's pass not one of a menu's left alone)
+    const bool ready = wonder_active() && wu::is_dlss(wc.renderer) && !wc.debug && depth && !wonder_menu_sdr_now() &&
+                       depth->format == VK_FORMAT_D24_UNORM_S8_UINT && (w | (h << 16)) == renderSize.load() &&
+                       dlssd_ready(w, h, wc.ow, wc.oh, wonder_rr::quality_of(wc.quality), wonder_rr::preset_of((wc.settings >> 14) & 3));
+    const bool held = wc.rr_frames.held(texture_frame_no());
+    const bool chosen = wc.rr_frames.choose(texture_frame_no(), ready);
+    if (!held && wc.rr_frames.held(texture_frame_no()))
+        logf("vk: Wonder RR: noisy frames were not taken by the resolve: conventional for %llu frames",
+             (unsigned long long)wonder_rr::Frames::kHold);
+    return chosen;
+}
+void wonder_rr_withdraw() {
+    auto& s = st();
+    std::lock_guard lock(s.mu);
+    wc.rr_frames.withdraw(texture_frame_no());
 }
 void wonder_camera_cut() { ++cuts, rt::camera_cut(); }
 int wonder_render_size() { return (int)renderSize.load(); }
@@ -1220,7 +1284,9 @@ void wonder_present(uint32_t w, uint32_t h) {
     wc.valid = false;
     modelOverride = -1;
     wc.edgeValid = false;
+    rr_failed = false;   // (a changed row or output may try again)
     wc.renderer = wu::renderer(next);
+    wc.rr = (next & (1u << 13)) && wu::is_dlss(wc.renderer);
     accept_matched_scene_camera.store(wc.renderer == wu::Fsr3 || wc.renderer == wu::Xess, std::memory_order_relaxed);
     wc.quality = wu::quality(wc.renderer, (next >> 4) & 7u);
     wc.model = (next >> 8) & 3;
@@ -1237,7 +1303,9 @@ void wonder_present(uint32_t w, uint32_t h) {
     } else if (wc.renderer == wu::Xess) wc.selected = wc.xess_modes[wc.quality];
     else wc.selected = wc.modes[wc.quality];
     auto& m = wc.selected;
-    phases = dlss_jitter_phases(m.width, m.height, w, h);
+    // (Ray Reconstruction's own size for the mode: DLSS's, as it answers today)
+    if (WonderMode own; wc.rr && wonder_rr_optimal(w, h, wc.quality, own)) m.width = own.width, m.height = own.height;
+    phases = wonder_rr::jitter_phases(dlss_jitter_phases(m.width, m.height, w, h), wc.rr);
     coverageJitter = wonder_coverage_jitter::pattern(m.width,m.height,w,h,phases.load());
     renderSize = m.width | (m.height << 16);
     if (wu::is_dlss(wc.renderer))
@@ -1393,8 +1461,21 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     unsigned generation = cuts.load();
     f.reset = !wc.valid || ready == 2 || wc.last + 1 != now || generation != wc.generation;
     if (!ngx && !wonder_fsr::same_projection(current_cam, wc.previous_camera)) f.reset = true;
-    f.jitter_phases = dlss_jitter_phases(w, h, wc.ow, wc.oh);
+    f.jitter_phases = wonder_rr::jitter_phases(dlss_jitter_phases(w, h, wc.ow, wc.oh), wc.rr);
     wonder_coverage_jitter::sample((unsigned)now,f.jitter_phases,coverageJitter.load(),f.jitter);
+    // (Ray Reconstruction: a frame traced noisy goes to it in DLSS's place; else its feature is made here, for the next)
+    RrFrame rr{};
+    const bool noisy = ngx && !wc.debug && rt::rr_frame(depth, rr);
+    if (ngx && !noisy && !wc.debug && rt::traced(depth) && opts.wonder_rr && wonder_rr_state() == RrState::ok) {
+        const int quality = wonder_rr::quality_of(wc.quality), preset = wonder_rr::preset_of((wc.settings >> 14) & 3);
+        const char* refused = nullptr;
+        if (!dlssd_ready(w, h, wc.ow, wc.oh, quality, preset) && !dlssd_prepare(cmd, w, h, wc.ow, wc.oh, quality, preset, &refused)) {
+            rr_failed = true;
+            logf("vk: Wonder RR failed: %s (%ux%u -> %ux%u): DLSS as before", refused ? refused : "not now", w, h, wc.ow, wc.oh);
+        }
+    } else if (!opts.wonder_rr)
+        dlssd_release();
+    if (noisy != wc.last_rr) f.reset = true;   // (the other network's history is stale)
     float project[16]{};
     const bool consecutive = !f.reset;
     const bool have_cam = consecutive && wonder_camera::reprojection(current_cam, wc.previous_camera, project);
@@ -1444,6 +1525,7 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
         read = 1 - read;
     }
     std::swap(wc.pyramid[0], wc.pyramid[1]);
+    // (after Ray Reconstruction too: it upscales with the same jitter as DLSS, and leaves the same shimmer on edges at rest)
     bool still = have_cam && !f.reset && !wc.debug;
     if (still) for (int x : {-1,1}) for (int y : {-1,1}) for (int z : {-1,1}) {
         const float q=project[12]*x+project[13]*y+project[14]*z+project[15];
@@ -1508,7 +1590,36 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
 
     }
     wonder_shape_overlay(cmd, depth, object_scene, dv, w, h, current_cam, wc.previous_camera, f.jitter, have_cam && !f.reset, wc.debug);
-    if (!wc.debug && !engine->evaluate(cmd, f)) {
+    bool reconstructed = false;
+    if (noisy) {
+        rt::rr_motion(cmd, f.depth, f.motion, f.color);
+        full_barrier(cmd);
+        rr.color = f.color, rr.depth = f.depth, rr.motion = f.motion, rr.output = f.output;
+        std::memcpy(rr.jitter, f.jitter, sizeof rr.jitter);
+        rr.render_w = w, rr.render_h = h, rr.reset = f.reset;
+        const int preset = wonder_rr::preset_of((wc.settings >> 14) & 3);
+        // (a row changed since the frame was traced: its feature is not this one's. The next frame makes the new one)
+        const bool made = !rr_failed.load() && dlssd_ready(w, h, wc.ow, wc.oh, wonder_rr::quality_of(wc.quality), preset);
+        reconstructed = made && dlssd_evaluate(cmd, rr);
+        wc.rr_frames.taken(now);
+        if (reconstructed) {
+            rr_evaluated = now;
+            static uint64_t told[8]{};
+            static unsigned n = 0;
+            const uint64_t key = uint64_t(w) << 48 | uint64_t(wc.ow) << 32 | uint64_t(wc.quality) << 8 | uint64_t(preset);
+            if (std::find(told, told + 8, key) == told + 8) {
+                told[n++ % 8] = key;
+                const int took = dlssd_reported_preset();
+                logf("vk: Wonder RR %ux%u -> %ux%u, preset %c (%s), mode %s evaluated", w, h, wc.ow, wc.oh,
+                     'A' + (took ? took : preset) - 1, took ? "NGX reported" : "hint only", qualities[wc.quality]);
+            }
+        } else {   // (never a black frame: DLSS draws this one, noisy as it is, from a new history)
+            if (made) rr_failed = true, logf("vk: Wonder RR failed: DLSS from this frame on");
+            f.reset = true;
+        }
+    }
+    wc.last_rr = reconstructed;
+    if (!wc.debug && !reconstructed && !engine->evaluate(cmd, f)) {
         full_barrier(cmd);
         if (!ngx && engine->retry) {
             wc.edgeValid = wc.valid = false; // transient allocation/dispatch failure; next frame resets

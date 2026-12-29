@@ -13,8 +13,7 @@ struct Sample { float vp[16]{}, projection[16]{}; bool valid = false; bool minus
 inline bool close(float a, float b) {
     return std::isfinite(a) && std::isfinite(b) && std::abs(a-b) <= .00015f*(1.f+std::max(std::abs(a),std::abs(b)));
 }
-// NVN's ordinary right-handed perspective projection. Keep this opt-in: a camera
-// acceptable for FSR's depth input does not change the existing DLSS motion path.
+// NVN's ordinary right-handed perspective projection: the maps'. Opt-in, for scene draws alone.
 inline bool perspective(const float* p) {
     return p[12]==0.f && p[13]==0.f && p[14]==-1.f && p[15]==0.f;
 }

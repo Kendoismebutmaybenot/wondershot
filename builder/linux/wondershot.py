@@ -308,6 +308,12 @@ def rebuild_args(folder, have, *, include_fsr4=False):
     return (game, mode, data.get("fsr4") == "1") if include_fsr4 else (game, mode)
 
 
+def keep_choices(a, stamp):
+    """A rebuild takes the NVIDIA choices the install was built with (its version file's dlss= and dlssd= lines)"""
+    a.accept_nvidia_license |= stamp.get("dlss") == "1"
+    a.ray_reconstruction |= stamp.get("dlssd") == "1"
+
+
 def play(folder):
     if not recover(folder):
         raise SystemExit(1)
@@ -327,6 +333,8 @@ def build_command(a, folder, game, mode):
         cmd.append("--enable-linux-fsr4")
     if a.accept_nvidia_license:
         cmd.append("--accept-nvidia-license")
+        if a.ray_reconstruction:
+            cmd.append("--ray-reconstruction")
     if a.work:
         cmd.extend(["--work", str(a.work.resolve())])
     return cmd
@@ -369,6 +377,10 @@ def main():
     ap.add_argument("--no-update", action="store_true", help="Skip the update check and automatic rebuild this time")
     ap.add_argument("--enable-linux-fsr4", action="store_true", help="Install the optional bundled Linux FSR 4 provider")
     ap.add_argument("--accept-nvidia-license", action="store_true", help="Accept the NVIDIA RTX SDK licence and enable DLSS")
+    ap.add_argument("--ray-reconstruction", action="store_true",
+                    help="With --accept-nvidia-license: install NVIDIA's DLSS Ray Reconstruction too (about 48 MB)")
+    action.add_argument("--ray-reconstruction-only", action="store_true",
+                        help="Add (with --ray-reconstruction) or remove Ray Reconstruction in --out; nothing is compiled")
     ap.add_argument("--game-files", choices=["copy", "link", "direct"], default="link",
                     help="link (default): read the dump where it is; copy: copy romfs and dlc into the game folder; "
                          "direct (.nup only): unpack nothing, the game reads its files from the .nup")
@@ -387,6 +399,14 @@ def main():
         worked, said = relink(folder, a.game.expanduser().resolve() if a.game else None, a.check_relink)
         print(said, file=sys.stdout if worked else sys.stderr)
         return 0 if worked else 1
+    if a.ray_reconstruction_only:
+        cmd = [sys.executable, "-I", "-B", "-u", str(ROOT / "nx2/make_wonder.py"), "--ray-reconstruction-only", "--out",
+               str(folder)]
+        if a.accept_nvidia_license:
+            cmd.append("--accept-nvidia-license")
+        if a.ray_reconstruction:
+            cmd.append("--ray-reconstruction")
+        return subprocess.call(cmd)
     if a.check and not a.game:
         ap.error("--check requires --game")
     have = builder.installed_version(str(ROOT))
@@ -423,6 +443,7 @@ def main():
             play(folder)
         a.game, a.game_files, had_fsr4 = rebuild
         a.enable_linux_fsr4 |= had_fsr4
+        keep_choices(a, pending(folder, have) or {})
         print(f"Rebuilding your game for {have}…", flush=True)
     if not a.game:
         ap.print_help()

@@ -191,6 +191,7 @@ class Flow:
             return
         game, mode, had_fsr4 = rebuild
         self.args.enable_linux_fsr4 |= had_fsr4
+        launcher.keep_choices(self.args, launcher.pending(folder, self.have) or {})
         self.model.step("Updating your game…")
         print(f"Rebuilding your game for {self.have}…", flush=True)
         command = launcher.build_command(self.args, folder, game.expanduser().resolve(), mode)

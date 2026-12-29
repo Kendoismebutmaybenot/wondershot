@@ -68,6 +68,8 @@ struct Options {
     int rt_emissive = 0;    // (Wonder, ray tracing) emissive lighting: 0 off, 1 on
     int rt_resolution = 0;  // (Wonder, ray tracing) ray resolution: 0 Half, 1 Full
     int rt_strength = 1;    // (Wonder, ray tracing) how far it changes the picture, whatever the preset: 0 Natural, 1 Strong, 2 Very strong
+    int wonder_rr = 0;      // (Wonder, DLSS Ray Reconstruction) NVIDIA's denoiser for the ray traced light: 0 off, 1 on
+    int wonder_rr_model = 0;   // its network: 0 Preset F, 1 Preset E
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
     int shadow_res = 0;   // (longshot) Shadow resolution, the sun's cascades: 0 Auto (the size for the card's memory,

@@ -8,6 +8,16 @@
 //   image 0  r the sun's visibility (times the game's own shadow map's), g ambient occlusion, b the local lights' visibility, a 1: g stands for the game's own AO, or goes on the light from around in a program with none
 //   image 1  rgb light bounced onto the surface (radiance: as the irradiance cube's), a not read
 //   image 2  rgb what the surface mirrors, a how much of it (0: the game's reflection cubes)
+//
+// `guides`: a second copy, for DLSS Ray Reconstruction's frames (wonder_rr.h). The game's main becomes a function that reads
+// the three texels from variables of ours, and a new main asks it what the surface is before it draws. With nothing in shade,
+// no bounce and nothing mirrored it says the surface's colour under the game's own light (every picture of it, and its glow);
+// what a white mirrored colour adds to that is its specular reflectance, the equation being linear in it. Both are written,
+// noise free and 0 to 1, to
+//   image 3  storage, rgba16f: diffuse albedo, a 1 (0 where no such copy drew)
+//   image 4  storage, rgba16f: specular albedo, a 1
+// and the last call draws with the real light. Depth and stencil are then tested first, as a stage that writes images needs
+// (a lit draw writes no depth: the prepass did)
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -68,8 +78,11 @@ struct Out {
 };
 }   // namespace detail
 
-/// set: the descriptor set the three images are bound in (bindings 0 to 2, sampled images)
-inline bool patch(const std::vector<uint32_t>& in, const Where& where, uint32_t set, std::vector<uint32_t>& out, Found& found) {
+/// set: the descriptor set the three images are bound in (bindings 0 to 2, sampled images). guides: the copy above, its two
+/// images at bindings 3 and 4; false too for a program that cannot be run three times (it writes memory, its depth, or has no
+/// colour of four floats at location 0)
+inline bool patch(const std::vector<uint32_t>& in, const Where& where, uint32_t set, std::vector<uint32_t>& out, Found& found,
+                  bool guides = false) {
     using namespace detail;
     found = {};
     if (in.size() < 6 || in[0] != 0x07230203u) return false;
@@ -86,9 +99,29 @@ inline bool patch(const std::vector<uint32_t>& in, const Where& where, uint32_t 
     std::unordered_map<uint32_t, size_t> def;                                              // (a result's instruction)
     std::unordered_map<uint32_t, uint32_t> glossary;
     size_t globals_end = 0;
+    // (for the guides' copy: what it needs found, and what refuses it)
+    uint32_t boolean = 0, store_img = 0, out0 = 0, void_type = 0, main_type = 0;
+    std::unordered_map<uint32_t, bool> at_zero, memory;   // (ids at location 0; pointers into storage buffers)
+    std::vector<std::pair<uint32_t, uint32_t>> inits;     // (the program's own variables that start at a value)
+    std::vector<uint32_t> privates;
+    bool refused = false, early = false;
     for (size_t k = 0; k < code.size(); k++) {
         const Ins& c = code[k];
         const uint32_t* a = &in[c.at];
+        if (c.op == 20) boolean = a[1];
+        else if (c.op == kTypeImage && c.n == 9 && a[2] == f32 && a[3] == 1 && !a[4] && !a[5] && !a[6] && a[7] == 2 && a[8] == 2) store_img = a[1];
+        else if (c.op == kDecorate && c.n == 4 && a[2] == 30 && !a[3]) at_zero[a[1]] = true;
+        else if (c.op == 16 /* OpExecutionMode */) early |= a[2] == 9, refused |= a[2] == 12;   // (it writes its own depth)
+        // (a uniform block is only written where it is an older storage buffer: either counts)
+        else if (c.op == kVariable && (a[3] == 2 || a[3] == 12)) memory[a[2]] = true;
+        else if (c.op == kVariable && a[3] == 6) {
+            privates.push_back(a[2]);
+            if (c.n == 5) inits.push_back({a[2], a[4]});
+        } else if (c.op == kVariable && a[3] == 3 && at_zero.count(a[2])) out0 = a[2];
+        else if ((c.op == kAccessChain || c.op == 66) && memory.count(a[3])) memory[a[2]] = memory[a[3]];
+        else if (c.op == 62 /* OpStore */) refused |= memory.count(a[1]) != 0;
+        else if (c.op == 99 /* OpImageWrite */ || (c.op >= 228 && c.op <= 242)) refused = true;   // (atomics)
+        else if (c.op == kFunction && a[2] == entry) void_type = a[1], main_type = a[4];
         if (c.op == kEntryPoint && c.n > 3) {
             if (a[1] != 4) return false;   // (a fragment stage)
             entry = a[2];
@@ -113,6 +146,13 @@ inline bool patch(const std::vector<uint32_t>& in, const Where& where, uint32_t 
             def[a[2]] = k;
     }
     if (!f32 || !v2 || !v4 || !entry || !frag_coord || !globals_end) return false;
+    if (guides) {
+        // (its colour: a variable of four floats of its own at location 0)
+        bool colour = false;
+        for (const Ins& c : code)
+            if (c.op == kVariable && in[c.at + 2] == out0) colour = pointee[in[c.at + 1]] == v4;
+        if (refused || !colour || !main_type) return false;
+    }
     const auto is_const = [&](uint32_t id, uint32_t v) {
         const auto it = constant.find(id);
         return it != constant.end() && it->second == v;
@@ -174,6 +214,19 @@ inline bool patch(const std::vector<uint32_t>& in, const Where& where, uint32_t 
     g.op(kConstant, i32, lod0, 0);
     const uint32_t one = g.next++;
     g.op(kConstant, f32, one, 0x3f800000u);
+    uint32_t inner = 0, priv[3]{}, images[2]{}, nil = 0, huge = 0;
+    if (guides) {
+        inner = g.next++, nil = g.next++, huge = g.next++;
+        g.op(kConstant, f32, nil, 0u), g.op(kConstant, f32, huge, 0x7149f2cau);   // (1e30: over it is no colour)
+        if (!boolean) boolean = g.next++, g.op(20, boolean);
+        const uint32_t private_ptr = g.next++;
+        g.op(kTypePointer, private_ptr, 6, v4);
+        for (uint32_t& v : priv) v = g.next++, g.op(kVariable, private_ptr, v, 6);
+        if (!store_img) store_img = g.next++, g.op(kTypeImage, store_img, f32, 1, 0, 0, 0, 2, 2 /* Rgba16f */);
+        const uint32_t store_ptr = g.next++;
+        g.op(kTypePointer, store_ptr, 0, store_img);
+        for (uint32_t& v : images) v = g.next++, g.op(kVariable, store_ptr, v, 0);
+    }
     o.next = g.next;
 
     uint32_t light[3]{}, sun = 0, ao = 0, local = 0, ao_ours = 0, bounced = 0, mirrored = 0, mirror_much = 0, mirror_rest = 0;
@@ -193,20 +246,33 @@ inline bool patch(const std::vector<uint32_t>& in, const Where& where, uint32_t 
         if (c.op == kFunction) in_main = a[2] == entry;
         // the interface lists every global from SPIR-V 1.4 on
         if (c.op == kEntryPoint && in[1] >= 0x00010400u) {
-            o.w.push_back((c.n + 3) << 16 | kEntryPoint);
+            std::vector<uint32_t> more(vars, vars + 3);
+            if (guides) more.insert(more.end(), priv, priv + 3), more.insert(more.end(), images, images + 2);
+            o.w.push_back((c.n + (uint32_t)more.size()) << 16 | kEntryPoint);
             o.w.insert(o.w.end(), a + 1, a + c.n);
-            o.w.insert(o.w.end(), vars, vars + 3);
+            o.w.insert(o.w.end(), more.begin(), more.end());
+            if (guides && !early) o.op(16, entry, 9 /* EarlyFragmentTests */);
+            continue;
+        }
+        if (c.op == kEntryPoint && guides && !early) {
+            o.w.insert(o.w.end(), a, a + c.n);
+            o.op(16, entry, 9);
             continue;
         }
         // our variables' decorations go before the first type (the annotations come right before the types)
         if (!glossary.count(0) && (c.op == 19 || c.op == 20 || c.op == kTypeInt || c.op == kTypeFloat)) {
             glossary[0] = 1;
             for (uint32_t i = 0; i < 3; i++) o.op(kDecorate, vars[i], 34, set), o.op(kDecorate, vars[i], 33, i);
+            for (uint32_t i = 0; i < 2 && guides; i++) o.op(kDecorate, images[i], 34, set), o.op(kDecorate, images[i], 33, 3 + i);
         }
         if (in_main && !begun && c.op != kFunction && c.op != kLabel && c.op != kVariable) {   // the images' texels, first in main
             begun = true;
             const uint32_t fc = o.val(kLoad, v4, frag_coord), xy = o.val(kShuffle, v2, fc, fc, 0, 1), at = o.val(kConvertFToS, i2, xy);
             for (int i = 0; i < 3; i++) {
+                if (guides) {   // (the new main puts them there)
+                    light[i] = o.val(kLoad, v4, priv[i]);
+                    continue;
+                }
                 const uint32_t im = o.val(kLoad, img, vars[i]);
                 light[i] = o.val(kFetch, v4, im, at, 2, lod0);
             }
@@ -223,6 +289,7 @@ inline bool patch(const std::vector<uint32_t>& in, const Where& where, uint32_t 
         }
         if (!in_main || !begun) {
             o.w.insert(o.w.end(), a, a + c.n);
+            if (guides && c.op == kFunction && in_main) o.w[o.w.size() - c.n + 2] = inner;   // (its name is the new main's)
             continue;
         }
         // (the instruction as it is, its result under another id; then the old id from it)
@@ -311,6 +378,51 @@ inline bool patch(const std::vector<uint32_t>& in, const Where& where, uint32_t 
             }
         }
         o.w.insert(o.w.end(), a, a + c.n);
+    }
+    if (guides && begun) {   // the new main
+        o.op(kFunction, void_type, entry, 0, main_type);
+        o.op(kLabel, o.next++);
+        const uint32_t fc = o.val(kLoad, v4, frag_coord), xy = o.val(kShuffle, v2, fc, fc, 0, 1), at = o.val(kConvertFToS, i2, xy);
+        uint32_t real[3];
+        for (int i = 0; i < 3; i++) real[i] = o.val(kFetch, v4, o.val(kLoad, img, vars[i]), at, 2, lod0);
+        const auto put = [&](int i, uint32_t v) { o.op(62 /* OpStore */, priv[i], v); };
+        const auto call = [&] {
+            for (const auto& [var, value] : inits) o.op(62, var, value);
+            o.val(57 /* OpFunctionCall */, void_type, inner);
+        };
+        // (every light full but none bounced; the game's reflections off, then ours white)
+        put(0, o.val(kConstruct, v4, one, one, one, o.val(kExtract, f32, real[0], 3)));
+        put(1, o.val(kConstruct, v4, nil, nil, nil, nil));
+        put(2, o.val(kConstruct, v4, nil, nil, nil, one));
+        call();
+        const uint32_t dark = o.val(kLoad, v4, out0);
+        put(2, o.val(kConstruct, v4, one, one, one, one));
+        call();
+        const uint32_t white = o.val(kLoad, v4, out0);
+        const auto pick = [&](uint32_t test, uint32_t a, uint32_t b) { return o.val(169 /* OpSelect */, f32, test, a, b); };
+        const auto over = [&](uint32_t a, uint32_t b) { return o.val(186 /* OpFOrdGreaterThan */, boolean, a, b); };
+        // (0 to 1: nothing under 0 or no number, and the whole colour down by its largest channel where that is over 1)
+        const auto guide = [&](uint32_t image, const uint32_t (&value)[3]) {
+            uint32_t x[3];
+            for (int k = 0; k < 3; k++) {
+                const uint32_t under = o.val(184 /* OpFOrdLessThan */, boolean, value[k], huge);
+                x[k] = pick(o.val(167 /* OpLogicalAnd */, boolean, over(value[k], nil), under), value[k], nil);
+            }
+            uint32_t most = one;
+            for (int k = 0; k < 3; k++) most = pick(over(x[k], most), x[k], most);
+            for (uint32_t& v : x) v = o.val(136 /* OpFDiv */, f32, v, most);
+            const uint32_t texel = o.val(kConstruct, v4, x[0], x[1], x[2], one);
+            o.op(99 /* OpImageWrite */, o.val(kLoad, store_img, image), at, texel);
+        };
+        uint32_t diffuse[3], specular[3];
+        for (int k = 0; k < 3; k++) {
+            diffuse[k] = o.val(kExtract, f32, dark, k);
+            specular[k] = o.val(kFSub, f32, o.val(kExtract, f32, white, k), diffuse[k]);
+        }
+        guide(images[0], diffuse), guide(images[1], specular);
+        for (int i = 0; i < 3; i++) put(i, real[i]);
+        call();
+        o.w.push_back(1u << 16 | 253 /* OpReturn */), o.w.push_back(1u << 16 | 56 /* OpFunctionEnd */);
     }
     o.w[3] = o.next;
     out = std::move(o.w);

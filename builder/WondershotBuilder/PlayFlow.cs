@@ -200,6 +200,7 @@ sealed class PlayFlow
         }
         var args = new List<string> { "--game", game, "--out", Folder, "--work", MainWindow.SavedWorkspace(Folder), "--game-files", mode };
         if (stamp.GetValueOrDefault("dlss") == "1") args.Add("--accept-nvidia-license");
+        if (stamp.GetValueOrDefault("dlssd") == "1") args.Add("--ray-reconstruction");
         if (stamp.GetValueOrDefault("xess") == "1") args.Add("--accept-intel-license");
         if (stamp.GetValueOrDefault("fsr4") == "1") args.Add("--accept-amd-license");
         var target = Target(tools!, sourceTag);

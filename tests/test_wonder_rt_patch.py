@@ -1,5 +1,7 @@
 """The traced light put into a lit fragment program (gpu/vk/rt_lit_patch.h): small programs of our own, shaped as a forward lit
-one is, are patched, and what comes out is valid SPIR-V with the light in every term it was asked for and in no other. No game or GPU.
+one is, are patched, and what comes out is valid SPIR-V with the light in every term it was asked for and in no other. And Ray
+Reconstruction's copy of them (guides): the game's main called three times over, the material's two guides written, depth tested
+first, and a program that writes memory or its depth refused. No game or GPU.
 
     python -I -B tests/test_wonder_rt_patch.py [--cxx g++]
 
@@ -44,13 +46,14 @@ int main(int, char** v) {
     uint32_t* at[] = {&a.environment, &a.lights, &a.irradiance, &a.glossy, &a.mirror};
     for (int i = 0; i < 5; i++) *at[i] = (uint32_t)atoi(v[3 + i]);
     Found r;
-    const bool ok = patch(in, a, 1, out, r);
+    const bool guides = atoi(v[8]) != 0;
+    const bool ok = patch(in, a, 1, out, r, guides);
     printf("%d %d %d %d %d %d %d %d %d\n", ok, r.sun, r.shadow, r.occlusion, r.local, r.irradiance, r.glossy, r.mirror, r.around);
     // a truncated program is refused, never read past
     std::vector<uint32_t> cut(in.begin(), in.begin() + in.size() / 2), none;
     cut.back() = 0xffff0000u;
     Found q;
-    if (patch(cut, a, 1, none, q)) return 3;
+    if (patch(cut, a, 1, none, q, guides)) return 3;
     if (!ok) return 0;
     f = fopen(v[2], "wb");
     fwrite(out.data(), 4, out.size(), f);
@@ -101,6 +104,45 @@ PROGRAMS = {
 }
 
 
+# (lit programs Ray Reconstruction's copy must take too, or must not: name: (declarations, body, taken))
+LIT = f"{SUN} {CUBES} "
+END = "colour = vec4(texture(albedo, uv.xy).rgb * (sun + sky) + glossy + mirrored, 1);"
+GUIDED = {
+    "cut": ("", "if (texture(albedo, uv.xy).a < 0.5) discard; " + LIT + END, True),
+    # (the program's own storage picture of the guides' format: its type is declared once)
+    "picture": ("layout(set = 0, binding = 8, rgba16f) uniform readonly image2D before;",
+                LIT + END.replace("+ mirrored", "+ mirrored + imageLoad(before, ivec2(0)).rgb"), True),
+    "depth": ("", LIT + END + " gl_FragDepth = 0.5;", False),
+    "writes": ("layout(set = 0, binding = 8) buffer W { uint seen[]; } w;", LIT + END + " w.seen[0] = 1u;", False),
+}
+
+
+def disassembly(path):
+    return subprocess.run(["spirv-dis", "--raw-id", str(path)], check=True, capture_output=True, text=True).stdout
+
+
+def guides_of(glslang, val, exe, d):
+    programs = {"whole": ("", PROGRAMS["whole"][0], True), "shadowed": ("", PROGRAMS["shadowed"][0], True), **GUIDED}
+    for name, (declare, body, taken) in programs.items():
+        src, spv, out = d / f"g_{name}.frag", d / f"g_{name}.spv", d / f"g_{name}.out.spv"
+        src.write_text(HEAD.replace("void main() {", declare + "\nvoid main() {") + "    " + body + "\n}\n", encoding="utf-8")
+        for target in ("vulkan1.1", "vulkan1.2"):
+            subprocess.run([glslang, "-V", "--target-env", target, "-o", str(spv), str(src)], check=True, stdout=subprocess.DEVNULL)
+            got = subprocess.run([str(exe), str(spv), str(out), "0", "1", "3", "4", "2", "1"], check=True, capture_output=True,
+                                 text=True).stdout
+            assert got.startswith("1 " if taken else "0 "), f"guides, {name} {target}: {got}"
+            if not taken:
+                continue
+            if val:
+                r = subprocess.run([val, "--target-env", target, "--scalar-block-layout", str(out)], capture_output=True, text=True)
+                assert r.returncode == 0, f"guides, {name} {target}: not valid SPIR-V: {r.stdout}{r.stderr}"
+            if shutil.which("spirv-dis"):
+                text = disassembly(out)
+                assert text.count("OpFunctionCall") == 3 and text.count("OpImageWrite") == 2, f"guides, {name}: three calls, two guides"
+                assert "EarlyFragmentTests" in text, f"guides, {name}: depth is tested first"
+                assert text.index("OpImageWrite") < text.rindex("OpFunctionCall"), f"guides, {name}: the real light draws last"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cxx", default="g++")
@@ -121,7 +163,7 @@ def main():
             src.write_text(HEAD + "    " + body + "\n}\n", encoding="utf-8")
             for target in ("vulkan1.1", "vulkan1.2"):   # (SPIR-V 1.3 and 1.5: the interface lists other things)
                 subprocess.run([glslang, "-V", "--target-env", target, "-o", str(spv), str(src)], check=True, stdout=subprocess.DEVNULL)
-                got = subprocess.run([str(exe), str(spv), str(out), "0", "1", "3", "4", "2"], check=True, capture_output=True,
+                got = subprocess.run([str(exe), str(spv), str(out), "0", "1", "3", "4", "2", "0"], check=True, capture_output=True,
                                      text=True).stdout.strip()
                 if want is None:
                     assert got.startswith("0 "), f"{name} {target}: patched, and it is not lit: {got}"
@@ -130,6 +172,7 @@ def main():
                 if val:
                     r = subprocess.run([val, "--target-env", target, "--scalar-block-layout", str(out)], capture_output=True, text=True)
                     assert r.returncode == 0, f"{name} {target}: not valid SPIR-V: {r.stdout}{r.stderr}"
+        guides_of(glslang, val, exe, d)
     print("PASS: the traced light is in each term of a lit program, and an unlit one is left alone"
           + ("" if val else " (no spirv-val: validity not checked)"))
     return 0

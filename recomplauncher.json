@@ -91,6 +91,19 @@
         }
       },
       {
+        "id": "dlssd",
+        "label": "NVIDIA DLSS Ray Reconstruction (RTX, about 48 MB)",
+        "note": "NVIDIA's denoiser for the ray traced light. Also installs DLSS, which it needs.",
+        "gpu": "nvidia",
+        "os": ["windows", "linux"],
+        "default": false,
+        "args": ["--accept-nvidia-license", "--ray-reconstruction"],
+        "license": {
+          "name": "NVIDIA RTX SDKs license",
+          "url": "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt"
+        }
+      },
+      {
         "id": "xess",
         "label": "Intel XeSS Super Resolution",
         "note": "Downloads Intel's optional Windows runtime on the first enabled build. Requires a compatible GPU.",

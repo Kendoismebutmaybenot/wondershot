@@ -1,6 +1,8 @@
 """What the ray tracer's history rests on (gpu/vk/shaders/wrt_*): a surface that the game's draw order pushes in depth is as deep
 in this frame as in the one before, by the shaders' own rule, and pair() spreads its samples evenly over neighbours and over
-frames. The functions are taken from the shaders and compiled as C++. No game or GPU.
+frames. And a mesh drawn with another range of its indices (the game culls its terrain so as the camera pans) keeps its
+material and its history (vk_rt_scene.cpp Mesh::kin). The functions are taken from the sources and compiled as C++. No game
+or GPU.
 
     python -I -B tests/test_wonder_rt_history.py [--cxx g++]
 """
@@ -101,6 +103,24 @@ int main() {
     std::printf("empty cells of 256: %d over neighbours, %d over frames\n", near, far);
     need(near < 75, "neighbours' samples spread evenly");
     need(far < 75, "a pixel's samples spread evenly over frames");
+    {
+        Mesh m;
+        m.place = {0x10000, 32}, m.base_vertex = 5, m.index = 0x20000, m.count = 900, m.object[19] = 7;
+        Mesh culled = m;
+        culled.index = 0x20300, culled.count = 600;
+        need(culled.kin() == m.kin(), "another range of its indices is the same mesh");
+        Mesh other = m;
+        other.object[19] = 8;
+        need(other.kin() != m.kin(), "another object is not");
+        other = m, other.place.at += 4096;
+        need(other.kin() != m.kin(), "another mesh is not");
+        other = m, other.base_vertex = 6;
+        need(other.kin() != m.kin(), "nor other vertices of one buffer");
+        m.batch = culled.batch = true, m.extra = culled.extra = 0x30000;
+        need(culled.kin() == m.kin(), "the same for a batch");
+        other = culled, other.extra = 0x31000;
+        need(other.kin() != m.kin(), "another batch is not");
+    }
     std::puts("PASS: ray tracing history.");
 }
 """
@@ -140,12 +160,24 @@ def main():
     anchor = function(trace, "uvec2 shadow_cell(")
     assert "scene.frame" not in anchor and "gl_GlobalInvocationID" not in anchor and "uvec2(mod(" in anchor
     assert "shadow_cell(at.xyz, face.flat_n, cutout_footprint)" in trace
-    for sample in ("pair(shadow_px, scene.frame)", "pair(shadow_px + 7u", "between_layers(shadow_px, from, eye)"):
+    # (draw() is pair() wherever the light is smoothed here; only Ray Reconstruction's frames take white noise)
+    assert "if (scene.rr == 0u) return pair(cell, n);" in function(trace, "vec2 draw(")
+    for sample in ("draw(shadow_px, scene.frame)", "draw(shadow_px + 7u", "between_layers(shadow_px, from, eye"):
         assert sample in trace, "world-anchored shadow sequence: " + sample
     place = {"at.xyz": "at", "was": "was"}
     assert now[1] in place and then[1] in place, "the depths kept and compared are of the surface's real place: %s, %s" % (now[1], then[1])
+    # The material is found, and the history tagged, by what the range of indices does not change
+    assert "s.materials[m.kin()] = x;" in scene and "const uint64_t stable = mix(twin ? owner : d.kin, " in scene
+    assert re.search(r"find\(d\.owner\);\s*\n.*find\(d\.shape\);\s*\n.*find\(d\.kin\);", scene), "owner, shape, then kin"
+    mesh = (
+        "static uint32_t word(float f) { uint32_t w; std::memcpy(&w, &f, 4); return w; }\n"
+        + function(scene, "uint64_t mix(uint64_t h, uint64_t v) {").replace("uint64_t mix", "static uint64_t mix")
+        + "struct Mesh { struct { uint64_t at = 0; uint32_t stride = 0; } place; uint64_t index = 0, extra = 0; uint32_t count = 0;\n"
+        + "    int base_vertex = 0; bool batch = false; float object[36]{}; uint64_t kin() const; };\n"
+        + function(scene, "uint64_t Mesh::kin() const {")
+    )
     source = "\n".join(
-        [SHIM, function(common, "float kept_depth("), function(hit, "bool receiver_better("),
+        [SHIM, "#include <cstring>\n", mesh, function(common, "float kept_depth("), function(hit, "bool receiver_better("),
          function(common, "bool guide_surface("), function(common, "vec2 pair("),
          CHECKS.replace("NOW", place[now[1]]).replace("THEN", place[then[1]])]
     )

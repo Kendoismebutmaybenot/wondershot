@@ -16,8 +16,24 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
+# (the renderer's side of the Ray Reconstruction rows, as vk_temporal.h and vk_dlss.h declare it)
+TEMPORAL = r"""
+#pragma once
+namespace mkwvk {
+enum class RrState { ok, not_built, off_by_env, needs_dlss, needs_rt, needs_rtx, needs_driver, no_runtime, bad_mode, failed };
+RrState wonder_rr_state();
+int wonder_rr_effective_model();
+}
+"""
+DLSS = r"""
+#pragma once
+namespace mkwvk { void wonder_settings(); }
+"""
+
 MAIN = r'''
 #include "menu_module.h"
+#include "vk_dlss.h"
+#include "vk_temporal.h"
 #include "wonder_rt_menu.h"
 #include "wonder_rt_options.h"
 #include <cstdio>
@@ -34,6 +50,12 @@ int rt_notifications = 0;
 bool wonder_rt_available() { return rt_available; }
 void wonder_rt_settings() { ++rt_notifications; }
 bool wonder_hdr_rows_hidden() { return false; }
+RrState rr_state = RrState::not_built;
+int rr_preset = 0;
+int settings_notifications = 0;
+RrState wonder_rr_state() { return rr_state; }
+int wonder_rr_effective_model() { return rr_preset; }
+void wonder_settings() { ++settings_notifications; }
 }
 namespace rt = mkwvk::wonder_rt;
 using namespace mkwvk;
@@ -43,7 +65,9 @@ static int failures = 0, checks = 0;
 
 MENU_MODULE(core) {
     menu::tab("graphics", "Graphics").heading("resolution", "Resolution")
-        .row({.key = "wonder_bloom", .label = "Bloom", .value = &opts.wonder_bloom, .lo = 0, .hi = 1});
+        .row({.key = "wonder_bloom", .label = "Bloom", .value = &opts.wonder_bloom, .lo = 0, .hi = 1})
+        .row({.key = "wonder_model", .label = "DLSS Model", .value = &opts.wonder_model, .lo = 0, .hi = 3})
+        .row({.key = "sharpness", .label = "Sharpness", .value = &opts.sharpness, .lo = 0, .hi = 1});
 }
 
 static const char* const kEffects[] = {"wonder_rt_ao", "wonder_rt_sun", "wonder_rt_local", "wonder_rt_gi",
@@ -104,13 +128,13 @@ int main() {
         CHECK(!has_key(key));
     }
     CHECK(!has_key("ray_tracing"));
-    CHECK(order() == "#resolution wonder_bloom");
+    CHECK(order() == "#resolution wonder_bloom wonder_model sharpness");
 
     // Available with the preset Off: only the preset row shows; the others wait.
     rt_available = true;
     opts = Options{};
     CHECK(preset && preset->shown());
-    CHECK(order() == "#resolution wonder_bloom #ray_tracing wonder_rt");
+    CHECK(order() == "#resolution wonder_bloom wonder_model sharpness #ray_tracing wonder_rt");
     for (const char* key : kEffects) {
         const auto* s = menu::find(key);
         CHECK(s && !s->shown());
@@ -204,6 +228,53 @@ int main() {
     CHECK(opts.rt_ao == 3 && opts.rt_gi == 0 && opts.rt_sun == 1 && opts.rt_resolution == 1 && opts.rt_strength == 2);
     CHECK(opts.rt_preset == rt::kCustom && opts.rt_preset == rt::preset_of(rows_now()));
 
+    // Ray Reconstruction: no rows in a build without DLSS; a reason it cannot run locks the row and keeps the saved choice.
+    rt_available = true;
+    opts = Options{};
+    CHECK(!has_key("wonder_rr") && !has_key("wonder_rr_model"));
+    const auto* rr = menu::find("wonder_rr");
+    const auto* model = menu::find("wonder_rr_model");
+    CHECK(rr && model && rr->preset_exempt && model->preset_exempt && !rr->restart && !model->restart);
+    CHECK(rr->kind == menu::Kind::Toggle && opts.wonder_rr == 0 && opts.wonder_rr_model == 0);
+    rr_state = RrState::ok;
+    CHECK(order() == "#resolution wonder_bloom wonder_model wonder_rr sharpness #ray_tracing wonder_rt");
+    CHECK(!rr->locked() && !rr->hint(0, -1));
+    CHECK(step("wonder_rr", menu::Input::Right) && opts.wonder_rr == 1 && settings_notifications == 1);
+    CHECK(order() == "#resolution wonder_bloom wonder_model wonder_rr wonder_rr_model sharpness #ray_tracing wonder_rt");
+
+    const struct { RrState state; const char* why; } reasons[] = {
+        {RrState::off_by_env, "Turned off for this run."},
+        {RrState::needs_dlss, "Needs DLSS upscaling."},
+        {RrState::needs_rt, "Needs ray tracing."},
+        {RrState::needs_rtx, "Needs an RTX card."},
+        {RrState::needs_driver, "Update the NVIDIA driver."},
+        {RrState::no_runtime, "Not installed: turn it on in the Builder's Build Tools."},
+        {RrState::bad_mode, "Not for Ultra Quality."},
+    };
+    for (const auto& r : reasons) {
+        rr_state = r.state;
+        CHECK(has_key("wonder_rr") && !has_key("wonder_rr_model"));
+        CHECK(rr->locked() && !std::strcmp(rr->locked(), r.why));
+        CHECK(!step("wonder_rr", menu::Input::Left) && opts.wonder_rr == 1);
+    }
+    // (a failed start: said under the row, which stays usable so it can be tried again)
+    rr_state = RrState::failed;
+    CHECK(!rr->locked() && rr->hint(1, -1) && !std::strcmp(rr->hint(1, -1), "It failed to start. Turn it off and on to try again."));
+    CHECK(has_key("wonder_rr_model"));
+    CHECK(step("wonder_rr", menu::Input::Left) && opts.wonder_rr == 0 && !has_key("wonder_rr_model"));
+    CHECK(step("wonder_rr", menu::Input::Right) && opts.wonder_rr == 1);
+
+    // The model row: two presets, F by default, "(?)" until it has run, and the preset NVIDIA took instead.
+    rr_state = RrState::ok;
+    CHECK(model->hi == 1 && model->text(0) == "Preset F (?)" && model->text(1) == "Preset E (?)");
+    rr_preset = 5;   // E
+    CHECK(model->text(0) == "Preset E (Preset F selected)" && model->text(1) == "Preset E");
+    rr_preset = 6;   // F
+    CHECK(model->text(0) == "Preset F" && model->text(1) == "Preset F (Preset E selected)");
+    const int told = settings_notifications;
+    for (int i = 1; i <= 2; ++i) CHECK(step("wonder_rr_model", menu::Input::Right) && opts.wonder_rr_model == i % 2);
+    CHECK(settings_notifications == told + 2);
+
     if (!failures) std::printf("PASS: ray tracing rows, visibility, presets, effect changes and load (%d checks)\n", checks);
     return failures ? 1 : 0;
 }
@@ -217,6 +288,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="wonder-rt-menu-") as tmp:
         d = Path(tmp)
         (d / "menu_module.h").write_text(module_header(), encoding="utf-8")
+        (d / "vk_temporal.h").write_text(TEMPORAL, encoding="utf-8")
+        (d / "vk_dlss.h").write_text(DLSS, encoding="utf-8")
         (d / "driver.cpp").write_text(MAIN, encoding="utf-8")
         exe = d / "menu-test.exe"
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-DNOMINMAX", "-I", str(d), "-I", str(VK),

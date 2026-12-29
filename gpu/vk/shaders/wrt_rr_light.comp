@@ -1,0 +1,25 @@
+#version 460
+// For Ray Reconstruction: the frame's raw answers as the lit programs take them (rt_lit_patch.h), with nothing gathered or
+// smoothed. The last step of wrt_filter.comp; the occlusion's power is already in the rays' value (wrt_trace.comp).
+#extension GL_GOOGLE_include_directive : require
+#include "wrt_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D places;
+layout(set = 0, binding = 1) uniform sampler2D from[3];       // seen, bounce, mirror (the picture's size)
+layout(set = 0, binding = 2) uniform writeonly image2D result[3];
+layout(push_constant, scalar) uniform Push { Scene scene; };
+
+void main() {
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(scene.width) || px.y >= int(scene.height)) return;
+    vec4 v[3] = vec4[](vec4(1, 1, 1, 0), vec4(0), vec4(0));   // (nothing traced there: the game's own light, whole)
+    if (texelFetch(places, px, 0).w > 0.0) {
+        for (int i = 0; i < 3; i++) if (wanted(scene.parts, i)) v[i] = texelFetch(from[i], px, 0);
+        // (past the light's own strength the occlusion shades the direct light too, as wrt_filter.comp has it)
+        v[0].xz *= mix(1.0, v[0].y, clamp((scene.strength - 1.0) * 0.6, 0.0, 0.8));
+        v[0] = vec4(clamp(finite(v[0].xyz, 1.0), vec3(0), vec3(1)), (scene.parts & kAO) != 0u ? 1.0 : 0.0);
+        v[1] = vec4(finite(v[1].rgb, 16.0), (scene.parts & kSun) != 0u ? 1.0 : 0.0);
+        v[2] = vec4(finite(v[2].rgb / max(v[2].a, 1e-3), 16.0), clamp(v[2].a, 0.0, 1.0));
+    }
+    for (int i = 0; i < 3; i++) imageStore(result[i], px, v[i]);
+}

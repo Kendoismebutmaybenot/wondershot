@@ -28,7 +28,7 @@ sealed class Step : INotifyPropertyChanged
 
 public partial class MainWindow : Window
 {
-    sealed record Settings(string? Game, string? Out, bool Copy = false, bool PortableWorkspace = true, string? Files = null, bool Dlss310916 = false, bool Fsr4Sdk240 = false, bool XessSdk20268 = false);
+    sealed record Settings(string? Game, string? Out, bool Copy = false, bool PortableWorkspace = true, string? Files = null, bool Dlss310916 = false, bool Fsr4Sdk240 = false, bool XessSdk20268 = false, bool Dlssd310916 = false);
     string? pickedFiles;   // the game-files card the player clicked; null: the install's own choice, else the .nup in place
 
     const string WorkspaceDirectory = "build-workspace";
@@ -56,6 +56,7 @@ public partial class MainWindow : Window
     bool relinkOffered;   // (the big button says Relink: nothing is built)
     string? relinkTried;  // (the install folder whose own .nup was looked for inside it already: once each)
     bool upToDate;   // (the install folder already holds what a build would make: the big button is Play)
+    bool rrOnly;     // (only Ray Reconstruction differs from the install: its runtime is added or removed, nothing is built)
     string? builtFolder;
     string? buildWarning;   // (a step that did not finish but left a working game: "@@warn <text>", shown on the Done page)
     string? updateTag, updateUrl;   // (a newer release of the port than this install: its tag and its sources on GitHub)
@@ -90,6 +91,7 @@ public partial class MainWindow : Window
                 if (pickedFiles == "copy") FilesCopy.IsChecked = true;
                 PortableWorkspace.IsChecked = s.PortableWorkspace;
                 Dlss.IsChecked = s.Dlss310916;
+                Dlssd.IsChecked = s.Dlss310916 && s.Dlssd310916;
                 Fsr4.IsChecked = s.Fsr4Sdk240;
                 Xess.IsChecked = s.XessSdk20268;
 
@@ -537,7 +539,7 @@ public partial class MainWindow : Window
         try
         {
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new Settings(
-                game, outDir, FilesCopy.IsChecked == true, PortableWorkspace.IsChecked == true, pickedFiles, Dlss.IsChecked == true, Fsr4.IsChecked == true, Xess.IsChecked == true)));
+                game, outDir, FilesCopy.IsChecked == true, PortableWorkspace.IsChecked == true, pickedFiles, Dlss.IsChecked == true, Fsr4.IsChecked == true, Xess.IsChecked == true, Dlssd.IsChecked == true)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
@@ -645,6 +647,19 @@ public partial class MainWindow : Window
         catch (Win32Exception) { Prompt.Show(this, url); }
     }
 
+    // (Ray Reconstruction needs DLSS: checking it checks DLSS, whose text beside it is the licence accepted)
+    void Dlss_Click(object sender, RoutedEventArgs e)
+    {
+        if (Dlss.IsChecked != true) Dlssd.IsChecked = false;
+        UpscalerKit_Click(sender, e);
+    }
+
+    void Dlssd_Click(object sender, RoutedEventArgs e)
+    {
+        if (Dlssd.IsChecked == true) Dlss.IsChecked = true;
+        UpscalerKit_Click(sender, e);
+    }
+
     void UpscalerKit_Click(object sender, RoutedEventArgs e)
     {
         SaveSettings();
@@ -656,6 +671,7 @@ public partial class MainWindow : Window
         if (chooseMissingNup) Page("game");
         else if (relinkOffered) StartRelink();
         else if (upToDate) PlaySetup_Click(sender, e);
+        else if (rrOnly) ApplyRayReconstruction();
         else Rebuild();
     }
 
@@ -679,9 +695,23 @@ public partial class MainWindow : Window
         var work = BuildWorkspace();
         var args = new List<string> { "--game", game, "--out", outDir, "--work", work, "--game-files", FilesChoice() };
         if (Dlss.IsChecked == true) args.Add("--accept-nvidia-license");
+        if (Dlss.IsChecked == true && Dlssd.IsChecked == true) args.Add("--ray-reconstruction");
         if (Xess.IsChecked == true) args.Add("--accept-intel-license");
         if (Fsr4.IsChecked == true) args.Add("--accept-amd-license");
         args.AddRange(extra);
+        Run(args, work);
+    }
+
+    void ApplyRayReconstruction()
+    {
+        if (tools == null || building || updatingBuilder || !DeleteCacheButton.IsEnabled || !GameClosed()) return;
+        var args = new List<string> { "--ray-reconstruction-only", "--out", outDir, "--accept-nvidia-license" };
+        if (Dlssd.IsChecked == true) args.Add("--ray-reconstruction");
+        Run(args, BuildWorkspace());
+    }
+
+    void Run(List<string> args, string work)
+    {
         SaveSettings();
         log.Clear();
         OpenLogFile(work);
@@ -699,7 +729,7 @@ public partial class MainWindow : Window
         steps[1].Sub = "Starting…";
         building = true;
         Page("build");
-        var mine = runner = new Runner(tools, args);
+        var mine = runner = new Runner(tools!, args);   // (every caller has checked it)
         mine.Line += line => Dispatcher.BeginInvoke(() => OnLine(line));
         mine.Finished += why => Dispatcher.BeginInvoke(() => OnFinished(why));
         mine.Start();
@@ -923,6 +953,11 @@ public partial class MainWindow : Window
                               || !File.Exists(Path.Combine(outDir, "LICENSE-AMD-FSR-SDK.md")))
                           || (stamp.GetValueOrDefault("files") is { Length: > 0 } files && files != FilesChoice())
                           || (gameOk && game != null && StampGame(outDir, stamp) is { } from && !SamePath(from, game)));
+        var rrDiffers = stamp != null && !outdated
+                        && ((stamp.GetValueOrDefault("dlssd") == "1") != (Dlssd.IsChecked == true)
+                            || Dlssd.IsChecked == true && !File.Exists(Path.Combine(outDir, "ngx", "nvngx_dlssd.dll")));
+        rrOnly = rrDiffers && !changed && stamp!.GetValueOrDefault("dlss") == "1";
+        changed |= rrDiffers;
         // (the install lost track of its .nup, and the chosen one is the very one it was built from: link it, build nothing)
         relinkOffered = relinkReady && stamp != null && !outdated && gameOk && game != null;
         // (a direct-read install whose .nup is not where it says, and no game chosen: say what to do instead of offering a rebuild)
@@ -931,9 +966,9 @@ public partial class MainWindow : Window
         upToDate = stamp != null && !outdated && !changed;
         chooseMissingNup = lostNup;
 
-        BuildButton.Content = stamp == null ? "BUILD WONDERSHOT" : outdated ? "UPDATE WONDERSHOT" : relinkOffered ? "RELINK .NUP" : lostNup ? "CHOOSE YOUR .NUP" : changed ? "REBUILD WONDERSHOT" : "PLAY";
-        BuildButton.IsEnabled = upToDate || relinkOffered || (gameOk && tools != null);
-        BuildRequirements.Text = tools == null ? ToolsStatus.Text : !gameOk && !upToDate
+        BuildButton.Content = stamp == null ? "BUILD WONDERSHOT" : outdated ? "UPDATE WONDERSHOT" : relinkOffered ? "RELINK .NUP" : lostNup ? "CHOOSE YOUR .NUP" : rrOnly ? "APPLY CHANGE" : changed ? "REBUILD WONDERSHOT" : "PLAY";
+        BuildButton.IsEnabled = upToDate || relinkOffered || (rrOnly && tools != null) || (gameOk && tools != null);
+        BuildRequirements.Text = tools == null ? ToolsStatus.Text : !gameOk && !upToDate && !rrOnly
             ? "Choose a supported game dump in Your Game." : "";
         BuildRequirements.Visibility = Visible(BuildRequirements.Text.Length > 0);
         steps[2].Sub = outdated ? "Update available" : relinkOffered ? "Relink your .nup" : changed ? "Rebuild" : upToDate ? "Up to date" : "Recompile the game";
@@ -941,6 +976,7 @@ public partial class MainWindow : Window
                          : outdated ? "Updating builds again from the same game, and only recompiles what changed: it is quick."
                          : relinkOffered ? "This is the .nup Wondershot was built from, but it is not where the install looks. Relink it: nothing is built."
                          : lostNup ? "Wondershot cannot find the .nup it was built from. Choose it above: when it is the same game, it is linked again and nothing is built."
+                         : rrOnly ? "Ray Reconstruction is added or removed without building the game again."
                          : changed ? "Your choices differ from this install: rebuild to apply them."
                          : "Wondershot is up to date.";
         StripButton.Visibility = Visible(upToDate && !lostNup);

@@ -14,6 +14,11 @@
 #include "vk_gprof.h"
 #include "vk_jobs.h"
 #include "vk_menu.h"
+#include "vk_temporal.h"
+#include "wonder_rr.h"
+#include "shaders/wrt_guides_comp_spv.h"
+#include "shaders/wrt_rr_light_comp_spv.h"
+#include "shaders/wrt_rr_motion_comp_spv.h"
 #include "shaders/wrt_accumulate_comp_spv.h"
 #include "shaders/wrt_filter_comp_spv.h"
 #include "shaders/wrt_surface_comp_spv.h"
@@ -41,8 +46,18 @@ struct Slot { VkDescriptorType type; uint32_t count; };
 
 struct State {
     Pass surface, trace, gather, smooth;
+    Pass rr_light, guides, rr_move;   // (Ray Reconstruction's)
+    bool rr_passes = false;
     VkSampler point = VK_NULL_HANDLE;
     Image place, normal, motion, raw[3], kept[2][3], guide[2], quick[2], between[3], light[3];
+    // (for Ray Reconstruction, at the render size, there while its row is on; dummy: a texel bound where nothing is written)
+    Image hit, diffuse, specular, shading, moved, seen, opaque, dummy;
+    VkDescriptorSetLayout guide_layout = VK_NULL_HANDLE;   // (the lit programs' copies' that write diffuse and specular)
+    VkDescriptorPool guide_pool = VK_NULL_HANDLE;
+    VkDescriptorSet guide_set = VK_NULL_HANDLE;
+    bool rr = false;                    // (the newest trace left its rays noisy)
+    uint64_t opaque_frame = ~0ull;
+    float world_to_view[16]{}, view_to_clip[16]{};
     VkDescriptorSetLayout light_layout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
@@ -76,7 +91,8 @@ bool make(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t w, uint32_t 
     VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ic.imageType = VK_IMAGE_TYPE_2D, ic.format = format, ic.extent = {w, h, 1}, ic.mipLevels = 1, ic.arrayLayers = 1;
     ic.samples = VK_SAMPLE_COUNT_1_BIT, ic.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ic.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | (view() ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+    ic.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+               (view() ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
     if (!create_image(ic, im.image, im.memory)) return im = {}, false;
     VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vc.image = im.image, vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = format;
@@ -138,10 +154,14 @@ bool make_once() {
         si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         const bool ok = scene_make() && vkCreateSampler(dev.device, &si, nullptr, &s.point) == VK_SUCCESS &&
                         make(s.surface, BUILTIN_SPV(WRT_SURFACE_COMP_SPV), {{T, 1}, {S, 1}, {I, 1}, {I, 1}, {I, 1}}, true) &&
-                        make(s.trace, BUILTIN_SPV(WRT_TRACE_COMP_SPV), {{T, 1}, {S, 1}, {S, 1}, {I, 1}, {I, 1}, {I, 1}}, true) &&
+                        make(s.trace, BUILTIN_SPV(WRT_TRACE_COMP_SPV), {{T, 1}, {S, 1}, {S, 1}, {I, 1}, {I, 1}, {I, 1}, {I, 1}}, true) &&
                         make(s.gather, BUILTIN_SPV(WRT_ACCUMULATE_COMP_SPV), {{S, 1}, {S, 1}, {S, 1}, {S, 3}, {S, 3}, {S, 1}, {I, 3}, {I, 1}, {S, 1}, {I, 1}}, false) &&
                         make(s.smooth, BUILTIN_SPV(WRT_FILTER_COMP_SPV), {{S, 1}, {S, 1}, {S, 3}, {S, 1}, {I, 3}}, false);
         logf("vk: rt: the passes %s", ok ? "are made" : "could not be made: no ray tracing in this run");
+        s.rr_passes = ok && make(s.rr_light, BUILTIN_SPV(WRT_RR_LIGHT_COMP_SPV), {{S, 1}, {S, 3}, {I, 3}}, false) &&
+                      make(s.guides, BUILTIN_SPV(WRT_GUIDES_COMP_SPV),
+                           {{S, 1}, {S, 1}, {S, 1}, {S, 1}, {I, 1}, {I, 1}, {I, 1}}, false) &&
+                      make(s.rr_move, BUILTIN_SPV(WRT_RR_MOTION_COMP_SPV), {{S, 1}, {S, 1}, {S, 1}, {I, 1}, {S, 1}, {I, 1}, {I, 1}}, false);
         state.store(ok ? 2 : 3, std::memory_order_release);
     }, false, nullptr, []() noexcept { state.store(3, std::memory_order_release); });
     return false;
@@ -249,7 +269,46 @@ VkDescriptorSetLayout light_layout() {
     return s.light_layout;
 }
 VkDescriptorSet light_set() { return st().set; }
+VkDescriptorSetLayout guide_layout() {
+    State& s = st();
+    if (s.guide_layout) return s.guide_layout;
+    VkDescriptorSetLayoutBinding b[5];
+    for (uint32_t i = 0; i < 5; i++)
+        b[i] = {i, i < 3 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 5, li.pBindings = b;
+    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &s.guide_layout) != VK_SUCCESS) s.guide_layout = VK_NULL_HANDLE;
+    return s.guide_layout;
+}
+VkDescriptorSet guide_set() { return st().guide_set; }
 namespace {
+/// (a pool a set: the old one's may still be bound in a recording)
+void drop_guide_set(State& s) {
+    if (s.guide_pool) later([pool = s.guide_pool] { vkDestroyDescriptorPool(dev.device, pool, nullptr); });
+    s.guide_pool = VK_NULL_HANDLE, s.guide_set = VK_NULL_HANDLE;
+}
+bool make_guide_set(State& s) {
+    drop_guide_set(s);
+    if (!guide_layout()) return false;
+    const VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = 1, pi.poolSizeCount = 2, pi.pPoolSizes = ps;
+    if (vkCreateDescriptorPool(dev.device, &pi, nullptr, &s.guide_pool) != VK_SUCCESS) return s.guide_pool = VK_NULL_HANDLE, false;
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = s.guide_pool, ai.descriptorSetCount = 1, ai.pSetLayouts = &s.guide_layout;
+    if (vkAllocateDescriptorSets(dev.device, &ai, &s.guide_set) != VK_SUCCESS) return s.guide_set = VK_NULL_HANDLE, false;
+    const Image* of[5] = {&s.light[0], &s.light[1], &s.light[2], &s.diffuse, &s.specular};
+    VkDescriptorImageInfo info[5];
+    VkWriteDescriptorSet wr[5];
+    for (uint32_t i = 0; i < 5; i++) {
+        info[i] = {VK_NULL_HANDLE, of[i]->view, VK_IMAGE_LAYOUT_GENERAL};
+        wr[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        wr[i].dstSet = s.guide_set, wr[i].dstBinding = i, wr[i].descriptorCount = 1;
+        wr[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, wr[i].pImageInfo = &info[i];
+    }
+    vkUpdateDescriptorSets(dev.device, 5, wr, 0, nullptr);
+    return true;
+}
 void free_dead() {
     const uint64_t done = vk_timeline_completed(), now = texture_frame_no();
     // (moved out first: what is freed may ask for more to be)
@@ -264,6 +323,8 @@ void rest() {
         for (Image* im : {&s.place, &s.normal, &s.motion, &s.guide[0], &s.guide[1], &s.quick[0], &s.quick[1]}) drop(*im);
         for (int i = 0; i < 3; i++)
             for (Image* im : {&s.raw[i], &s.kept[0][i], &s.kept[1][i], &s.between[i], &s.light[i]}) drop(*im);
+        for (Image* im : {&s.hit, &s.diffuse, &s.specular, &s.shading, &s.moved, &s.seen, &s.opaque, &s.dummy}) drop(*im);
+        drop_guide_set(s);
         s.last_ok = false;
         scene_drop();
     }
@@ -280,9 +341,10 @@ void show(VkCommandBuffer cmd, Texture* scene) {
     static uint64_t shown = ~0ull;
     if (shown == texture_frame_no()) return;
     shown = texture_frame_no();
-    const Image* of[] = {nullptr, &s.light[0], &s.light[1], &s.light[2], &s.place};
+    // (5 to 10: Ray Reconstruction's guides, in a frame traced for it)
+    const Image* of[] = {nullptr, &s.light[0], &s.light[1], &s.light[2], &s.place, &s.diffuse, &s.specular, &s.shading, &s.hit, &s.moved, &s.opaque};
     const int v = view();
-    if (v < 1 || v > 4 || !of[v]->image) return;
+    if (v < 1 || v > 10 || (v > 4 && !s.rr) || !of[v]->image) return;
     full_barrier(cmd);
     VkImageBlit r{};
     r.srcSubresource = r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -294,6 +356,43 @@ void show(VkCommandBuffer cmd, Texture* scene) {
 bool traced(const Texture* depth) {
     const State& s = st();
     return s.last_ok && s.last == texture_frame_no() && s.over == depth;
+}
+
+bool traced_rr(const Texture* depth) { return traced(depth) && st().rr; }
+bool rr_frame(const Texture* depth, RrFrame& f) {
+    if (!traced_rr(depth)) return false;
+    const State& s = st();
+    const auto of = [](const Image& i) { return TemporalImage{i.image, i.view, i.format, i.width, i.height}; };
+    f.diffuse = of(s.diffuse), f.specular = of(s.specular), f.normals = of(s.shading), f.hit = of(s.hit);
+    f.before = s.opaque_frame == s.last ? of(s.opaque) : TemporalImage{};
+    std::memcpy(f.world_to_view, s.world_to_view, sizeof f.world_to_view);
+    std::memcpy(f.view_to_clip, s.view_to_clip, sizeof f.view_to_clip);
+    return true;
+}
+void rr_motion(VkCommandBuffer cmd, const TemporalImage& depth, const TemporalImage& motion, const TemporalImage& color) {
+    State& s = st();
+    Image to;
+    to.view = motion.view;
+    full_barrier(cmd);   // (the lit draws' writes of the guides, and the motion's)
+    run(cmd, "rt: RR motion", s.rr_move, Writer().read(s.moved.view).read(s.seen.view).read(depth.view).write(to)
+                                              .read(s.opaque_frame == s.last ? s.opaque.view : color.view).write(s.diffuse).write(s.specular),
+        Built{}, false, motion.width, motion.height);
+}
+bool opaque_wanted(const Texture* depth, const Texture* color) {
+    const State& s = st();
+    return color && traced_rr(depth) && s.opaque_frame != s.last && color->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+           color->width == s.width && color->height == s.height;
+}
+void keep_opaque(VkCommandBuffer cmd, const Texture* color) {
+    State& s = st();
+    // (into the noisy picture's own format: a difference of precision alone would read as something see-through)
+    VkImageBlit r{};
+    r.srcSubresource = r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.srcOffsets[1] = r.dstOffsets[1] = {(int32_t)s.width, (int32_t)s.height, 1};
+    full_barrier(cmd);
+    vkCmdBlitImage(cmd, color->image, VK_IMAGE_LAYOUT_GENERAL, s.opaque.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r, VK_FILTER_NEAREST);
+    full_barrier(cmd);
+    s.opaque_frame = s.last;
 }
 
 bool trace(VkCommandBuffer cmd, const FrameInput& in) {
@@ -313,9 +412,13 @@ bool trace(VkCommandBuffer cmd, const FrameInput& in) {
     static const int env_quality = getenv("RX_VK_RT_QUALITY") ? atoi(getenv("RX_VK_RT_QUALITY")) : 0;   // (1 to 3, with RX_VK_RT)
     static const int env_full = getenv("RX_VK_RT_FULL") ? atoi(getenv("RX_VK_RT_FULL")) : -1;
     const auto level = [&](int row) { return (uint32_t)std::clamp(env_quality ? env_quality : row ? row : 2, 1, 3); };
-    const uint32_t scale = (env_full >= 0 ? env_full : opts.rt_resolution) ? 1 : 2;
+    float world_to_view[16], view_to_clip[16];
+    const bool rr = in.rr && s.rr_passes &&
+                    wonder_rr::matrices(in.camera.vp, in.camera.projection, in.camera.minus_w, world_to_view, view_to_clip);
+    // (Ray Reconstruction takes a ray set of every pixel's own: no checkerboard)
+    const uint32_t scale = rr || (env_full >= 0 ? env_full : opts.rt_resolution) ? 1 : 2;
     const uint32_t w = in.width, h = in.height, lw = (w + scale - 1) / scale, lh = (h + scale - 1) / scale;
-    bool fresh = false, light_fresh = false;
+    bool fresh = false, light_fresh = false, guide_fresh = false;
     constexpr VkFormat F16 = VK_FORMAT_R16G16B16A16_SFLOAT;
     constexpr VkFormat U32 = VK_FORMAT_R32G32_UINT, steps[3] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B10G11R11_UFLOAT_PACK32, F16};
     bool ok = make(cmd, s.place, VK_FORMAT_R32G32B32A32_SFLOAT, w, h, fresh) && make(cmd, s.normal, U32, w, h, fresh) &&
@@ -323,11 +426,23 @@ bool trace(VkCommandBuffer cmd, const FrameInput& in) {
     const bool wanted[3] = {(parts & (kSun | kAO | kLocal)) != 0, (parts & (kGI | kEmissive)) != 0, (parts & kReflections) != 0};
     for (int i = 0; i < 3 && ok; i++) {   // (the answers no part asks for: a texel, never read)
         const uint32_t iw = wanted[i] ? lw : 1, ih = wanted[i] ? lh : 1;
-        ok = make(cmd, s.raw[i], steps[i], iw, ih, fresh) && make(cmd, s.between[i], steps[i], iw, ih, fresh) &&
-             make(cmd, s.kept[0][i], F16, iw, ih, fresh) && make(cmd, s.kept[1][i], F16, iw, ih, fresh) &&
-             make(cmd, s.light[i], F16, w, h, light_fresh);
+        ok = make(cmd, s.raw[i], steps[i], iw, ih, fresh) && make(cmd, s.light[i], F16, w, h, light_fresh);
+        if (!rr)   // (a noisy frame gathers and smooths nothing)
+            ok = ok && make(cmd, s.between[i], steps[i], iw, ih, fresh) && make(cmd, s.kept[0][i], F16, iw, ih, fresh) &&
+                 make(cmd, s.kept[1][i], F16, iw, ih, fresh);
     }
-    for (int i = 0; i < 2 && ok; i++) ok = make(cmd, s.guide[i], U32, lw, lh, fresh) && make(cmd, s.quick[i], F16, lw, lh, fresh);
+    for (int i = 0; i < 2 && ok && !rr; i++) ok = make(cmd, s.guide[i], U32, lw, lh, fresh) && make(cmd, s.quick[i], F16, lw, lh, fresh);
+    ok = ok && make(cmd, s.dummy, VK_FORMAT_R32_SFLOAT, 1, 1, fresh);
+    if (rr) {
+        const struct { Image* im; VkFormat format; } guides[] = {
+            {&s.hit, VK_FORMAT_R32_SFLOAT}, {&s.shading, F16}, {&s.moved, VK_FORMAT_R16G16_SFLOAT}, {&s.seen, VK_FORMAT_R32_SFLOAT},
+            {&s.opaque, F16}};
+        for (const auto& g : guides) ok = ok && make(cmd, *g.im, g.format, w, h, fresh);
+        ok = ok && make(cmd, s.diffuse, F16, w, h, guide_fresh) && make(cmd, s.specular, F16, w, h, guide_fresh);
+    } else if (!opts.wonder_rr) {
+        for (Image* im : {&s.hit, &s.diffuse, &s.specular, &s.shading, &s.moved, &s.seen, &s.opaque}) drop(*im);
+        drop_guide_set(s);
+    }
     if (!ok) {
         static std::atomic<int> told{0};
         if (told++ < 5) logf("vk: rt: no memory for the pictures at %ux%u: the game's own light", w, h);
@@ -337,6 +452,7 @@ bool trace(VkCommandBuffer cmd, const FrameInput& in) {
         // (a pool a set: the old one's may still be bound in a recording)
         if (s.pool) later([pool = s.pool] { vkDestroyDescriptorPool(dev.device, pool, nullptr); });
         s.pool = VK_NULL_HANDLE, s.set = VK_NULL_HANDLE;
+        drop_guide_set(s);   // (it binds the same three)
         VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 1, pi.poolSizeCount = 1, pi.pPoolSizes = &ps;
@@ -358,7 +474,9 @@ bool trace(VkCommandBuffer cmd, const FrameInput& in) {
     float reproject[16];
     SceneBlock b{};
     b.reset = fresh || !before_ok || now - before > 2 || s.scale != scale || s.parts != parts || s.epoch != settings_epoch() ||
-              s.cuts != camera_cuts() || !wonder_camera::reprojection(in.camera, s.camera, reproject);
+              s.cuts != camera_cuts() || s.rr != rr ||   // (the gathered history is stale after noisy frames)
+              !wonder_camera::reprojection(in.camera, s.camera, reproject);
+    b.rr = rr;
     double clip[16], world[16], then[16];
     clip_rows(in.camera, clip), clip_rows(b.reset ? in.camera : s.camera, then);
     if (!inverse(clip, world)) return false;
@@ -368,8 +486,11 @@ bool trace(VkCommandBuffer cmd, const FrameInput& in) {
     constexpr uint32_t ao_rays[4] = {1, 1, 2, 4}, gi_rays[4] = {1, 1, 1, 2}, refl_rays[4] = {1, 1, 1, 2};
     b.ao_rays = ao_rays[level(opts.rt_ao)], b.gi_rays = gi_rays[level(opts.rt_gi)], b.refl_rays = refl_rays[level(opts.rt_reflections)];
     b.light_rays = 1;
-    // (even at its least a little more light is bounced than there is: the levels are flat layers, with little to bounce it)
     static const int env_strength = getenv("RX_VK_RT_STRENGTH") ? atoi(getenv("RX_VK_RT_STRENGTH")) : -1;
+    // (on raw values the occlusion's power takes as many different rays: 2 for Natural, 3 Strong, 4 Very strong)
+    constexpr float powers[3] = {1.5f, 2.4f, 3.45f};
+    if (rr) b.ao_rays = wonder_rr::occlusion_rays((int)b.ao_rays, powers[std::clamp(env_strength >= 0 ? env_strength : opts.rt_strength, 0, 2)]);
+    // (even at its least a little more light is bounced than there is: the levels are flat layers, with little to bounce it)
     constexpr struct { float strength, ao_reach, sun_reach, bounce, layers; } looks[3] = {{1, 2.5f, 12, 1.6f, 0}, {1.6f, 3.5f, 13, 3.2f, 3}, {2.3f, 5, 15, 5.5f, 2}};
     const auto& look = looks[std::clamp(env_strength >= 0 ? env_strength : opts.rt_strength, 0, 2)];
     b.strength = look.strength, b.ao_reach = look.ao_reach, b.sun_reach = look.sun_reach, b.bounce = look.bounce, b.layers = look.layers;
@@ -397,22 +518,39 @@ bool trace(VkCommandBuffer cmd, const FrameInput& in) {
     Built scene;
     if (!scene_build(cmd, in.depth, b, in.lights, in.lights_size, in.sky, scene)) return false;
 
+    if (rr) {
+        if ((light_fresh || guide_fresh || !s.guide_set) && !make_guide_set(s)) return false;
+        // (cleared: alpha says which pixels a lit program's copy wrote)
+        const VkClearColorValue none{};
+        const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        full_barrier(cmd);
+        for (const Image* im : {&s.diffuse, &s.specular}) vkCmdClearColorImage(cmd, im->image, VK_IMAGE_LAYOUT_GENERAL, &none, 1, &all);
+    }
     full_barrier(cmd);   // (the prepass's depth, before it is read)
     const uint32_t was = s.cur, to = s.cur ^ 1;
     s.cur = to;
     run(cmd, "rt: surface", s.surface, Writer().top(scene.top).read(depth).write(s.place).write(s.normal).write(s.motion), scene, true, w, h);
-    run(cmd, "rt: rays", s.trace, Writer().top(scene.top).read(s.place.view).read(s.normal.view).write(s.raw[0]).write(s.raw[1]).write(s.raw[2]),
-        scene, true, lw, lh);
-    run(cmd, "rt: gathering", s.gather, Writer().read(s.place.view).read(s.normal.view).read(s.motion.view).read3(s.raw).read3(s.kept[was])
-                           .read(s.guide[was].view).write3(s.kept[to]).write(s.guide[to]).read(s.quick[was].view).write(s.quick[to]), scene, false, lw, lh);
-    const Image *from = s.kept[to], *into = s.between;
-    for (const uint32_t stride : {1u, 2u, 4u, 8u}) {
-        run(cmd, "rt: smoothing", s.smooth, Writer().read(s.place.view).read(s.normal.view).read3(from).read(s.guide[to].view).write3(into), scene, false,
-            lw, lh, stride);
-        from = into, into = into == s.between ? s.raw : s.between;
+    run(cmd, "rt: rays", s.trace, Writer().top(scene.top).read(s.place.view).read(s.normal.view).write(s.raw[0]).write(s.raw[1]).write(s.raw[2])
+                                      .write(rr ? s.hit : s.dummy), scene, true, lw, lh);
+    if (rr) {
+        run(cmd, "rt: raw light", s.rr_light, Writer().read(s.place.view).read3(s.raw).write3(s.light), scene, false, w, h);
+        run(cmd, "rt: guides", s.guides, Writer().read(s.place.view).read(s.normal.view).read(s.motion.view).read(depth)
+                                             .write(s.shading).write(s.moved).write(s.seen), scene, false, w, h);
+        std::memcpy(s.world_to_view, world_to_view, sizeof world_to_view);
+        std::memcpy(s.view_to_clip, view_to_clip, sizeof view_to_clip);
+    } else {
+        run(cmd, "rt: gathering", s.gather, Writer().read(s.place.view).read(s.normal.view).read(s.motion.view).read3(s.raw).read3(s.kept[was])
+                               .read(s.guide[was].view).write3(s.kept[to]).write(s.guide[to]).read(s.quick[was].view).write(s.quick[to]), scene, false, lw, lh);
+        const Image *from = s.kept[to], *into = s.between;
+        for (const uint32_t stride : {1u, 2u, 4u, 8u}) {
+            run(cmd, "rt: smoothing", s.smooth, Writer().read(s.place.view).read(s.normal.view).read3(from).read(s.guide[to].view).write3(into), scene, false,
+                lw, lh, stride);
+            from = into, into = into == s.between ? s.raw : s.between;
+        }
+        run(cmd, "rt: smoothing", s.smooth, Writer().read(s.place.view).read(s.normal.view).read3(from).read(s.guide[to].view).write3(s.light), scene, false,
+            w, h, 0, 1);
     }
-    run(cmd, "rt: smoothing", s.smooth, Writer().read(s.place.view).read(s.normal.view).read3(from).read(s.guide[to].view).write3(s.light), scene, false,
-        w, h, 0, 1);
+    s.rr = rr;
     s.camera = in.camera, std::memcpy(s.jitter, in.jitter, sizeof s.jitter);
     s.width = w, s.height = h, s.scale = scale, s.parts = parts, s.epoch = settings_epoch(), s.cuts = camera_cuts();
     s.last_ok = true, s.over = in.depth;

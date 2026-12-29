@@ -43,6 +43,16 @@ public partial class MainWindow
             Navigate(PadKey.Down);
             Check(FocusedLicense("NVIDIA"), "NVIDIA link has a visible focus cue");
             Navigate(PadKey.Down);
+            Check(Dlssd.IsKeyboardFocused, "Ray Reconstruction checkbox reachable under DLSS's");
+            bool dlss = Dlss.IsChecked == true;
+            Navigate(PadKey.Confirm);
+            Check(Dlssd.IsChecked == true && Dlss.IsChecked == true, "checking Ray Reconstruction checks DLSS");
+            Check(Dlss.Focus(), "DLSS again");
+            Navigate(PadKey.Confirm);
+            Check(Dlss.IsChecked == false && Dlssd.IsChecked == false, "unchecking DLSS clears Ray Reconstruction");
+            if (dlss) Navigate(PadKey.Confirm);
+            Check(Dlssd.Focus(), "back to Ray Reconstruction");
+            Navigate(PadKey.Down);
             Check(Fsr4.IsKeyboardFocused, "FSR checkbox reachable");
             Navigate(PadKey.Down);
             Check(FocusedLicense("AMD"), "AMD link has a visible focus cue after the third press");
@@ -60,7 +70,7 @@ public partial class MainWindow
             Navigate(PadKey.Up);
             Check(PortableWorkspace.IsKeyboardFocused, "Up from Build stays in the right column");
             Navigate(PadKey.Left);
-            Check(Dlss.IsKeyboardFocused || FocusedLicense("NVIDIA"), "Left crosses to the tools column");
+            Check(Dlss.IsKeyboardFocused || Dlssd.IsKeyboardFocused || FocusedLicense("NVIDIA"), "Left crosses to the tools column");
             Check(PortableWorkspace.Focus(), "workspace");
             Navigate(PadKey.Down);
             Check(Keyboard.FocusedElement is Button { Tag: "prepare" }, "Down from the workspace is Build");

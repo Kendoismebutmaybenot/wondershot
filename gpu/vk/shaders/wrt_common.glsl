@@ -43,7 +43,7 @@ layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Sce
     float ao_reach, gi_reach, sun_spread, sun_reach;
     float bounce, strength, layers, whole;   // (whole: 1 for a place seen from above, whose walls keep the sun out from behind too; strength: 1 the light as it is, more for deeper shade and clearer reflections; layers: how near the layers shade each other, 0 not: wrt_trace.comp)
     vec3 sun_to; uint sky;      // towards the sun; whether the game's irradiance cube is there
-    vec3 sun; uint spare3;      // the sun's colour
+    vec3 sun; uint rr;          // the sun's colour; 1: rays left noisy for DLSS Ray Reconstruction (wonder_rr.h)
     vec3 above; uint spare4;    // the game's light from the sky and from the ground
     vec3 below; uint spare5;
 } ;

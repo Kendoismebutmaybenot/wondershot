@@ -38,18 +38,19 @@ class LauncherFixture(unittest.TestCase):
             file.write_text(location)
         self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
-    def prepare(self, version, with_input=False, dlss=False, fsr4=False, xess=False):
+    def prepare(self, version, with_input=False, dlss=False, fsr4=False, xess=False, dlssd=False):
         (self.tools / "version.txt").write_text(version)
         args = [a.replace("{input:game}", str(self.game)).replace("{data}", str(self.data))
                 for a in self.manifest["prepare"]["args"][1:]
                 if with_input or "{input:game}" not in a]
         for option in self.manifest["prepare"]["options"]:
-            if {"dlss": dlss, "fsr4": fsr4, "xess": xess}.get(option["id"]):
+            if {"dlss": dlss, "fsr4": fsr4, "xess": xess, "dlssd": dlssd}.get(option["id"]):
                 args.extend(option["args"])
         with patch("sys.argv", ["make_wonder.py", *args, "--tools", str(self.tools)]):
             return wonder.main()
 
-    def fake_build(self, game, out, work, tools, jobs, *, files, dlss, fsr4=False, xess=False, private_copy=False):
+    def fake_build(self, game, out, work, tools, jobs, *, files, dlss, fsr4=False, xess=False, private_copy=False,
+                   ray_reconstruction=False):
         self.assertEqual(files, "copy")
         self.assertTrue(private_copy)
         self.assertEqual(Path(game, "exefs/main").read_text(), "exefs/main")
@@ -208,6 +209,29 @@ class LauncherSetupTests(LauncherFixture):
         self.assertEqual(option["args"], ["--accept-nvidia-license"])
         for action in (setup, self.manifest["start"]):
             self.assertNotIn("--accept-nvidia-license", action["args"])
+
+    def test_ray_reconstruction_brings_dlss_and_toggles_without_a_build(self):
+        option, = (o for o in self.manifest["prepare"]["options"] if o["id"] == "dlssd")
+        self.assertEqual((option["gpu"], option["default"]), ("nvidia", False))
+        self.assertEqual(option["args"], ["--accept-nvidia-license", "--ray-reconstruction"])
+        self.assertEqual(option["license"]["url"], fetch.DLSS.license_url)
+        ids = [o["id"] for o in self.manifest["prepare"]["options"]]
+        self.assertEqual(ids.index("dlssd"), ids.index("dlss") + 1)
+        def change(tools, out, want):
+            stamp = Path(out, "wondershot_version.txt")
+            lines = [l for l in stamp.read_text().splitlines() if l != "dlssd=1"]
+            stamp.write_text("\n".join(lines + ["dlssd=1"] * want) + "\n")
+            if want:
+                Path(out, "ngx").mkdir(exist_ok=True)
+                Path(out, "ngx", wonder.ray_reconstruction_name()).touch()
+        with patch.object(wonder, "build", side_effect=self.fake_build) as build, \
+                patch.object(wonder, "set_ray_reconstruction", side_effect=change) as runtime:
+            self.prepare("v1.0", with_input=True, dlss=True)
+            self.prepare("v1.0", dlss=True, dlssd=True)
+            self.prepare("v1.0", dlss=True, dlssd=True)   # Installed already: nothing to do.
+            self.prepare("v1.0", dlss=True)
+            self.assertEqual(build.call_count, 1)
+            self.assertEqual([c.args[2] for c in runtime.call_args_list], [True, False])
 
     def test_fsr4_license_only_on_optional_windows_checkbox(self):
         setup = self.manifest["prepare"]

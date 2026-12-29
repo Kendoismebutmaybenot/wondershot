@@ -1,12 +1,20 @@
 // The Insert menu's ray tracing rows: the Graphics tab's Ray Tracing section after Resolution and upscaling. The card says
 // whether it runs hardware ray tracing (wonder_rt_available) and is told when a row changes (wonder_rt_settings); the
-// presets and the rows they set are wonder_rt_options.h's. Fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
+// presets and the rows they set are wonder_rt_options.h's. DLSS Ray Reconstruction's two rows follow the DLSS model: what stops
+// it is the renderer's (vk_temporal.h wonder_rr_state). Fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK).
 #include "menu_module.h"
 
 #include "wonder_rt_menu.h"
 #include "wonder_rt_options.h"
 
+#ifndef MENU_LAYOUT_ONLY
+#include "vk_dlss.h"       // (wonder_settings)
+#include "vk_temporal.h"   // (Ray Reconstruction's state)
+#endif
+
 #include <algorithm>
+#include <cstdio>
+#include <string>
 
 namespace mkwvk {
 
@@ -47,6 +55,44 @@ void preset_changed(int v) {
 void effect_changed(int) {
     opts.rt_preset = rt::preset_of(read_rows());
     wonder_rt_settings();
+}
+// (Ray Reconstruction: hidden only in a build without DLSS. A reason it cannot run locks the row and keeps the saved choice;
+// a failed start stays unlocked, so turning it off and on can try again)
+bool rr_built() { return wonder_rr_state() != RrState::not_built; }
+const char* rr_why(RrState state) {
+    switch (state) {
+    case RrState::off_by_env: return "Turned off for this run.";
+    case RrState::needs_dlss: return "Needs DLSS upscaling.";
+    case RrState::needs_rt: return "Needs ray tracing.";
+    case RrState::needs_rtx: return "Needs an RTX card.";
+    case RrState::needs_driver: return "Update the NVIDIA driver.";
+    case RrState::no_runtime: return "Not installed: turn it on in the Builder's Build Tools.";
+    case RrState::bad_mode: return "Not for Ultra Quality.";
+    case RrState::failed: return "It failed to start. Turn it off and on to try again.";
+    default: return nullptr;
+    }
+}
+const char* rr_locked() {
+    const RrState state = wonder_rr_state();
+    return state == RrState::failed ? nullptr : rr_why(state);
+}
+const char* rr_hint(int, int variant) {
+    return variant <= 0 && wonder_rr_state() == RrState::failed ? rr_why(RrState::failed) : nullptr;
+}
+bool rr_model_shown() {
+    const RrState state = wonder_rr_state();
+    return opts.wonder_rr && (state == RrState::ok || state == RrState::failed);
+}
+// (as the DLSS Model row: the choice, "(?)" until Ray Reconstruction has run, and the preset NVIDIA took instead)
+std::string rr_model_text(int v) {
+    static const char* const names[] = {"Preset F", "Preset E"};
+    v = std::clamp(v, 0, 1);
+    const int actual = wonder_rr_effective_model();
+    if (actual == 0) return std::string(names[v]) + " (?)";
+    if (actual < 0 || 'A' + actual - 1 == names[v][7]) return names[v];
+    char label[96];
+    snprintf(label, sizeof label, menu::tr("Preset %c (%s selected)"), 'A' + actual - 1, names[v]);
+    return label;
 }
 } // namespace
 #endif
@@ -135,6 +181,27 @@ MENU_MODULE(ray_tracing) {
               .preset_exempt = true,
               .shown = MENU_HOOK(effect_shown),
               .on_change = MENU_HOOK(effect_changed)});
+    menu::tab("graphics").section("resolution")   // (part of DLSS: beside its model)
+        .row({.key = "wonder_rr",
+              .label = "Ray Reconstruction",
+              .help = "NVIDIA's AI removes the noise from ray traced light. Needs an RTX card, DLSS upscaling and ray tracing.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.wonder_rr,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true,
+              .shown = MENU_HOOK(rr_built),
+              .locked = MENU_HOOK(rr_locked),
+              .hint = MENU_HOOK(rr_hint),
+              .on_change = MENU_HOOK([](int) { wonder_settings(); })}, menu::after("wonder_model"))
+        .row({.key = "wonder_rr_model",
+              .label = "Ray Reconstruction Model",
+              .value = &opts.wonder_rr_model,
+              .lo = 0, .hi = 1,
+              .choices = {"Preset F", "Preset E"},
+              .preset_exempt = true,
+              .shown = MENU_HOOK(rr_model_shown),
+              .text = MENU_HOOK(rr_model_text),
+              .on_change = MENU_HOOK([](int) { wonder_settings(); })}, menu::after("wonder_rr"));
 }
 
 } // namespace mkwvk

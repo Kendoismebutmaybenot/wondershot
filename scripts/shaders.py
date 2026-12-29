@@ -611,7 +611,8 @@ def spirv_operands(grammar_path, out_path):
 
 
 # Used by the existing "wonder" and "all" commands. Graphics variants keep distinct names and defines.
-WONDER_RT_SHADERS = ("wrt_geometry", "wrt_surface", "wrt_trace", "wrt_accumulate", "wrt_filter")
+WONDER_RT_SHADERS = ("wrt_geometry", "wrt_surface", "wrt_trace", "wrt_accumulate", "wrt_filter", "wrt_rr_light",
+                     "wrt_guides", "wrt_rr_motion")
 WONDER_RT_PARTS = ("wrt_common.glsl", "wrt_hit.glsl")
 
 

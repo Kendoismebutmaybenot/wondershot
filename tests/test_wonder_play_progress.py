@@ -76,7 +76,8 @@ class FlowTests(unittest.TestCase):
         self.game.write_bytes(b"synthetic")
         (self.folder / "wondershot_version.txt").write_text(f"version={OLD}\ngame={self.game}\nfiles=direct\n",
                                                             encoding="utf-8")
-        self.args = argparse.Namespace(update=False, jobs=1, enable_linux_fsr4=False, accept_nvidia_license=False, work=None)
+        self.args = argparse.Namespace(update=False, jobs=1, enable_linux_fsr4=False, accept_nvidia_license=False, work=None,
+                                       ray_reconstruction=False)
 
     def flow(self, script):
         flow = ui.Flow(app, self.args, self.folder, NEW, True)
@@ -84,6 +85,25 @@ class FlowTests(unittest.TestCase):
              patch("sys.stdout", new_callable=io.StringIO):
             flow.run()
         return flow
+
+    def test_an_update_keeps_the_nvidia_choices(self):
+        (self.folder / "wondershot_version.txt").write_text(
+            f"version={OLD}\ngame={self.game}\nfiles=direct\ndlss=1\ndlssd=1\n", encoding="utf-8")
+        self.flow("print('@@done x')")
+        self.assertEqual((self.args.accept_nvidia_license, self.args.ray_reconstruction), (True, True))
+        command = app.build_command(self.args, self.folder, self.game, "direct")
+        self.assertIn("--accept-nvidia-license", command)
+        self.assertIn("--ray-reconstruction", command)
+
+    def test_ray_reconstruction_alone_is_never_a_build(self):
+        argv = ["wondershot.py", "--ray-reconstruction-only", "--out", str(self.folder), "--accept-nvidia-license",
+                "--ray-reconstruction"]
+        with patch("sys.argv", argv), patch.object(app.subprocess, "call", return_value=0) as call:
+            self.assertEqual(app.main(), 0)
+        command = call.call_args.args[0]
+        self.assertEqual(command[-5:], ["--ray-reconstruction-only", "--out", str(self.folder.resolve()),
+                                        "--accept-nvidia-license", "--ray-reconstruction"])
+        self.assertNotIn("--game", command)
 
     def test_rebuild_then_play(self):
         flow = self.flow("print('@@stage compile Compiling'); print('@@done x')")

@@ -65,6 +65,9 @@ Things that cost time here:
   probe, or a requested resolution as a successful upscale: look for both Intel's execute and a non-debug
   `Wonder XeSS ... evaluated` line in a moving course or on the world map. A renderer change that touches barriers,
   compute or render targets needs checking with upscaling on.
+- DLSS **Ray Reconstruction** is Wondershot's too (`wonder_rr`, `wonder_rr_model`; rows under Upscaling, after DLSS Model): off by default, its
+  runtime an optional download (`--ray-reconstruction`, the Builder's box) beside DLSS's in `ngx/`. Only a `Wonder RR ...
+  evaluated` line in a moving course with ray tracing on counts as it working (`docs/dev/reference/wonder-ray-tracing.md`).
 
 ## Releases
 

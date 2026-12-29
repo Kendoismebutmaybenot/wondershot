@@ -195,4 +195,29 @@ struct TemporalEngine {
 /// Runs f a few frames on, to free what work in flight may still use. Called by the engines with the chain's lock held
 void temporal_later(std::function<void()> f);
 
+// ---- DLSS Ray Reconstruction (Wonder's ray tracing: docs/dev/reference/wonder-ray-tracing.md) ----
+/// What it takes of a frame, all at the render size but the output (vk_dlss.cpp dlssd_evaluate)
+struct RrFrame {
+    TemporalImage color, depth, motion, output;   // (linear HDR; hardware depth; pixels, as TemporalFrame's)
+    TemporalImage diffuse, specular, normals, hit;   // (albedos; world normal with linear roughness in w; specular hit distance)
+    TemporalImage before;                         // (the colour before the first blended draw; no view: none)
+    float world_to_view[16]{}, view_to_clip[16]{};
+    float jitter[2]{};
+    uint32_t render_w = 0, render_h = 0;
+    bool reset = false;
+};
+/// What stops it with the options as they are now
+enum class RrState { ok, not_built, off_by_env, needs_dlss, needs_rt, needs_rtx, needs_driver, no_runtime, bad_mode, failed };
+RrState wonder_rr_state();
+/// This PC and build could run it: a DLSS-capable card, the runtime beside the game and a new enough driver
+bool wonder_rr_offered();
+/// It was evaluated in the newest scene frame
+bool wonder_rr_running();
+/// The preset NGX says it took, as its letter's number (E 5, F 6), 0 not known
+int wonder_rr_effective_model();
+/// At trace time, once a frame: whether this frame's rays are left noisy for it (over depth, at the render size)
+bool wonder_rr_choose(const Texture* depth, uint32_t width, uint32_t height);
+/// ... and that the trace did not happen after all
+void wonder_rr_withdraw();
+
 } // namespace mkwvk

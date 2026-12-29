@@ -21,6 +21,10 @@
 #include "vk_texture.h"
 #include "wonder_camera.h"
 
+namespace mkwvk {
+struct RrFrame;        // (vk_temporal.h)
+struct TemporalImage;
+}
 namespace mkwvk::rt {
 
 enum Part : unsigned { kAO = 1, kSun = 2, kLocal = 4, kGI = 8, kReflections = 16, kEmissive = 32 };
@@ -72,6 +76,7 @@ struct Mesh {
     uint64_t extra = 0, extra_size = 0;    // (the bones, or a batch's records)
     uint64_t shape() const;                // (what the mesh is, whoever draws it)
     uint64_t owner() const;                // (and the object's: its token)
+    uint64_t kin() const;                  // (the object without the range of its indices it draws)
 };
 struct Picture {
     Texture* texture = nullptr;
@@ -116,7 +121,7 @@ struct SceneBlock {
     float ao_reach, gi_reach, sun_spread, sun_reach;
     float bounce, strength, layers, whole;
     float sun_to[3]; uint32_t sky;
-    float sun[3]; uint32_t spare3;
+    float sun[3]; uint32_t rr;         // (1: rays left noisy for DLSS Ray Reconstruction)
     float above[3]; uint32_t spare4;
     float below[3]; uint32_t spare5;
 };
@@ -132,11 +137,22 @@ struct FrameInput {
     const uint8_t* lights = nullptr;       // (their local lights' block, whole; null: none)
     size_t lights_size = 0;
     Picture sky;                           // (their irradiance cube)
+    bool rr = false;                       // (leave the rays noisy, with guides, for DLSS Ray Reconstruction: wonder_rr_choose)
 };
 /// The frame's light traced, once a frame (outside a pass). false: not this frame
 bool trace(VkCommandBuffer cmd, const FrameInput& in);
 /// Whether the light was traced this frame over this depth
 bool traced(const Texture* depth);
+/// ... and left noisy for Ray Reconstruction; then its guides and matrices are put into f
+bool traced_rr(const Texture* depth);
+bool rr_frame(const Texture* depth, RrFrame& f);
+/// The surfaces' own motion into the motion picture, wherever depth (now) is still the one they were seen at; and guides where
+/// no lit program's copy wrote them (what is not lit by us is free of noise): the colour from before anything see-through,
+/// else color, as diffuse, no specular (outside a pass)
+void rr_motion(VkCommandBuffer cmd, const TemporalImage& depth, const TemporalImage& motion, const TemporalImage& color);
+/// Before the first blended draw into a noisy frame's scene: whether its colour is still to be kept, and keeping it (outside a pass)
+bool opaque_wanted(const Texture* depth, const Texture* color);
+void keep_opaque(VkCommandBuffer cmd, const Texture* color);
 /// The lit programs' irradiance cube, as the last of them had it
 inline Picture sky_picture;
 /// (RX_VK_RT_VIEW) Which picture of the traced light to show in the scene's place, 0 none; and it drawn over the scene, once a frame
@@ -145,6 +161,9 @@ void show(VkCommandBuffer cmd, Texture* scene);
 /// The set the lit programs' copies read the three pictures from (set 1)
 VkDescriptorSetLayout light_layout();
 VkDescriptorSet light_set();
+/// ... and the set of their copies for a noisy frame: the same three, and the two guides they write (bindings 3 and 4)
+VkDescriptorSetLayout guide_layout();
+VkDescriptorSet guide_set();
 /// Destroyed once no recording made so far can use it
 void later(std::function<void()> f);
 /// With every part off: what the parts held given back (the pictures, the meshes), once the GPU is past it
@@ -161,9 +180,14 @@ struct Lit {
     uint32_t sky = ~0u, first_texture = 0; // (descriptor bindings)
     bool cuts = false;                     // (it discards)
     rt_patch::Glow glow;                   // (these two there once state is 1)
+    rt_patch::Where where;                 // (what its copies are patched by)
+    std::unique_ptr<Program> guided;       // (its copy for Ray Reconstruction's frames, which writes its material's guides)
+    std::atomic<int> guided_state{0};      // 0 not asked for, 1 ready, 2 not to be had, 3 being made
 };
 /// p's copy, asked for at its first draw and made on a worker
 Lit* lit_of(const Program& p);
+/// ... and its guides' copy (rt_patch::patch, guides), asked for in the first noisy frame: null until it is ready, if ever
+Program* lit_guided(Lit& l, const Program& p);
 /// Code the program cache cannot give back by itself (another copy of the game holds it, it is off, or the record is compressed
 /// with its code inside), kept in memory for these copies; nothing without a GPU that traces
 void code_keep(const spirv_pack::Hash& h, const std::vector<uint32_t>& spirv);

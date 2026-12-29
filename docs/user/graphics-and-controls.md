@@ -56,6 +56,8 @@ Main settings are listed in menu order, followed by selected Debug, Cheats and C
 |  | Upscaling | Off, NVIDIA DLSS, AMD FSR 3.1 or AMD FSR 4; available choices depend on the GPU, driver and installed runtime | Off |
 |  | Upscaling quality | Quality, Balanced, Performance or Ultra Performance. Native AA for AMD FSR; Ultra Quality and DLAA for NVIDIA DLSS when supported | Quality |
 |  | DLSS Model | Preset M, K, L or J; when the NVIDIA driver forces another, that preset is shown with your choice beside it (with DLSS on) | Preset M |
+|  | Ray Reconstruction | Off or On (needs an RTX card, DLSS or DLAA, ray tracing, and a game built with it; the row says what is missing) | Off |
+|  | Ray Reconstruction Model | Preset F or E; when the NVIDIA driver forces another, that preset is shown with your choice beside it (with Ray Reconstruction on) | Preset F |
 |  | Sharpness | 0% to 100%, in steps of 10 (when supported by the scaler) | 0% |
 |  | Ray tracing | Off, Low, Medium, High, Custom (shown only on graphics cards with hardware ray tracing) | Off |
 |  | Ambient occlusion | Off, Low, Medium, High (shown with Ray tracing on) | Off |
@@ -235,6 +237,8 @@ rows under **Graphics → Ray Tracing** appear only on a graphics card that supp
 **Local light shadows**, **Global illumination**, **Reflections**, **Emissive lighting** and **Ray resolution** (**Half** or
 **Full**). **Effect strength** says how far the result may move from the game's own look, whatever the preset: **Natural** stays
 closest to it, **Strong** deepens the shade and the bounced colour, and **Very strong** exaggerates them. Changes apply at once.
+**Ray Reconstruction**, under **Graphics → Upscaling**, lets NVIDIA's AI clean the ray-traced light instead of Wondershot's own
+filters. It needs an RTX card and DLSS or DLAA, and is **Off** by default.
 
 ### Discord status
 

@@ -1,0 +1,38 @@
+#version 460
+// Guides DLSS Ray Reconstruction reads beside the noisy picture, from the surface pass's answers: normals with roughness, and
+// the surfaces' own motion with the depth each was seen at (wrt_rr_motion.comp). The albedos are the lit programs' own
+// (rt_lit_patch.h, guides).
+#extension GL_GOOGLE_include_directive : require
+#include "wrt_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D places;
+layout(set = 0, binding = 1) uniform usampler2D normals;
+layout(set = 0, binding = 2) uniform usampler2D motion;
+layout(set = 0, binding = 3) uniform sampler2D depth;
+layout(set = 0, binding = 4) uniform writeonly image2D normal_out;   // world, linear roughness
+layout(set = 0, binding = 5) uniform writeonly image2D motion_out;   // to where it was, unjittered pixels
+layout(set = 0, binding = 6) uniform writeonly image2D seen_out;     // the depth it was seen at; -1: no surface motion here
+layout(push_constant, scalar) uniform Push { Scene scene; };
+
+void main() {
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(scene.width) || px.y >= int(scene.height)) return;
+    vec4 normal = vec4(0);
+    vec2 moved = vec2(0);
+    float seen = -1.0;
+    if (texelFetch(places, px, 0).w > 0.0) {
+        const Face face = face_of(texelFetch(normals, px, 0).xy);
+        normal = vec4(face.n, face.rough);
+        if (any(isnan(normal)) || any(isinf(normal))) normal = vec4(0);
+        const uvec2 m = texelFetch(motion, px, 0).xy;
+        const vec2 uv = unpackHalf2x16(m.x);
+        if (uintBitsToFloat(m.y) >= 0.0 && !any(isnan(uv)) && !any(isinf(uv))) {
+            // (the surface pass's picture places are the jittered ones; motion vectors are not)
+            moved = uv * vec2(scene.width, scene.height) + scene.jitter - scene.jitter_before;
+            seen = texelFetch(depth, px, 0).r;
+        }
+    }
+    imageStore(normal_out, px, normal);
+    imageStore(motion_out, px, vec4(moved, 0.0, 0.0));
+    imageStore(seen_out, px, vec4(seen));
+}

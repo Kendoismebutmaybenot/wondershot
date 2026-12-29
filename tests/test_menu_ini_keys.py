@@ -164,6 +164,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "wonder_moon_jump": "&opts.wonder_moon_jump",
     "wonder_quality": "&opts.wonder_quality",
     "wonder_renderer": "&opts.wonder_renderer",
+    "wonder_rr": "&opts.wonder_rr",
+    "wonder_rr_model": "&opts.wonder_rr_model",
     "wonder_rt": "&opts.rt_preset",
     "wonder_rt_ao": "&opts.rt_ao",
     "wonder_rt_emissive": "&opts.rt_emissive",

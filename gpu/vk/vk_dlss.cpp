@@ -43,12 +43,14 @@
 #include "vk_reactive.h"
 #include "vk_temporal.h"
 #include "vk_texture.h"
+#include "wonder_rr.h"
 
 #ifdef LONGSHOT_NGX
 #include "nvsdk_ngx_vk.h"
 #include "nvsdk_ngx_helpers.h"
 #include "nvsdk_ngx_helpers_vk.h"
 #include "nvsdk_ngx_helpers_dlssg_vk.h"   // (DLSS Frame Generation: its parameters and the create/evaluate helpers)
+#include "nvsdk_ngx_helpers_dlssd_vk.h"   // (DLSS Ray Reconstruction: the same)
 #include <cfloat>
 #include <deque>
 #include "dlss_math.h"
@@ -71,6 +73,9 @@ int env_switch(const char* name) {   // (-1: unset)
 
 // (what is known of DLSS on this device: -1 not yet, else a DlssWhy. Set once the device is made and when NGX answers)
 std::atomic<int> g_why{-1};
+static std::atomic<int> g_rr_why{(int)RrWhy::unknown};   // (Ray Reconstruction's, set when NGX starts)
+
+RrWhy dlssd_why() { return (RrWhy)g_rr_why.load(std::memory_order_relaxed); }
 
 DlssWhy dlss_why() {
     if (!dlss_built()) return DLSS_NOT_BUILT;
@@ -109,6 +114,11 @@ struct State {
     // (the last evaluation's result, and how many times in a row it failed that way: what its log line is spaced by)
     NVSDK_NGX_Result eval_result = NVSDK_NGX_Result_Success;
     uint64_t eval_repeats = 0;
+    // Ray Reconstruction's feature, with parameters of its own (the two features' guides must not stay set for each other)
+    NVSDK_NGX_Parameter* rr_params = nullptr;
+    NVSDK_NGX_Handle* rr = nullptr;
+    uint32_t rr_rw = 0, rr_rh = 0, rr_ow = 0, rr_oh = 0;
+    int rr_quality = -1, rr_preset = -1;   // (rr_preset: the one asked for, though the other may have taken its place)
 };
 State& st() {
     static State s;
@@ -123,6 +133,8 @@ NVSDK_NGX_Resource_VK resource(const TemporalImage& im, bool write) {
 // The public NGX parameter is a hint. An NVIDIA App override can replace it.
 // Only trust an applied SuperSampling report or the matching DLTSS quality line.
 std::atomic<int> reported{0}, collecting{-1};
+std::atomic<int> rr_reported{0};
+std::atomic<bool> rr_collecting{false};
 bool verbose_ngx() {
     static const bool enabled = env_switch("RX_VK_DLSS_LOG") > 0;
     return enabled;
@@ -130,6 +142,17 @@ bool verbose_ngx() {
 
 void NVSDK_CONV ngx_log(const char* message, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {
     int mode = collecting.load();
+    // (Ray Reconstruction: what NVIDIA's override report says was applied, else its own lines, a mode each, the last one said:
+    // "(Quality) Using ... Preset Preset_F")
+    if (message && rr_collecting.load()) {
+        const char* report = strstr(message, "Feature [SuperSamplingDenoising] Override Reported: ModelPreset, Value: ");
+        const char* own = strstr(message, "NgxRayReconstruction") ? strstr(message, "Preset_") : nullptr;
+        if (report && strstr(report, "Applied: Yes")) {
+            const int value = atoi(strstr(report, "Value: ") + 7);
+            if (value >= 4 && value <= 6) rr_reported = value;
+        } else if (own && own[7] >= 'D' && own[7] <= 'F' && (own[8] < '0' || own[8] == 0))
+            rr_reported = own[7] - 'A' + 1;
+    }
     if (message && mode >= 0 && mode < 6) {
         static constexpr const char* tags[] = {"(Perf)", "(Balanced)", "(Quality)", "(UltraPerf)", "(UltraQuality)", "(DLAA)"};
         const char* report = strstr(message, "Feature [SuperSampling] Override Reported: ModelPreset, Value: ");
@@ -201,9 +224,11 @@ std::wstring wide(const fs::path& p) {
 
 #ifdef _WIN32
 constexpr const char* kRuntime = "nvngx_dlss.dll";   // (DLSS's runtime, as scripts/fetch.py dlss fetches it)
+constexpr const fs::path::value_type* kRrRuntimeName = L"nvngx_dlssd.dll";   // (Ray Reconstruction's)
 constexpr const fs::path::value_type* kRuntimeName = L"nvngx_dlss.dll";
 #else
 constexpr const char* kRuntime = "libnvidia-ngx-dlss.so";
+constexpr const fs::path::value_type* kRrRuntimeName = "libnvidia-ngx-dlssd.so";
 constexpr const fs::path::value_type* kRuntimeName = "libnvidia-ngx-dlss.so";
 #endif
 #ifdef _WIN32
@@ -237,6 +262,30 @@ std::vector<fs::path> runtime_dirs(const fs::path& game) {
 
 /// (a project id of Longshot's own: NGX wants one with the custom engine type, any GUID)
 constexpr const char* kProjectId = "7b2f5d0c-6a1e-4c39-9f84-3d5e2a1b0c96";
+
+/// Whether Ray Reconstruction runs here too (DLSS does): its runtime in one of the folders, and NGX's answer
+void ray_reconstruction_support(const std::vector<fs::path>& dirs, const std::string& where) {
+    State& s = st();
+    bool runtime = false;
+    std::error_code ec;
+    for (const auto& d : dirs)
+        for (const auto& f : fs::directory_iterator(d, ec))
+            runtime |= f.path().filename().native().rfind(kRrRuntimeName, 0) == 0;
+    int available = 0, needs_driver = 0, init = 0;
+    unsigned major = 0, minor = 0;
+    NVSDK_NGX_Parameter_GetI(s.caps, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &available);
+    NVSDK_NGX_Parameter_GetI(s.caps, NVSDK_NGX_Parameter_SuperSamplingDenoising_NeedsUpdatedDriver, &needs_driver);
+    NVSDK_NGX_Parameter_GetUI(s.caps, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMajor, &major);
+    NVSDK_NGX_Parameter_GetUI(s.caps, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMinor, &minor);
+    NVSDK_NGX_Parameter_GetI(s.caps, NVSDK_NGX_Parameter_SuperSamplingDenoising_FeatureInitResult, &init);
+    RrWhy why = RrWhy::ok;
+    if (!runtime) why = RrWhy::no_runtime, logf("vk: Wonder RR: not available: no nvngx_dlssd runtime in %s", where.c_str());
+    else if (needs_driver) why = RrWhy::needs_driver, logf("vk: Wonder RR: needs NVIDIA's driver %u.%u or newer", major, minor);
+    else if (!available) why = RrWhy::needs_rtx, logf("vk: Wonder RR: not available on this GPU (%#x)", (unsigned)init);
+    else if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&s.rr_params)) || !s.rr_params)
+        why = RrWhy::needs_rtx, logf("vk: Wonder RR: not available: NGX gave it no parameters");
+    g_rr_why = (int)why;
+}
 
 /// NGX on this device, once: false when DLSS cannot run here (the reason logged)
 bool ngx_init() {
@@ -321,6 +370,7 @@ bool ngx_init() {
     }
     if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&s.params)) || !s.params) return false;
     logf("vk: NVIDIA DLSS: NGX started (DLSS's runtime: the newest %s in %s)", kRuntime, where.c_str());
+    ray_reconstruction_support(dirs, where);
     s.ngx_ok = true;
     g_why = DLSS_OK;
     return true;
@@ -548,6 +598,7 @@ bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
 void release() {
     State& s = st();
     s.refused = 0;   // (another engine chosen, or the chain idle: DLSS asked again makes its feature again)
+    dlssd_release();   // (Ray Reconstruction goes with it)
     if (!s.feature) return;
     NVSDK_NGX_Handle* old = s.feature;
     temporal_later([old] { NVSDK_NGX_VULKAN_ReleaseFeature(old); });
@@ -569,9 +620,117 @@ bool hdr() {
 
 const TemporalEngine kEngine{"NVIDIA DLSS", "DLSS", start, prepare, evaluate, release, memory, hdr, false, true};
 
+/// NGX's render size for Ray Reconstruction: the query of nvsdk_ngx_helpers.h's NGX_DLSS_GET_OPTIMAL_SETTINGS with its own
+/// callback (NVIDIA ships it for CUDA only)
+bool dlssd_optimal(uint32_t ow, uint32_t oh, int quality, unsigned* w, unsigned* h) {
+    State& s = st();
+    void* callback = nullptr;
+    NVSDK_NGX_Parameter_GetVoidPointer(s.caps, NVSDK_NGX_Parameter_DLSSDOptimalSettingsCallback, &callback);
+    if (!callback) return false;
+    NVSDK_NGX_Parameter_SetUI(s.caps, NVSDK_NGX_Parameter_Width, ow);
+    NVSDK_NGX_Parameter_SetUI(s.caps, NVSDK_NGX_Parameter_Height, oh);
+    NVSDK_NGX_Parameter_SetI(s.caps, NVSDK_NGX_Parameter_PerfQualityValue, quality);
+    NVSDK_NGX_Parameter_SetI(s.caps, NVSDK_NGX_Parameter_RTXValue, 0);
+    if (NVSDK_NGX_FAILED(((PFN_NVSDK_NGX_DLSS_GetOptimalSettingsCallback)callback)(s.caps))) return false;
+    NVSDK_NGX_Parameter_GetUI(s.caps, NVSDK_NGX_Parameter_OutWidth, w);
+    NVSDK_NGX_Parameter_GetUI(s.caps, NVSDK_NGX_Parameter_OutHeight, h);
+    return *w && *h && *w <= ow && *h <= oh;
+}
+
 }  // namespace
 
 bool dlss_built() { return true; }
+
+bool wonder_rr_optimal(uint32_t w, uint32_t h, int index, WonderMode& mode) {
+    const int quality = wonder_rr::quality_of(index);
+    if (quality < 0 || !w || !h || dlssd_why() != RrWhy::ok) return false;
+    unsigned x = 0, y = 0;
+    if (!dlssd_optimal(w, h, quality, &x, &y) || (index == 5 ? x != w || y != h : x >= w || y >= h)) return false;
+    mode = {x, y, quality, 0};
+    return true;
+}
+
+int dlssd_reported_preset() { return rr_reported.load(); }
+
+bool dlssd_ready(uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, int quality, int preset) {
+    const State& s = st();
+    return s.rr && s.rr_rw == rw && s.rr_rh == rh && s.rr_ow == ow && s.rr_oh == oh && s.rr_quality == quality && s.rr_preset == preset;
+}
+
+void dlssd_release() {
+    State& s = st();
+    if (!s.rr) return;
+    NVSDK_NGX_Handle* old = s.rr;
+    temporal_later([old] { NVSDK_NGX_VULKAN_ReleaseFeature(old); });
+    s.rr = nullptr;
+    s.rr_rw = s.rr_rh = s.rr_ow = s.rr_oh = 0;
+}
+
+int dlssd_prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, int quality, int preset, const char** fail) {
+    State& s = st();
+    if (dlssd_why() != RrWhy::ok) return *fail = "not available", 0;
+    if (dlssd_ready(rw, rh, ow, oh, quality, preset)) return 1;
+    dlssd_release();
+    NVSDK_NGX_DLSSD_Create_Params cp{};
+    cp.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+    cp.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;   // (in the normals' w)
+    cp.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
+    cp.InWidth = rw, cp.InHeight = rh, cp.InTargetWidth = ow, cp.InTargetHeight = oh;
+    cp.InPerfQualityValue = (NVSDK_NGX_PerfQuality_Value)quality;
+    cp.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    rr_reported = 0;
+    NVSDK_NGX_Result r = NVSDK_NGX_Result_Fail;
+    for (int asked = preset; asked >= 0 && !s.rr; asked = wonder_rr::next_preset(asked, preset)) {
+        for (const char* k : {NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA,
+                              NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality,
+                              NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Balanced,
+                              NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Performance,
+                              NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraPerformance,
+                              NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraQuality})
+            NVSDK_NGX_Parameter_SetUI(s.rr_params, k, (unsigned)asked);
+        rr_collecting = true;
+        ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself)
+        r = NGX_VULKAN_CREATE_DLSSD_EXT1(dev.device, cmd, 1, 1, &s.rr, s.rr_params, &cp);
+        rr_collecting = false;
+        note_other_work();
+        if (NVSDK_NGX_FAILED(r)) {
+            logf("vk: Wonder RR: preset %d refused (%#x) for %ux%u -> %ux%u", asked, (unsigned)r, rw, rh, ow, oh);
+            s.rr = nullptr;
+        }
+    }
+    if (!s.rr) return *fail = "its feature was not made", 0;
+    s.rr_rw = rw, s.rr_rh = rh, s.rr_ow = ow, s.rr_oh = oh, s.rr_quality = quality, s.rr_preset = preset;
+    return 2;
+}
+
+bool dlssd_evaluate(VkCommandBuffer cmd, const RrFrame& f) {
+    State& s = st();
+    if (!s.rr) return false;
+    NVSDK_NGX_Resource_VK color = resource(f.color, false), depth = resource(f.depth, false), mv = resource(f.motion, false),
+                          output = resource(f.output, true), diffuse = resource(f.diffuse, false),
+                          specular = resource(f.specular, false), normals = resource(f.normals, false), hit = resource(f.hit, false),
+                          before{};
+    float world_to_view[16], view_to_clip[16];
+    std::memcpy(world_to_view, f.world_to_view, sizeof world_to_view);
+    std::memcpy(view_to_clip, f.view_to_clip, sizeof view_to_clip);
+    NVSDK_NGX_VK_DLSSD_Eval_Params ep{};
+    ep.pInColor = &color, ep.pInOutput = &output, ep.pInDepth = &depth, ep.pInMotionVectors = &mv;
+    ep.pInDiffuseAlbedo = &diffuse, ep.pInSpecularAlbedo = &specular, ep.pInNormals = &normals;
+    ep.pInSpecularHitDistance = &hit;
+    ep.pInWorldToViewMatrix = world_to_view, ep.pInViewToClipMatrix = view_to_clip;
+    if (f.before.view) before = resource(f.before, false), ep.pInColorBeforeTransparency = &before;
+    ep.InJitterOffsetX = f.jitter[0], ep.InJitterOffsetY = f.jitter[1];
+    ep.InRenderSubrectDimensions = {f.render_w, f.render_h};
+    ep.InReset = f.reset ? 1 : 0;
+    ep.InMVScaleX = ep.InMVScaleY = 1.0f;
+    rr_collecting = true;
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);
+    const NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSSD_EXT(cmd, s.rr, s.rr_params, &ep);
+    rr_collecting = false;
+    note_other_work();
+    if (NVSDK_NGX_FAILED(r)) return logf("vk: Wonder RR: its evaluation failed (%#x)", (unsigned)r), false;
+    return true;
+}
 int wonder_reported_preset() { return reported.load(); }
 const TemporalEngine* dlss_engine() { return &kEngine; }
 
@@ -1303,6 +1462,12 @@ bool dlss_built() { return false; }
 bool wonder_optimal(uint32_t, uint32_t, int, WonderMode&) { return false; }
 int wonder_reported_preset() { return 0; }
 const TemporalEngine* dlss_engine() { return nullptr; }
+bool wonder_rr_optimal(uint32_t, uint32_t, int, WonderMode&) { return false; }
+bool dlssd_ready(uint32_t, uint32_t, uint32_t, uint32_t, int, int) { return false; }
+int dlssd_prepare(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t, int, int, const char** fail) { return *fail = "not in this build", 0; }
+bool dlssd_evaluate(VkCommandBuffer, const RrFrame&) { return false; }
+void dlssd_release() {}
+int dlssd_reported_preset() { return 0; }
 void dlss_probe() {}
 void dlss_retry() {}
 int dlss_ngx_ready() { return 0; }

@@ -45,6 +45,35 @@ What must hold for the GPU's sake, whatever the game draws:
 - No ray has an end that is not a number (`a_ray`), and a query looks at 256 cut-out candidates at most (`PROCEED`).
 - What is let go is freed over four frames later, once the GPU is past the value it was let go at.
 
+## DLSS Ray Reconstruction
+
+Optional (Graphics → Upscaling → Ray Reconstruction, off by default): NVIDIA's network denoises the traced light and upscales
+in one step, in place of steps 2's gathering and smoothing and of DLSS Super Resolution. It needs an RTX card, DLSS or DLAA as
+the upscaler (not Ultra Quality, which it has no mode for), ray tracing on, and its own runtime beside DLSS's in the game's
+`ngx` folder. The Builder's Ray Reconstruction box downloads that from NVIDIA (`make_wonder.py --ray-reconstruction`); in a
+game built with DLSS it is added or removed without building again (`--ray-reconstruction-only`). Without it the menu row
+says why, and everything else is as before.
+
+- **One choice a frame**, made when the light is traced (`wonder_rr::Frames`), and only once the feature exists for the size. A
+  frame for Ray Reconstruction is traced at one ray set a pixel with independent noise, with no gathering and no smoothing;
+  `wrt_rr_light.comp` turns the raw answers into the pictures the lit programs read. The occlusion's power is taken from
+  different rays' values, which keeps its mean right without a smoothed picture to raise (`wonder_rr::occlusion`).
+- **Guides**: diffuse and specular albedo come from the game's own lit programs. Another copy of each (`rt_lit_patch.h`,
+  guides) runs its `main` with nothing in shade, once without and once with a white mirrored colour, writes what that says of
+  the surface, then draws with the real light. Pixels no such
+  copy drew take the scene's colour as diffuse albedo (`wrt_rr_motion.comp`). World normals with roughness and the surfaces'
+  motion are `wrt_guides.comp`'s; with them go the mirror ray's hit distance, the view and projection matrices and the colour
+  before anything transparent was drawn. `wrt_rr_motion.comp` puts the surfaces' own motion into the motion picture where the
+  depth is still the one seen.
+- **The resolve** evaluates it where DLSS would run, on the linear picture before tone mapping and the HUD, with at least 32
+  jitter positions. Frames not traced for it (menus, ray tracing off) are ordinary DLSS. The pass that steadies edges in
+  front of a still camera runs after it as after every upscaler: it is no denoiser. If noisy frames are twice not taken,
+  none are made for a while; if NVIDIA refuses, the frames are DLSS's until a setting or the output changes.
+
+`Wonder RR ... evaluated` in the log says it ran, with its preset. `RX_VK_RR=0` turns it off for a run, and `RX_VK_RT_VIEW`
+5 to 10 show the guides. `tests/test_wonder_rr.py` holds the plain arithmetic,
+`tests/test_wonder_scene_steady.py` the camera and the steadied edges every upscaler gets.
+
 ## What Wonder does differently
 
 - **Draw order is depth.** The game adds a number of its own to a mesh's depth (often hundreds of units) to put it before or

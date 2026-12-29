@@ -10,6 +10,8 @@ layout(set = 0, binding = 2) uniform usampler2D normals;
 layout(set = 0, binding = 3) uniform writeonly image2D seen_out;     // the sun's, occlusion, the lamps', 1 a surface
 layout(set = 0, binding = 4) uniform writeonly image2D bounce_out;
 layout(set = 0, binding = 5) uniform writeonly image2D mirror_out;
+layout(set = 0, binding = 6) uniform writeonly image2D hit_out;      // (for Ray Reconstruction alone) how far the first mirrored ray went
+const float kNoHit = 65504.0;   // (the guide's for a miss: FP16_MAX)
 layout(set = 1, binding = 0) uniform sampler2D maps[];
 layout(set = 1, binding = 1) uniform samplerCube skies[];
 layout(push_constant, scalar) uniform Push { Scene scene; };
@@ -30,7 +32,23 @@ vec3 above(vec3 to, vec3 flat_n) {
 // playfield it closes off: at their real places they shade each other not at all. Here the depth towards the eye is squeezed,
 // so that the playfield (z = 0) stands scene.layers before the surface, right over it in the picture: a soft shade around what
 // stands there. (Blocks and scenery are shells open at the back: these rays meet either side, past the surface's own folds.)
-float between_layers(uvec2 low, vec3 from, vec3 eye) {
+// (a noisy frame draws white noise of each pixel's and frame's own, as Ray Reconstruction wants; else the even pattern)
+vec2 draw(uvec2 cell, uint n) {
+    if (scene.rr == 0u) return pair(cell, n);
+    const float x = rnd();
+    return vec2(x, rnd());
+}
+// The mean of x^power from a few rays' raw values: products of different rays' values (gpu/vk/wonder_rr.h occlusion)
+float occlusion(float rays[4], int count, float power) {
+    float e[5] = float[](1.0, 0.0, 0.0, 0.0, 0.0), ways[5] = float[](1.0, 0.0, 0.0, 0.0, 0.0);
+    for (int k = 0; k < count; k++)
+        for (int m = 4; m > 0; m--) e[m] += rays[k] * e[m - 1], ways[m] += ways[m - 1];
+    const float p = clamp(power, 1.0, float(count));
+    const int n = int(p);
+    const float low = e[n] / ways[n];
+    return n >= count ? low : low + (p - float(n)) * (e[n + 1] / ways[n + 1] - low);
+}
+float between_layers(uvec2 low, vec3 from, vec3 eye, inout float each[4]) {
     const float deep = max(-from.z, 0.0), far = 1.0 - smoothstep(90.0, 180.0, deep);   // (the open distance has none)
     if (far <= 0.0 || eye.z < 0.2) return 1.0;
     const float squeeze = max(deep / scene.layers, 1.0);
@@ -38,7 +56,8 @@ float between_layers(uvec2 low, vec3 from, vec3 eye) {
     const float reach = 3.0 * scene.layers;
     float open = 0.0;
     for (uint k = 0u; k < scene.ao_rays; k++) {
-        const vec3 s = cosine(vec3(0, 0, 1), pair(low + 43u, scene.frame * scene.ao_rays + k));
+        const vec3 s = cosine(vec3(0, 0, 1), draw(low + 43u, scene.frame * scene.ao_rays + k));
+        const float before = open;
         const float gap = max(0.75, deep * 0.25) / (squeeze * max(s.z, 0.05));
         const vec3 to = vec3(s.xy, 0.0) + ahead * s.z;
         if (!(gap < reach) || !a_ray(from, to)) { open += 1.0; continue; }
@@ -47,6 +66,7 @@ float between_layers(uvec2 low, vec3 from, vec3 eye) {
         PROCEED(q)
         if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) open += 1.0;
         else open += smoothstep(0.3, 1.0, rayQueryGetIntersectionTEXT(q, true) / reach);
+        each[k] = 1.0 - 0.6 * far * (1.0 - (open - before));
     }
     return 1.0 - 0.6 * far * (1.0 - open / float(scene.ao_rays));   // (never all of it: the colours stay clean)
 }
@@ -69,6 +89,7 @@ void main() {
     const uvec2 px = min(low * scene.scale + (scene.scale > 1u ? turn4[scene.frame & 3u] : uvec2(0)), uvec2(scene.width, scene.height) - 1u);
     const vec4 at = texelFetch(places, ivec2(px), 0);
     vec4 seen = vec4(1, 1, 1, 0), bounce = vec4(0), mirror = vec4(0);
+    float hit = kNoHit;
     if (at.w > 0.0) {
         seed = hash(px.x + hash(px.y + hash(scene.frame)));
         const Instance i = scene.instances.v[uint(at.w) - 1u];
@@ -84,24 +105,28 @@ void main() {
         const uvec2 shadow_px = shadow_cell(at.xyz, face.flat_n, cutout_footprint);
         seen.w = 1.0;
         if ((scene.parts & kSun) != 0u) {
-            const vec2 u = pair(shadow_px, scene.frame);
+            const vec2 u = draw(shadow_px, scene.frame);
             const float r = scene.sun_spread * sqrt(u.x), p = 2.0 * kPi * u.y;
             const vec3 to = normalize(basis(scene.sun_to) * vec3(r * cos(p), r * sin(p), 1.0));
             seen.x = dot(scene.sun_to, scene.sun_to) > 0.5 && dot(n, to) > 0.0 ? sunlit(from, to) : 1.0;
         }
         if ((scene.parts & kAO) != 0u) {
-            float open = 0.0;
+            float open = 0.0, rays[4] = float[](1.0, 1.0, 1.0, 1.0), layer[4] = float[](1.0, 1.0, 1.0, 1.0);
             for (uint k = 0u; k < scene.ao_rays; k++) {
                 rayQueryEXT q;
-                const vec3 to = above(cosine(n, pair(shadow_px + 7u, scene.frame * scene.ao_rays + k)), face.flat_n);
+                const vec3 to = above(cosine(n, draw(shadow_px + 7u, scene.frame * scene.ao_rays + k)), face.flat_n);
                 if (!a_ray(from, to)) { open += 1.0; continue; }
                 rayQueryInitializeEXT(q, tlas, gl_RayFlagsCullBackFacingTrianglesEXT, 1u, from, 0.0, to, scene.ao_reach);
                 PROCEED(q)
                 if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) open += 1.0;
-                else { const float t = rayQueryGetIntersectionTEXT(q, true) / scene.ao_reach; open += t * t; }
+                else { const float t = rayQueryGetIntersectionTEXT(q, true) / scene.ao_reach; open += t * t; rays[k] = t * t; }
             }
             seen.y = open / float(scene.ao_rays);
-            if (scene.layers > 0.0) seen.y *= between_layers(shadow_px, from, eye);
+            if (scene.layers > 0.0) seen.y *= between_layers(shadow_px, from, eye, layer);
+            if (scene.rr != 0u) {   // (the denoiser's last step deepens the smoothed value; here, of the raw ones)
+                for (uint k = 0u; k < scene.ao_rays; k++) rays[k] *= layer[k];
+                seen.y = occlusion(rays, int(scene.ao_rays), 1.5 * scene.strength);
+            }
         }
         if ((scene.parts & kLocal) != 0u) {
             float sum = 0.0, count = 0.0;
@@ -110,7 +135,7 @@ void main() {
                 float all;
                 if (!pick_lamp(px, at.xyz, n, l, all)) break;
                 // (a lamp is a small ball: its shadow's edge softens with the distance)
-                const vec2 u = pair(shadow_px + 31u, scene.frame * scene.light_rays + k);
+                const vec2 u = draw(shadow_px + 31u, scene.frame * scene.light_rays + k);
                 const float p = 2.0 * kPi * u.y;
                 const vec3 to = normalize(l.to * l.far + basis(l.to) * vec3(0.15 * sqrt(u.x) * vec2(cos(p), sin(p)), 0.0));
                 sum += clear_to(from, to, max(l.far - 0.3, 0.0)), count += 1.0;
@@ -120,7 +145,7 @@ void main() {
         if ((scene.parts & (kGI | kEmissive)) != 0u) {
             for (uint k = 0u; k < scene.gi_rays; k++) {
                 Hit h;
-                if (!closest(from, above(cosine(n, pair(low + 13u, scene.frame * scene.gi_rays + k)), face.flat_n), scene.gi_reach, 1u, h)) continue;
+                if (!closest(from, above(cosine(n, draw(low + 13u, scene.frame * scene.gi_rays + k)), face.flat_n), scene.gi_reach, 1u, h)) continue;
                 vec3 c = leaving(px, h);
                 if ((scene.parts & kGI) == 0u) {
                     c = glow_at(scene.instances.v[h.which], h);
@@ -134,7 +159,7 @@ void main() {
         if ((scene.parts & kReflections) != 0u && shine > 0.0) {
             const float a = max(face.rough * face.rough, 0.002);
             for (uint k = 0u; k < scene.refl_rays; k++) {
-                const vec2 u = pair(low + 19u, scene.frame * scene.refl_rays + k);
+                const vec2 u = draw(low + 19u, scene.frame * scene.refl_rays + k);
                 const float c = sqrt((1.0 - u.x * 0.9) / (1.0 + (a * a - 1.0) * u.x * 0.9)), s = sqrt(max(0.0, 1.0 - c * c)), p = 2.0 * kPi * u.y;
                 const vec3 half_way = basis(n) * vec3(s * cos(p), s * sin(p), c);
                 vec3 to = reflect(-eye, half_way);
@@ -143,6 +168,7 @@ void main() {
                 if (!closest(from, to, scene.gi_reach, 1u, h)) continue;
                 // (what is far is the cubes' again, by degrees)
                 mirror += vec4(min(leaving(px, h) * sqrt(scene.strength), vec3(4.0)), 1.0) * (1.0 - smoothstep(0.5, 1.0, h.far / scene.gi_reach));
+                if (k == 0u && h.far < scene.gi_reach) hit = h.far;   // (beyond it the game's cubes answer)
             }
             mirror *= shine / float(scene.refl_rays);   // (rgb times its share, a the share: the misses keep the game's cubes)
         }
@@ -150,4 +176,5 @@ void main() {
     imageStore(seen_out, ivec2(low), seen);
     if (wanted(scene.parts, 1)) imageStore(bounce_out, ivec2(low), bounce);
     if (wanted(scene.parts, 2)) imageStore(mirror_out, ivec2(low), mirror);
+    if (scene.rr != 0u) imageStore(hit_out, ivec2(low), vec4(hit));
 }

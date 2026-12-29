@@ -125,7 +125,7 @@ class Dlss(Sdk):
     def __init__(self, common, platforms, **kw):
         Sdk.__init__(self, **kw)
         self.common = common          # [(path in NVIDIA's repository, its SHA-256)]: what every platform's build reads
-        self.platforms = platforms    # {platform: {"library" | "runtime" | "framegen": (path, SHA-256)}}
+        self.platforms = platforms    # {platform: {"library" | "runtime" | "framegen" | "dlssd": (path, SHA-256)}}
 
     @staticmethod
     def destination(path):
@@ -146,7 +146,8 @@ class Dlss(Sdk):
         return os.path.join(sdk, *self.destination(self.platforms[platform]["library"][0]).split("/"))
 
     def runtime(self, sdk, platform, kind="runtime"):
-        """A runtime in this SDK folder, for that platform: DLSS's ("runtime") or DLSS Frame Generation's ("framegen")"""
+        """A runtime in this SDK folder, for that platform: DLSS's ("runtime"), DLSS Frame Generation's ("framegen") or
+        DLSS Ray Reconstruction's ("dlssd": an extra download of its own, fetched only by who asks, not in RUNTIMES)"""
         return os.path.join(sdk, *self.destination(self.platforms[platform][kind][0]).split("/"))
 
     def runtime_name(self, platform, kind="runtime"):
@@ -220,6 +221,8 @@ they stay on this PC, in the SDK folder and the game folder's ngx folder. Never 
                         "30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6"),
             "framegen": ("lib/Linux_x86_64/rel/libnvidia-ngx-dlssg.so.310.9.16",
                          "574839cae01c835de4d5845c36ca9cf75361f8160bd52397142c36a24e29e6f7"),
+            "dlssd": ("lib/Linux_x86_64/rel/libnvidia-ngx-dlssd.so.310.9.16",
+                      "a5d59de18841f15779039dda567a15dd723ba737915f489271fdb5f109fbfb96"),
         },
         "windows": {
             # (the static NGX loader built against the static C runtime (/MT); llvm-mingw links it with
@@ -230,6 +233,8 @@ they stay on this PC, in the SDK folder and the game folder's ngx folder. Never 
                         "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"),
             "framegen": ("lib/Windows_x86_64/rel/nvngx_dlssg.dll",
                          "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"),
+            "dlssd": ("lib/Windows_x86_64/rel/nvngx_dlssd.dll",
+                      "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee"),
         },
     })
 

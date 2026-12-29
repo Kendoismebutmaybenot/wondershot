@@ -77,7 +77,7 @@ struct Held {   // a mesh kept
     uint64_t asked = 0;                                    // (the frame its level was last asked to be built in)
 };
 struct Before { float to[12], push; uint64_t frame; };
-struct Taken { Mesh mesh; uint64_t shape, owner; bool unseen = false; };
+struct Taken { Mesh mesh; uint64_t shape, owner, kin; bool unseen = false; };
 
 /// (shaders/wrt_geometry.comp Job, wrt_common.glsl Instance: the same layouts)
 struct Job {
@@ -119,7 +119,7 @@ struct State {
     uint32_t bent_used = 0;
     std::unordered_map<uint64_t, Held> held;            // (by shape; a moving one by its owner)
     std::unordered_map<uint64_t, Before> before;        // (by owner)
-    std::unordered_map<uint64_t, Material> materials;   // (by owner, and by shape)
+    std::unordered_map<uint64_t, Material> materials;   // (by owner, by shape and by kin)
     struct Dress { Attribute normal, tangent, uv; };
     std::unordered_map<uint64_t, Dress> dresses;        // (by shape: the depth prepass binds places alone)
     std::vector<Upload> uploads;
@@ -338,6 +338,11 @@ uint64_t Mesh::shape() const {
     return mix(mix(mix(index, count), place.at), (uint64_t)(uint32_t)base_vertex << 32 | place.stride << 8 | index_size);
 }
 uint64_t Mesh::owner() const { return batch ? mix(shape(), extra) : mix(shape(), (uint64_t)word(object[19]) + 1); }
+// (the game culls its terrain by drawing the same mesh with another range of its indices, every few frames as the camera pans:
+// what it is without the range, so that its material and its gathered history stay its own)
+uint64_t Mesh::kin() const {
+    return mix(mix(place.at, (uint64_t)(uint32_t)base_vertex << 32 | place.stride), batch ? extra : (uint64_t)word(object[19]) + 1);
+}
 
 VkDeviceAddress buffer_address(VkBuffer b) {
     VkBufferDeviceAddressInfo i{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
@@ -368,7 +373,7 @@ void scene_draw(const Texture* target, const Mesh& m) {
         if (o.target == target && o.frame == frame) v = &o;
     for (State::View& o : s.views)   // (its first draw this frame: in place of one of an older frame)
         if (!v && o.frame != frame) v = &o, o.draws.clear(), o.target = target, o.frame = frame;
-    if (v && v->draws.size() < kMostDraws) v->draws.push_back({m, m.shape(), m.owner()});
+    if (v && v->draws.size() < kMostDraws) v->draws.push_back({m, m.shape(), m.owner(), m.kin()});
 }
 
 void scene_material(const Mesh& m, const Material& x) {
@@ -377,13 +382,14 @@ void scene_material(const Mesh& m, const Material& x) {
     s.dresses[m.shape()] = {m.normal, m.tangent, m.uv};
     s.materials[m.owner()] = x;
     s.materials[m.shape()] = x;
+    s.materials[m.kin()] = x;
 }
 
 void scene_caster(const Mesh& m) {
     State& s = st();
     const uint64_t frame = texture_frame_no();
     if (s.casters_frame != frame) s.casters.clear(), s.casters_frame = frame;
-    if (s.casters.size() < kMostDraws) s.casters.push_back({m, m.shape(), m.owner()});
+    if (s.casters.size() < kMostDraws) s.casters.push_back({m, m.shape(), m.owner(), m.kin()});
 }
 
 VkDescriptorSetLayout bent_layout() {
@@ -534,7 +540,8 @@ bool scene_build(VkCommandBuffer cmd, const Texture* target, SceneBlock& block, 
         }
         const uint32_t influences = m.batch ? 16 : word(m.object[12]);
         // (one object drawn twice in a frame: each its own copy, in the order drawn)
-        const uint64_t owner = mix(d.owner, twins[d.owner]++);
+        const uint32_t twin = twins[d.owner]++;
+        const uint64_t owner = mix(d.owner, twin);
         // (a bent mesh has a level of its own, as a skinned one: what is at rest elsewhere may share its shape)
         const uint64_t key = m.bent ? mix(owner, 0xbe47) : influences ? owner : d.shape;
         s.n_bent += m.bent != 0;
@@ -664,11 +671,13 @@ bool scene_build(VkCommandBuffer cmd, const Texture* target, SceneBlock& block, 
         i.before_push = tracked ? b.push : i.push;
         if (!tracked) i.before = i.points;  // never reproject from a prior visit's animated pose
         // Frame-local TLAS slots change as draws scroll on and off screen.
-        const uint64_t stable = mix(owner, 0x77d0ae47u);
+        // (from its kin: another range of its indices is the same surface. A second drawing of one object keeps its own)
+        const uint64_t stable = mix(twin ? owner : d.kin, 0x77d0ae47u);
         i.history_tag = uint32_t(stable ^ (stable >> 32)) & 4095u;
         std::memcpy(b.to, now, sizeof now), b.frame = frame, b.push = i.push;
         auto x = s.materials.find(d.owner);
         if (x == s.materials.end()) x = s.materials.find(d.shape);
+        if (x == s.materials.end()) x = s.materials.find(d.kin);
         i.albedo = i.alpha = i.surface = i.glow_map = i.relief = ~0u, i.uv[0] = i.uv[3] = 1;
         i.roughness = 1, i.tint[0] = i.tint[1] = i.tint[2] = 0.5f;
         if (x != s.materials.end()) {

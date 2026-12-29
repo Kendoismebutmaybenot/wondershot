@@ -3,7 +3,8 @@
 
     python -I nx2/make_wonder.py --check --game <.nup or folder>
     python -I nx2/make_wonder.py --game <.nup or folder> --out <folder> [--work <folder>] [--tools <folder>] [--jobs <n>]
-                                 [--game-files link|copy|direct] [--accept-nvidia-license] [--accept-intel-license (Windows)] [--accept-amd-license (Windows) | --enable-linux-fsr4 (Linux)]
+                                 [--game-files link|copy|direct] [--accept-nvidia-license [--ray-reconstruction]] [--accept-intel-license (Windows)] [--accept-amd-license (Windows) | --enable-linux-fsr4 (Linux)]
+    ... --ray-reconstruction-only --out <folder> [--accept-nvidia-license --ray-reconstruction]   (add or remove it; no compile)
     python -I nx2/make_wonder.py --check-update                      (is there a newer Wondershot release on GitHub?)
     python -I nx2/make_wonder.py --update-builder <tag>              (install and report the new Builder app's path)
     ... --update-to <tag> --update-url <url>                         (with a build: the release's sources are installed, then a new
@@ -1111,6 +1112,11 @@ class CompileProgress:
             progress("compile", self.done / self.total)
 
 
+def dlss_cache(commit, platform):
+    base = (os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")) if LINUX else os.environ["LOCALAPPDATA"]
+    return os.path.abspath(os.path.join(base, "WondershotBuilder", "ngx", commit, platform))
+
+
 def provision_dlss(tools):
     """Called only after the Builder has recorded consent for this licence revision."""
     sys.path.insert(0, os.path.join(tools, "scripts"))
@@ -1119,8 +1125,7 @@ def provision_dlss(tools):
     if fetch.DLSS_COMMIT != "9981c6350dc58c0ce21f024fd65e31e851c31689":
         fail("The NVIDIA licence revision changed. Update the Builder before enabling DLSS.")
     platform = "linux" if LINUX else "windows"
-    base = (os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")) if LINUX else os.environ["LOCALAPPDATA"]
-    folder = os.path.abspath(os.path.join(base, "WondershotBuilder", "ngx", fetch.DLSS_COMMIT, platform))
+    folder = dlss_cache(fetch.DLSS_COMMIT, platform)
     # Include Super Resolution only. The shared fetcher's default also downloads Frame Generation.
     runtime, digest = sdk.platforms[platform]["runtime"]
     files = sdk.files(platform, runtime=False) + [(runtime, digest, sdk.destination(runtime))]
@@ -1130,6 +1135,73 @@ def provision_dlss(tools):
     except (OSError, ValueError) as exc:
         fail("Could not prepare NVIDIA DLSS. Retry online or uncheck DLSS for an offline build. %s" % exc)
     return folder
+
+
+def ray_reconstruction_name():
+    return "libnvidia-ngx-dlssd.so.310.9.16" if LINUX else "nvngx_dlssd.dll"
+
+
+def provision_ray_reconstruction(tools):
+    """DLSS Ray Reconstruction's runtime (about 48 MB) and NVIDIA's licence, from NVIDIA's repository into DLSS's cache, only
+    when the player asked for it beside DLSS. Returns its path, or "" when it could not be had: the game is built without."""
+    sys.path.insert(0, os.path.join(tools, "scripts"))
+    import fetch
+    platform = "linux" if LINUX else "windows"
+    sdk = dlss_cache(fetch.DLSS_COMMIT, platform)
+    path, digest = fetch.DLSS.platforms[platform]["dlssd"]
+    files = [(p, d, rel) for p, d, rel in fetch.DLSS.files(platform, runtime=False) if p == "LICENSE.txt"]
+    stage("tools", "Checking NVIDIA DLSS Ray Reconstruction")
+    try:
+        fetch.DLSS.download(files + [(path, digest, fetch.DLSS.destination(path))], sdk, say=say)
+    except (OSError, ValueError) as exc:
+        say("DLSS Ray Reconstruction was not installed: it could not be downloaded (%s). Everything else is as chosen; "
+            "try again when you are online." % exc)
+        return ""
+    return fetch.DLSS.runtime(sdk, platform, "dlssd")
+
+
+def place_ray_reconstruction(out, runtime):
+    """The game folder's Ray Reconstruction runtime made to match the choice: None (not chosen) removes it, "" (chosen,
+    not downloaded) leaves what is there, a path is copied to where the game looks, beside DLSS's."""
+    folder = os.path.join(out, "ngx")
+    target = os.path.join(folder, ray_reconstruction_name())
+    if runtime is None:
+        remove_file(target)
+    elif runtime:
+        os.makedirs(folder, exist_ok=True)
+        licence = os.path.join(os.path.dirname(os.path.dirname(runtime)), "LICENSE.txt")
+        shutil.copy2(licence, folder)
+        shutil.copy2(runtime, target + ".part")
+        os.replace(target + ".part", target)
+
+
+def stamp_ray_reconstruction(out, installed):
+    """wondershot_version.txt's dlssd=1 line added or taken out; the other lines as they were"""
+    path = os.path.join(out, "wondershot_version.txt")
+    with open(path, encoding="utf-8", newline="") as f:
+        lines = [line for line in f.read().splitlines() if line != "dlssd=1"]
+    if installed:
+        lines.insert(lines.index("dlss=1") + 1 if "dlss=1" in lines else len(lines), "dlssd=1")
+    with open(path + ".part", "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(path + ".part", path)
+
+
+def set_ray_reconstruction(tools, out, want):
+    """Ray Reconstruction added to or taken out of a game built with DLSS: only its runtime and the stamp's line, nothing
+    is compiled. False when it was wanted and could not be downloaded or placed (nothing then changed)."""
+    runtime = None
+    if want:
+        runtime = provision_ray_reconstruction(tools)
+        if not runtime:
+            return False
+    try:
+        place_ray_reconstruction(out, runtime)
+        stamp_ray_reconstruction(out, want)
+    except OSError as exc:
+        say("DLSS Ray Reconstruction could not be changed (%s). Close the game and try again." % exc)
+        return False
+    return True
 
 
 # Bind the opt-in saved by this Builder / shown by Easy Setup to AMD's exact licence revision.
@@ -1239,7 +1311,8 @@ def install_fsr4(runtime, out):
         fail("Could not install AMD FSR 4 beside the game executable: %s" % exc)
 
 
-def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xess=False, *, private_copy=False):
+def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xess=False, *, private_copy=False,
+          ray_reconstruction=False):
     t0 = time.time()
     GAME_PATH[0] = game
     stage("tools", "Getting the build tools")
@@ -1247,6 +1320,7 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xe
     intel_runtime = provision_xess(tools, out) if xess else None
     runtime = provision_fsr4(tools, out) if fsr4 else None
     sdk = provision_dlss(tools) if dlss else None
+    rr = provision_ray_reconstruction(tools) if sdk and ray_reconstruction else None
     progress("tools", 1.0)
 
     direct = None
@@ -1346,7 +1420,7 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xe
         if layered and files != "copy":
             stage("layer", "Putting the Switch 2 Edition's files over your romfs")
             layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy", share_private=share_private)
-        assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk)
+        assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk, rr)
         if direct:
             direct.nup.f.close()  # The remaining steps open the finished indexes themselves.
         if LINUX and runtime:
@@ -1359,7 +1433,8 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xe
             install_fsr4(runtime, out)
         if intel_runtime:
             install_xess(intel_runtime, out)
-        write_stamp(out, tools, files, layered, direct, sdk, fsr4, xess)
+        write_stamp(out, tools, files, layered, direct, sdk, fsr4, xess,
+                    rr is not None and os.path.isfile(os.path.join(out, "ngx", ray_reconstruction_name())))
     if prepare_title is None:
         stage("finish", "All set")
         say("@@progress", "1")
@@ -1915,7 +1990,8 @@ def copy_renhdrum(out, tools, build_dir):
     return False
 
 
-def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, direct=None, builder_sdk=None):
+def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, direct=None, builder_sdk=None,
+             ray_reconstruction=None):
     os.makedirs(out, exist_ok=True)
     build_dir = os.path.join(work, "sa", "build")
     image = os.path.join(work, "sa", "image", "image.bin")
@@ -1948,6 +2024,7 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
         os.makedirs(folder, exist_ok=True)
         for path in (runtime, os.path.join(sdk, "LICENSE.txt")):
             shutil.copy2(path, folder)
+    place_ray_reconstruction(out, ray_reconstruction)
     # Prefer the Builder's matching library over a stale copy in the compilation workspace.
     copy_renhdrum(out, tools, build_dir)
     # the game's files: read where they are (a junction), or already copied into the folder (files == "copy")
@@ -1997,7 +2074,7 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
         os.makedirs(os.path.join(out, folder), exist_ok=True)
 
 
-def write_stamp(out, tools, files, layered, direct, builder_sdk, fsr4=False, xess=False):
+def write_stamp(out, tools, files, layered, direct, builder_sdk, fsr4=False, xess=False, ray_reconstruction=False):
     """What the builder app reads to say this folder is Wondershot, which release built it, and which game to build again from.
     Written last, once the whole build went through: a build that stops keeps the release it had (and is offered again)."""
     # One local release identity for the native title and the installed-build marker.
@@ -2014,6 +2091,8 @@ def write_stamp(out, tools, files, layered, direct, builder_sdk, fsr4=False, xes
                                                                  direct.stored_path(out) if direct else GAME_PATH[0], files))
         if builder_sdk:
             f.write("dlss=1\n")
+        if ray_reconstruction:
+            f.write("dlssd=1\n")
         if fsr4:
             f.write("fsr4=1\n")
         if xess:
@@ -2448,7 +2527,7 @@ def launcher_archive(out, game, *, play=False):
         raise
 
 
-def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False, xess=False):
+def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False, xess=False, ray_reconstruction=False):
     """Rebuild from the indexed archive, or the private copy of a folder or legacy dump."""
     from pathlib import Path
 
@@ -2482,6 +2561,11 @@ def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False, xess=False):
         if (("dlss=1" in stamp) == dlss and ("fsr4=1" in stamp) == fsr4
                 and ("xess=1" in stamp) == xess and (not xess or xess_sdk(tools).complete(out))
                 and (not fsr4 or fsr4_installed(tools, out))):
+            # (Ray Reconstruction is only its runtime: added or taken out without building again)
+            want = dlss and ray_reconstruction
+            if (("dlssd=1" in stamp) != want
+                    or want and not os.path.isfile(os.path.join(out, "ngx", ray_reconstruction_name()))):
+                set_ray_reconstruction(tools, out, want)
             say("progress 1 Already built")
             return
     marker.unlink(missing_ok=True)
@@ -2534,7 +2618,7 @@ def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False, xess=False):
         fail("The cached game files are missing. Pick your original dump again.")
     build(str(saved), out, work, tools, jobs, files=files, dlss=dlss, fsr4=fsr4, xess=xess,
           private_copy=files == "copy" and within(saved, work) and unredirected(saved)
-          and dedicated)
+          and dedicated, ray_reconstruction=ray_reconstruction)
     for path, value in ((source_file, "direct" if files == "direct" else saved.name), (marker, version)):
         pending = path.with_suffix(".part")
         pending.write_text(value + "\n", encoding="utf-8")
@@ -2610,6 +2694,11 @@ def main():
     ap.add_argument("--portable", action=argparse.BooleanOptionalAction, help=argparse.SUPPRESS)
     ap.add_argument("--hdr-only", action="store_true", help="only make shader_overrides/hdr for the --out folder (built already)")
     ap.add_argument("--accept-nvidia-license", action="store_true", help="Accept the NVIDIA RTX SDK licence and enable DLSS")
+    ap.add_argument("--ray-reconstruction", action="store_true",
+                    help="With --accept-nvidia-license: install NVIDIA's DLSS Ray Reconstruction too (about 48 MB)")
+    mode.add_argument("--ray-reconstruction-only", action="store_true",
+                      help="Add (with --ray-reconstruction) or remove Ray Reconstruction in a game built with DLSS; "
+                           "nothing is compiled")
     ap.add_argument("--accept-intel-license", action="store_true",
                     help="Accept the pinned Intel XeSS SDK licence and install XeSS Super Resolution for Windows")
     ap.add_argument("--accept-amd-license", action="store_true",
@@ -2663,11 +2752,28 @@ def main():
     if a.enable_linux_fsr4 and not LINUX:
         fail("--enable-linux-fsr4 is for the Linux Builder.")
     fsr4 = a.accept_amd_license or a.enable_linux_fsr4
+    rr = a.ray_reconstruction and a.accept_nvidia_license
+    if a.ray_reconstruction_only:
+        if not a.out or not playable(a.out):
+            fail("--ray-reconstruction-only needs --out: a folder Wondershot was built into.")
+        out = os.path.abspath(a.out)
+        try:
+            with open(os.path.join(out, "wondershot_version.txt"), encoding="utf-8") as f:
+                built_dlss = "dlss=1" in f.read().splitlines()
+        except (OSError, UnicodeError):
+            built_dlss = False
+        if rr and not built_dlss:
+            fail("This game was built without DLSS. Build it again with DLSS to add Ray Reconstruction.")
+        if not set_ray_reconstruction(os.path.abspath(tools), out, rr):
+            fail("DLSS Ray Reconstruction was not changed. The log above says why.")
+        say("@@done", out)
+        return 0
     if a.prepare:
         if not a.out:
             fail("--prepare requires --out.")
         prepare(a.game, os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools),
-                a.jobs or min(4, os.cpu_count() or 1), dlss=a.accept_nvidia_license, fsr4=fsr4, xess=a.accept_intel_license)
+                a.jobs or min(4, os.cpu_count() or 1), dlss=a.accept_nvidia_license, fsr4=fsr4, xess=a.accept_intel_license,
+                ray_reconstruction=rr)
         return 0
     if os.environ.get("RECOMPLAUNCHER") == "1" and (a.check_update or a.update_builder or a.update_to):
         fail("RecompLauncher manages updates for this installation.")
@@ -2713,12 +2819,15 @@ def main():
             build_args.append("--accept-intel-license")
         if a.accept_nvidia_license:
             build_args.append("--accept-nvidia-license")
+        if rr:
+            build_args.append("--ray-reconstruction")
         if fsr4:
             build_args.append("--enable-linux-fsr4" if LINUX else "--accept-amd-license")
         if a.portable is not None:
             build_args.append("--portable" if a.portable else "--no-portable")
         return hand_off(tools, a.update_to, build_args)
-    build(game, out, work, tools, jobs, a.game_files, a.accept_nvidia_license, fsr4, a.accept_intel_license)
+    build(game, out, work, tools, jobs, a.game_files, a.accept_nvidia_license, fsr4, a.accept_intel_license,
+          ray_reconstruction=rr)
     keep_alpha62_marker(out, a.portable)
     return 0
 

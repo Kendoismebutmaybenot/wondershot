@@ -55,6 +55,26 @@ with tempfile.TemporaryDirectory() as tmp:
             assert not app.activePopupWidget()
         window.pads.dispatch(window, "back")
         assert window.pages.currentWidget() is window.home and opener.hasFocus(), key
+    # Ray Reconstruction's box sits under DLSS's and needs it, saved with the other choices.
+    assert not window.dlss.isChecked() and not window.dlssd.isChecked()
+    window.dlssd.click()
+    assert window.dlssd.isChecked() and window.dlss.isChecked()
+    assert gui.json.loads(window.settings.read_text())["dlssd310916"] is True
+    window.dlss.click()
+    assert not window.dlss.isChecked() and not window.dlssd.isChecked()
+    assert gui.json.loads(window.settings.read_text())["dlssd310916"] is False
+    # An install built with DLSS that differs only by Ray Reconstruction is changed without a build.
+    window.folder.mkdir()
+    for name in ("wonder", "image.bin", "wonder_vk.so", "libSDL2-2.0.so.0"):
+        (window.folder / name).touch()
+    (window.folder / "wondershot_version.txt").write_text(
+        f"version={window.version}\nfiles={window.files_choice()}\ndlss=1\n")
+    window.dlssd.click()
+    assert window.rr_only and window.build.text() == "APPLY CHANGE" and window.build.isEnabled()
+    window.dlss.click()
+    assert not window.rr_only and window.build.text() == "REBUILD WONDERSHOT"
+    gui.shutil.rmtree(window.folder)
+    window.refresh_buttons()
     for ps in (False, True):
         show_prompts(window.pad_hint, ps, True, True)
         assert not window.pad_hint.text() and not window.pad_hint.pixmap().isNull()

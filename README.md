@@ -44,6 +44,7 @@ Review the [NVIDIA RTX SDKs licence](https://github.com/NVIDIA/DLSS/blob/9981c63
 
 - **RecompLauncher** — Update RecompLauncher and Wondershot, then open **Easy Setup**. On Windows and Linux with a detected RTX GPU, check **NVIDIA DLSS Super Resolution and DLAA** before selecting **Set Up**. If you already built the game without DLSS, rerun setup with the box checked.
 - **Standalone Builder** — Open **Build Tools**, check **NVIDIA DLSS and DLAA (RTX)** and build or rebuild Wondershot.
+- **DLSS Ray Reconstruction** (optional, about 48 MB) — check it under DLSS in the same places; it turns DLSS on too. It is NVIDIA's denoiser for the ray traced light. Then turn on **Ray Reconstruction** in the game under **Graphics → Upscaling**, below DLSS Model, with ray tracing on and DLSS or DLAA chosen (not Ultra Quality). A game already built with DLSS does not need building again.
 
 The first enabled build downloads the required files from NVIDIA on GitHub and caches them for offline reuse. The standard build works offline without the SDK. Frame Generation is disabled. Do not share the built game folder.
 
