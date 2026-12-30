@@ -26,9 +26,12 @@
 #include <sl_reflex.h>
 #include <sl_security.h>
 
+#include <psapi.h>
+
 #include "vk_dlss.h"
 #include "vk_menu.h"
 #include "vk_paths.h"
+#include "wonder_framegen_rules.h"
 
 namespace mkwvk::slfg {
 namespace {
@@ -105,8 +108,11 @@ bool files_there() {
     return true;
 }
 
+std::atomic<bool> old_runtime{false};   // (Streamline said that NGX runs an old runtime, "FG1")
+
 void log_message(sl::LogType type, const char* message) {
     dlss_ngx_message(message);
+    if (strstr(message, "FG1 DLL has been detected")) old_runtime = true;
     if (type == sl::LogType::eInfo) return;
     static std::atomic<int> told{0};
     if (told++ < 40) logf("vk: Streamline: %s", message);
@@ -124,6 +130,31 @@ fg::State state_of(sl::Result r) {
     case sl::Result::eErrorAdapterNotSupported: return fg::State::no_gpu;
     default: return fg::State::failed;
     }
+}
+
+/// The nvngx_dlssg NGX loaded, said in the log: NGX chooses among the game's, the driver's own and NVIDIA's downloaded ones
+/// (models/dlssg/.../*.bin). False for one too old to run
+bool runtime_ok() {
+    HMODULE all[1024];
+    DWORD bytes = 0;
+    uint64_t newest = 0;
+    if (K32EnumProcessModules(GetCurrentProcess(), all, sizeof all, &bytes))
+        for (DWORD i = 0; i < std::min<DWORD>(bytes / sizeof all[0], 1024); i++) {
+            wchar_t name[1024];
+            const DWORD n = GetModuleFileNameW(all[i], name, 1024);
+            if (!n || n >= 1024) continue;
+            std::wstring lower(name, n);   // (the log hides the user's folder by its own spelling: name stays as it is)
+            CharLowerBuffW(lower.data(), n);
+            if (lower.find(L"dlssg") == std::wstring::npos) continue;
+            const HRSRC r = FindResourceW(all[i], MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16));   // (its RT_VERSION)
+            const HGLOBAL g = r ? LoadResource(all[i], r) : nullptr;
+            const uint64_t v = g ? fg::file_version(LockResource(g), SizeofResource(all[i], r)) : 0;
+            const std::u8string path = std::filesystem::path(name).u8string();
+            logf("vk: Wonder FG DLSS: runtime %u.%u.%u.%u, %s", (unsigned)(v >> 48), (unsigned)(v >> 32 & 0xffff),
+                 (unsigned)(v >> 16 & 0xffff), (unsigned)(v & 0xffff), reinterpret_cast<const char*>(path.c_str()));
+            newest = std::max(newest, v);
+        }
+    return !old_runtime && fg::dlssg_runtime_ok(newest);
 }
 
 /// The worker: the runtime verified, loaded and told of the device
@@ -193,6 +224,7 @@ void load_runtime() {
     sl::DLSSGState state{};
     if (const sl::Result r = s.get_state(kViewport, state, nullptr); !worked(r))
         return give_up(state_of(r), "slDLSSGGetState", (int)r);
+    if (!runtime_ok()) return give_up(fg::State::bad_runtime, "NGX runs an nvngx_dlssg.dll too old for it", 0);
     s.most = 1 + (int)state.numFramesToGenerateMax;
     s.vsync = state.bIsVsyncSupportAvailable == sl::Boolean::eTrue;
     logf("vk: Wonder FG DLSS: Streamline ready, up to %dx, V-Sync %s", s.most.load(), s.vsync ? "paced" : "not supported");

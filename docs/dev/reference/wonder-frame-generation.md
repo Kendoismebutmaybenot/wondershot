@@ -71,6 +71,12 @@ rollback correction of the online mode, a size or setting change starts a new hi
 Streamline starts the same NGX as DLSS Super Resolution, so it is loaded with NGX's lock held and after DLSS's own start
 (`dlss_ngx_exclusive`, `gpu/vk/vk_dlss.cpp`): started together, DLSS was missing from the menu or the game crashed.
 
+NGX looks for its runtimes only in the folders it was started with, and DLSS starts it before Streamline: `ngx/streamline` is
+among DLSS's folders for that (`runtime_dirs`). In v0.7.3 it was not, and NGX ran the driver's own `nvngx_dlssg.dll`,
+310.2.1, which Streamline calls "FG1" and which crashed (issue 88). A PC with newer copies NVIDIA downloaded
+(`%ProgramData%/NVIDIA/NGX/models/dlssg`) does not show it: start the game with `ProgramData` set to an empty folder to test
+without them. The log's `Wonder FG DLSS: runtime <version>, <file>` says which one runs; that old one turns the row off.
+
 Streamline is loaded only once the first ASTC texture has been decoded (`streamline_may_start`, `gpu/vk/wonder_framegen.cpp`).
 The decoder is the start's first compute shader with scratch memory, and where that dispatch met Streamline's start, NVIDIA's
 driver sometimes lost the device (`SKEDCHECK05_LOCAL_MEMORY_TOTAL_SIZE` in Windows' event log): 4 of 40 starts with ray tracing

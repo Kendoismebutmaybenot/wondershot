@@ -51,6 +51,14 @@ static void apply(const Draw& d, float picture[3], float& t) {
 }
 
 int main() {
+    // the version out of a DLL's version resource (VS_FIXEDFILEINFO at a multiple of 4), and which runtimes may run
+    const uint32_t info[] = {0x00340000, 0xFEEF04BD, 0x00010000, 310u << 16 | 9, 16u << 16, 0, 0};
+    need(file_version(info, sizeof info) == ((uint64_t)310 << 48 | (uint64_t)9 << 32 | 16u << 16), "310.9.16.0 is read");
+    need(!file_version(info, 16) && !file_version(nullptr, 0), "a resource cut short or missing has no version");
+    need(dlssg_runtime_ok(file_version(info, sizeof info)) && dlssg_runtime_ok((uint64_t)310 << 48 | (uint64_t)6 << 32), "ours and NVIDIA's downloaded ones run");
+    need(!dlssg_runtime_ok((uint64_t)310 << 48 | (uint64_t)2 << 32 | 1u << 16), "the driver's own 310.2.1 does not");
+    need(!dlssg_runtime_ok((uint64_t)3 << 48 | (uint64_t)7 << 32) && !dlssg_runtime_ok((uint64_t)1 << 48), "DLSS 3 does not");
+    need(dlssg_runtime_ok(0), "an unknown version is left to Streamline");
     Caps c;
     need(multiplier(0, c) == 2 && multiplier(6, c) == 2, "2x until the runtime said what it makes");
     c.max_multiplier = 4;
@@ -175,6 +183,14 @@ def main():
             "astc_decoded.store(true" not in read("vk_texture.cpp"):
         raise SystemExit("FAIL: Streamline does not wait for the first ASTC decode")
     dlss = read("vk_dlss.cpp")
+    # NGX, started by DLSS, looks only in DLSS's folders: without Streamline's among them it ran the driver's own older
+    # nvngx_dlssg.dll, which crashed (issue 88). Streamline's comes before the player's folders
+    dirs = dlss.split("std::vector<fs::path> runtime_dirs(", 1)[1].split("#else", 1)[0]
+    if 'L"streamline"' not in dirs or dirs.index('L"streamline"') > dirs.index('game / L"ngx");'):
+        raise SystemExit("FAIL: vk_dlss.cpp: NGX is not told of ngx/streamline, where DLSS Frame Generation's runtime is")
+    load = read("vk_streamline.cpp").split("void load_runtime() {", 1)[1].split("\n}", 1)[0]
+    if "if (!runtime_ok()) return give_up(" not in load or load.index("!runtime_ok()") > load.index("s.load = Load::ok"):
+        raise SystemExit("FAIL: vk_streamline.cpp: DLSS Frame Generation runs with a runtime too old for it")
     # Once Streamline has started NGX, NGX's log reaches only Streamline: every line is handed on, info lines first of all, or
     # the menu's model rows never know which preset runs
     said = read("vk_streamline.cpp").split("void log_message(", 1)[1].split("\n}", 1)[0]

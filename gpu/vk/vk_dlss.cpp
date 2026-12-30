@@ -258,11 +258,14 @@ constexpr const fs::path::value_type* kFgRuntimeName = "libnvidia-ngx-dlssg.so";
 constexpr int kFgRefusalsOff = 3;
 
 /// The folders NGX looks for its runtimes in (DLSS's, kRuntime, and frame generation's): RX_VK_DLSS_DIR, the game folder's
-/// ngx, then the user's
+/// ngx, then the user's. On Windows also ngx/streamline, before those: Streamline starts later and gets the NGX started here,
+/// which looks only in these folders. Without it DLSS Frame Generation ran the driver's own nvngx_dlssg.dll, an older one that
+/// crashed (issue 88)
 std::vector<fs::path> runtime_dirs(const fs::path& game) {
     std::vector<fs::path> dirs;
 #ifdef _WIN32
     if (fs::path e = env_path(L"RX_VK_DLSS_DIR"); !e.empty()) dirs.push_back(e);
+    dirs.push_back(game / L"ngx" / L"streamline");
     dirs.push_back(game / L"ngx");
     if (fs::path l = env_path(L"LOCALAPPDATA"); !l.empty()) dirs.push_back(l / L"Longshot" / L"ngx");
 #else

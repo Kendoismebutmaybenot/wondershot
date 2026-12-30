@@ -3,11 +3,30 @@
 // in the encoded values that are presented, so that it is exact for any blend the game used.
 #pragma once
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include "wonder_framegen.h"
 
 namespace mkwvk::wonder_fg {
+
+/// A DLL's file version, a.b.c.d in 16 bits each from the top, out of its version resource (its VS_FIXEDFILEINFO, found by
+/// signature); 0: none there
+inline uint64_t file_version(const void* resource, size_t size) {
+    const auto* p = static_cast<const unsigned char*>(resource);
+    for (size_t i = 0; p && i + 16 <= size; i += 4) {
+        uint32_t v[4];   // (signature, structure version, file version's two halves)
+        std::memcpy(v, p + i, sizeof v);
+        if (v[0] == 0xFEEF04BDu) return (uint64_t)v[2] << 32 | v[3];
+    }
+    return 0;
+}
+/// Whether DLSS Frame Generation may run with this runtime: newer than 310.2.1, the drivers' own copy, which Streamline takes
+/// for a DLSS 3 one and which crashed (issue 88). 0, a version that is not known, may
+inline bool dlssg_runtime_ok(uint64_t version) {
+    return !version || version >> 16 > ((uint64_t)310 << 32 | (uint64_t)2 << 16 | 1);
+}
 
 /// One pixel of the UI layer: premultiplied colour and coverage
 struct UiPixel { float r = 0, g = 0, b = 0, a = 0; };
