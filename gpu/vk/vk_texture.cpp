@@ -630,6 +630,7 @@ thread_local bool up_used = false;
 thread_local uint64_t up_astc_texels = 0;
 uint32_t epoch = 0;
 int64_t st_uploads, st_astc, st_bytes;
+std::atomic<bool> astc_decoded{false};   // (texture_astc_decoded)
 
 VkCommandBuffer upload_cmd() {
     if (!up_used) {
@@ -1528,6 +1529,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         }
     }
     st_astc++;
+    astc_decoded.store(true, std::memory_order_relaxed);
     return true;
 }
 
@@ -1586,6 +1588,7 @@ bool unswizzle_ready() {
     return true;
 }
 }  // namespace
+bool texture_astc_decoded() { return astc_decoded.load(std::memory_order_relaxed); }
 /// (longshot) The texture pipelines made before the game (precompile_run, vk_draw.cpp), not inside the frame of the first texture
 /// that needs one (texture_compute_pipeline above). Each is made once whoever asks first; before the game nothing else asks
 void texture_pipelines_warm() {

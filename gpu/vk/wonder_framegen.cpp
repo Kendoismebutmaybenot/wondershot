@@ -545,6 +545,15 @@ void hudless_end(VkCommandBuffer cmd, const Texture* window) {
     f.window = window, f.has_hud = true;
 }
 
+/// Streamline is loaded only once the first ASTC texture has been decoded, a few frames ago. The decoder is the start's first
+/// compute shader with scratch memory, and where that first dispatch met Streamline's own start, NVIDIA's driver sometimes lost
+/// the device (SKEDCHECK05_LOCAL_MEMORY_TOTAL_SIZE, wonder-frame-generation.md). A start without such a texture waits 20 s of frames
+static bool streamline_may_start() {
+    static int presents = 0, since = 0;   // (the presents' own thread)
+    if (texture_astc_decoded() && since < 30) since++;
+    return since >= 30 || ++presents > 1200;
+}
+
 void present_begin(const Texture* window) {
     Core& s = st();
     Frame out;
@@ -553,7 +562,7 @@ void present_begin(const Texture* window) {
         for (Slot& f : s.slots) f.has_scene = f.toned = f.has_hud = false;
         return;
     }
-    if (opts.wonder_fg == Dlss && !ngx_route()) slfg::request();
+    if (opts.wonder_fg == Dlss && !ngx_route() && streamline_may_start()) slfg::request();
     if (opts.wonder_fg == Fsr) ffx_fg::prepare();
     Slot& f = s.slots[s.cur];
     const bool complete = f.has_scene && f.toned && f.has_hud && f.window == window && window && path() != Path::None;

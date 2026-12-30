@@ -170,6 +170,10 @@ def main():
     # Streamline starts the same NGX as DLSS: at the same time as DLSS's start, DLSS was missing from the menu or the game crashed
     if "std::thread([] { dlss_ngx_exclusive(load_runtime); })" not in read("vk_streamline.cpp"):
         raise SystemExit("FAIL: vk_streamline.cpp: Streamline is loaded outside dlss_ngx_exclusive")
+    # ... and after the first ASTC decode, the start's first dispatch with scratch memory: where the two met, the device was lost
+    if "&& streamline_may_start()) slfg::request();" not in read("wonder_framegen.cpp") or \
+            "astc_decoded.store(true" not in read("vk_texture.cpp"):
+        raise SystemExit("FAIL: Streamline does not wait for the first ASTC decode")
     dlss = read("vk_dlss.cpp")
     # Once Streamline has started NGX, NGX's log reaches only Streamline: every line is handed on, info lines first of all, or
     # the menu's model rows never know which preset runs

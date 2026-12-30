@@ -307,5 +307,7 @@ struct DispatchArgsRead {
 int64_t dispatch_barriers_owed();
 /// The dispatch barriers left out, since the start (barrier_stats counts them too, with full_barrier's own)
 int64_t dispatch_barriers_left_out();
+/// A texture has been decoded by the GPU ASTC decoder since the start (recorded: the GPU runs it within the frames in flight)
+bool texture_astc_decoded();
 
 } // namespace mkwvk

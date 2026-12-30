@@ -71,9 +71,11 @@ rollback correction of the online mode, a size or setting change starts a new hi
 Streamline starts the same NGX as DLSS Super Resolution, so it is loaded with NGX's lock held and after DLSS's own start
 (`dlss_ngx_exclusive`, `gpu/vk/vk_dlss.cpp`): started together, DLSS was missing from the menu or the game crashed.
 
-Open: with Streamline installed, ray tracing on its highest setting and Ray Reconstruction on, the NVIDIA driver now and then
-loses the device about six seconds into the start (`SKEDCHECK05_LOCAL_MEMORY_TOTAL_SIZE` in Windows' event log), more often on a
-busy PC. Holding every submit and present and idling the device while Streamline starts did not cure it (1 of 33 starts).
+Streamline is loaded only once the first ASTC texture has been decoded (`streamline_may_start`, `gpu/vk/wonder_framegen.cpp`).
+The decoder is the start's first compute shader with scratch memory, and where that dispatch met Streamline's start, NVIDIA's
+driver sometimes lost the device (`SKEDCHECK05_LOCAL_MEMORY_TOTAL_SIZE` in Windows' event log): 4 of 40 starts with ray tracing
+High and Ray Reconstruction at 720p, none of 40 in this order. Why the driver does so is not known; the same error was seen, more
+rarely, without frame generation. Neither an idle device during Streamline's start nor an earlier first decode cured it.
 
 Every file is pinned by SHA-256 (`scripts/fetch.py`). Of the Streamline zip (276 MB) only the members needed are asked for
 (about 12 MB); a server that sends no parts gives the whole zip, checked and then removed. Before loading, the renderer checks
