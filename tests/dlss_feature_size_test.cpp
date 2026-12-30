@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <mutex>
 #include "dlss_checks.h"
 #include "upscaler_rows.h"
 namespace dlss_checks = mkwvk::dlss_checks;
@@ -39,7 +40,9 @@ struct NVSDK_NGX_DLSS_Create_Params {
 struct WonderMode { unsigned width = 0, height = 0; int quality = -1; unsigned preset = 0; };
 const WonderMode* wonder = nullptr;
 int reported = 0, collecting = -1;
+struct Mutex { void lock() {} void unlock() {} };   // (NGX's lock: one thread here, and State is assigned)
 struct State {
+    Mutex mu;
     int wonder_quality = -1;
     dlss_checks::PresetSettle settle;
     NVSDK_NGX_Handle* feature = nullptr;
@@ -89,6 +92,8 @@ NVSDK_NGX_Result NGX_VULKAN_CREATE_DLSS_EXT(int, int, int, NVSDK_NGX_Handle** ha
 }
 const char* test_getenv(const char*) { return nullptr; }
 #define getenv test_getenv
+using NgxLock = std::lock_guard<Mutex>;
+void ngx_release_feature(NVSDK_NGX_Handle* f) { NVSDK_NGX_VULKAN_ReleaseFeature(f); }
 /* PREPARE */
 #undef getenv
 

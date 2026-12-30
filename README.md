@@ -16,6 +16,7 @@
 - **HDR** with in-game controls and **DualSense HD haptics** over USB.
 - **Upscaling and anti-aliasing** with [NVIDIA DLSS and DLAA](#optional-nvidia-dlss), [AMD FSR](#amd-fsr-upscaling) or [Intel XeSS](#intel-xess-super-resolution-on-windows), on supported GPUs. FSR 3.1 is built in on Windows and Linux; DLSS, FSR 4 and XeSS (on Windows) are optional extras you tick before building.
 - **[NVIDIA DLSS Ray Reconstruction](#optional-nvidia-dlss)** (optional, off by default) on supported GeForce RTX GPUs: NVIDIA's AI denoiser for the ray-traced lighting, shadows and reflections, with Presets F and E. Needs ray tracing on and DLSS or DLAA as the upscaler. Turn it on under **Graphics → Upscaling**.
+- **Frame generation** (off by default): NVIDIA DLSS Frame Generation on GeForce RTX 40 and newer (optional, ticked before building) or AMD FSR Frame Generation, built in, on any supported GPU. It shows made frames between the game's own for smoother motion; the game itself runs no faster and input delay grows a little. Turn it on under **Graphics → Upscaling**.
 - **PC Settings in the game's own Options menu**: display, graphics, performance, audio, controls, system and cheats, drawn in Wonder's style, from the world map's menu or the pause menu. Changes apply and save at once, and settings that need a restart ask for one when you leave.
 - **Achievements**: 48 of Wondershot's own, for the story, collecting, Bellabel Park, challenges, coins and co-op. Open them with the Achievements button on the world map's Main Menu or the trophy in a course's pause menu. They are kept for each user, work offline, and are sent to RecompLauncher when it started the game. The unlock notice can be turned off.
 - **Quit Game in the game's own pause menus**: under Exit Course in a course and under Return to Title on the world map. It asks first, then closes the game.
@@ -45,8 +46,10 @@ Review the [NVIDIA RTX SDKs licence](https://github.com/NVIDIA/DLSS/blob/9981c63
 - **RecompLauncher** — Update RecompLauncher and Wondershot, then open **Easy Setup**. On Windows and Linux with a detected RTX GPU, check **NVIDIA DLSS Super Resolution and DLAA** before selecting **Set Up**. If you already built the game without DLSS, rerun setup with the box checked.
 - **Standalone Builder** — Open **Build Tools**, check **NVIDIA DLSS and DLAA (RTX)** and build or rebuild Wondershot.
 - **DLSS Ray Reconstruction** (optional, about 48 MB) — check it under DLSS in the same places; it turns DLSS on too. It is NVIDIA's denoiser for the ray traced light. Then turn on **Ray Reconstruction** in the game under **Graphics → Upscaling**, below DLSS Model, with ray tracing on and DLSS or DLAA chosen (not Ultra Quality). A game already built with DLSS does not need building again.
+- **DLSS Frame Generation** (optional, GeForce RTX 40 and newer) — check **NVIDIA DLSS Frame Generation** under DLSS in the same places; it turns DLSS on too and downloads parts of NVIDIA Streamline (about 12 MB), under the [Streamline licence](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/license.txt). Adding it on Windows builds the game again. Then choose **Frame Generation** in the game under **Graphics → Upscaling**.
+- **AMD ML Frame Generation** (optional, about 37 MB, Radeon RX 9000 on Windows 11) — check it under **AMD FSR 4**. AMD FSR Frame Generation itself needs no download.
 
-The first enabled build downloads the required files from NVIDIA on GitHub and caches them for offline reuse. The standard build works offline without the SDK. Frame Generation is disabled. Do not share the built game folder.
+The first enabled build downloads the required files from NVIDIA on GitHub and caches them for offline reuse. The standard build works offline without the SDK. Do not share the built game folder.
 
 Linux DLSS gameplay has not been verified.
 

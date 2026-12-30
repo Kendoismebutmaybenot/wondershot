@@ -3,6 +3,7 @@
 // game's network runs.
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include "vk_internal.h"
@@ -10,6 +11,10 @@
 namespace mkwvk {
 
 struct TemporalEngine;
+namespace wonder_fg {
+struct Frame;
+struct Layers;
+}
 
 /// Whether this build has DLSS in it (LONGSHOT_NGX)
 bool dlss_built();
@@ -43,6 +48,12 @@ DlssWhy dlss_why();
 /// Asks NGX once whether DLSS runs on this device, so dlss_why knows before the first upscale (the menu, when it opens).
 /// Nothing off an NVIDIA device with NGX's extensions, or in a build without DLSS
 void dlss_probe();
+/// Runs f with NGX started (dlss_probe) and every other call into it held off until f returns: Streamline starts the same
+/// NGX for frame generation. At the same time as DLSS's own start, one of the two was left without its features or crashed
+void dlss_ngx_exclusive(const std::function<void()>& f);
+/// A line of NGX's log that came through Streamline: once it has started NGX, NGX's log goes to it alone, and the presets
+/// that run (the menu's model rows) are known only from those lines
+void dlss_ngx_message(const char* message);
 /// A feature that was not made is asked for again at the next upscale (vk_dlss.cpp prepare's `refused`): the player
 /// changed a row the feature is made from (vk_temporal.cpp temporal_reset_failure, with the chain's lock held, as prepare
 /// has it)
@@ -139,5 +150,15 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
 void dlss_fg_idle();
 /// Before the process exits (mkwvk_close_asked): its feature let go with the queue idle
 void dlss_fg_close();
+/// Wonder's frame generation through NGX (wonder_framegen.cpp ngx_route): the most frames its runtime makes between two of
+/// the game's (0: not answered yet), the preset it says it uses (-1 no report), and one present's inputs for dlss_fg_frames
+int dlss_fg_runtime_most();
+int dlss_fg_reported_model();
+/// The preset's row changed: no report until a set is made with it
+void dlss_fg_forget_model();
+/// The preset NGX's log says the NVIDIA App or a driver profile put in the asked one's place, -1 none. Read through
+/// Streamline too (dlss_ngx_message)
+int dlss_fg_override_model();
+bool dlss_fg_wonder(VkCommandBuffer cmd, const wonder_fg::Frame& frame, const wonder_fg::Layers& layers);
 
 } // namespace mkwvk

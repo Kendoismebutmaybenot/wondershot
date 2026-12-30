@@ -68,6 +68,7 @@ FIXTURE_HEAD = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+namespace slfg { inline bool routed() { return false; } }
 #include <mutex>
 #include <thread>
 #include <string>
@@ -111,7 +112,10 @@ struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain
     std::vector<int> swap_images{1, 2, 3, 4};
     bool present_wait = true;
     VkPresentModeKHR swap_mode = VK_PRESENT_MODE_IMMEDIATE_KHR; Policy policy; } dev;
-struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; };
+struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore image = 14; };
+constexpr int VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO = 9;
+struct VkSemaphoreCreateInfo { int sType; };
+[[maybe_unused]] VkResult vkCreateSemaphore(int, const VkSemaphoreCreateInfo*, void*, VkSemaphore* out) { *out = 15; return VK_SUCCESS; }
 namespace fps_stats { enum { kGpuWait, kPace }; }
 namespace gpu_wait_stats { struct Exclude { Exclude() {} }; }
 void fps_wait(int, int64_t) {}

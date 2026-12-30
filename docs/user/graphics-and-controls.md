@@ -58,6 +58,9 @@ Main settings are listed in menu order, followed by selected Debug, Cheats and C
 |  | DLSS Model | Preset M, K, L or J; when the NVIDIA driver forces another, that preset is shown with your choice beside it (with DLSS on) | Preset M |
 |  | Ray Reconstruction | Off or On (needs an RTX card, DLSS or DLAA, ray tracing, and a game built with it; the row says what is missing) | Off |
 |  | Ray Reconstruction Model | Preset F or E; when the NVIDIA driver forces another, that preset is shown with your choice beside it (with Ray Reconstruction on) | Preset F |
+|  | Frame Generation | Off, NVIDIA DLSS Frame Generation or AMD FSR Frame Generation; what cannot run is skipped, and the row says why | Off |
+|  | DLSS Frame Generation Multiplier | 2x to 6x, up to what the graphics card can make (with DLSS Frame Generation on) | 2x |
+|  | DLSS Frame Generation Model | Preset B, A or C, as far as the runtime can select them (with DLSS Frame Generation on) | Preset B |
 |  | Sharpness | 0% to 100%, in steps of 10 (when supported by the scaler) | 0% |
 |  | Ray tracing | Off, Low, Medium, High, Custom (shown only on graphics cards with hardware ray tracing) | Off |
 |  | Ambient occlusion | Off, Low, Medium, High (shown with Ray tracing on) | Off |
@@ -239,6 +242,12 @@ rows under **Graphics → Ray Tracing** appear only on a graphics card that supp
 closest to it, **Strong** deepens the shade and the bounced colour, and **Very strong** exaggerates them. Changes apply at once.
 **Ray Reconstruction**, under **Graphics → Upscaling**, lets NVIDIA's AI clean the ray-traced light instead of Wondershot's own
 filters. It needs an RTX card and DLSS or DLAA, and is **Off** by default.
+
+### Frame generation
+
+**Frame Generation**, under **Graphics → Upscaling**, shows made frames between the game's own. Motion looks smoother, but the game runs no faster, input takes a little longer to show, and it works best when the game already holds 60 FPS or more. The FPS counter shows the game's own rate, with the presented one beside it.
+
+**NVIDIA DLSS Frame Generation** needs an RTX 40 series card or newer, and is ticked in the Builder before building. On Windows it turns NVIDIA Reflex on and cannot use V-Sync. **AMD FSR Frame Generation** is built in and doubles the rate; with AMD's optional ML download, a Radeon RX 9000 on Windows 11 uses that instead. Frames are made only while you play: menus, loading and a window in the background show the game's own.
 
 ### Discord status
 

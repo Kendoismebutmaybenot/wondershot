@@ -30,7 +30,11 @@ signal = re.search(r'    signal\.semaphore = [^;]+;', present)[0]
 wait = re.search(r'    pi\.pWaitSemaphores = [^;]+;', present_out)[0]
 # (#1376: the acquire signals its fence, waited for on the CPU; the copy's submission waits for nothing of the acquire's on the
 # GPU: tests/test_present_image_free.py)
-assert 'acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index)' in present
+assert 'acquire_timeout, image_semaphore, image_fence, &index)' in present
+# (only Streamline's swapchain takes the semaphore instead: tests/test_present_image_free.py's last case)
+assert 'image_semaphore = by_semaphore ? f.image : VK_NULL_HANDLE;' in present
+assert 'image_fence = by_semaphore ? VK_NULL_HANDLE : acquire_fence;' in present
+assert 'by_semaphore = slfg::routed() && !was_held;' in present
 # Include the actual creation attempt: passing oldSwapchain retires it even on failure.
 start = main.index('    ci.oldSwapchain = dev.swapchain;')
 end = main.index('    logf("vk: swapchain', start)
@@ -93,6 +97,10 @@ fixture = r'''
 #include <utility>
 #include <atomic>
 #include <mutex>
+// (Wonder's frame generation and Streamline's swapchain, both off here: tests/test_wonder_framegen.py)
+namespace ffx_fg { inline void release() {} }
+namespace slfg { inline bool routed() { return false; } inline bool wanted() { return false; }
+inline void route(bool) {} inline void off() {} inline void close() {} }
 #include <chrono>
 #include <thread>
 using VkSemaphore=uint64_t; using VkImage=uint64_t; using VkSwapchainKHR=uint64_t; using VkResult=int;
@@ -124,6 +132,7 @@ int hdr_system_state(std::string*) { return -1; }
 uint64_t hdr_window_id() { return 1; }
 int64_t presents=0;
 std::atomic<bool> present_wonder_hdr{false};
+bool framegen_holds_pq(VkImage) { return false; }
 int menu_hdr_requested() { return opts.hdr; }
 void menu_hdr_set_replay(int) {}
 bool wonder_hdr_on() { return false; }

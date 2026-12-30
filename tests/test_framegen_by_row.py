@@ -64,6 +64,9 @@ FIXTURE = r"""
 #include <cstring>
 #include <set>
 #include <string>
+// (Wonder's frame generation and Streamline's swapchain, both off here: tests/test_wonder_framegen.py)
+namespace wonder_fg { enum class Path { None, Streamline, Ngx, Fsr }; inline Path path() { return Path::None; }
+inline bool ngx_route() { return false; } }
 /* OPTIONS */
 Options opts;
 /* FGSKIP */

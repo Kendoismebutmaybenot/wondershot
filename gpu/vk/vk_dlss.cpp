@@ -43,6 +43,7 @@
 #include "vk_reactive.h"
 #include "vk_temporal.h"
 #include "vk_texture.h"
+#include "wonder_framegen_run.h"
 #include "wonder_rr.h"
 
 #ifdef LONGSHOT_NGX
@@ -90,9 +91,10 @@ DlssWhy dlss_why() {
 namespace {
 
 /// NGX and DLSS's feature. The feature is used with the temporal upscaler's lock held; NGX's start (ngx_init) also from the
-/// menu's thread (dlss_probe), under mu
+/// menu's thread (dlss_probe). mu is held for every call into NGX, whose functions are not thread safe: Streamline starts
+/// the same NGX on a thread of its own (vk_streamline.cpp load_runtime, dlss_ngx_exclusive)
 struct State {
-    std::mutex mu;
+    std::recursive_mutex mu;
     bool ngx_tried = false, ngx_ok = false;
     NVSDK_NGX_Parameter* caps = nullptr;
     NVSDK_NGX_Parameter* params = nullptr;
@@ -125,6 +127,12 @@ State& st() {
     return s;
 }
 
+using NgxLock = std::lock_guard<std::recursive_mutex>;
+void ngx_release_feature(NVSDK_NGX_Handle* f) {
+    NgxLock lk(st().mu);
+    NVSDK_NGX_VULKAN_ReleaseFeature(f);
+}
+
 NVSDK_NGX_Resource_VK resource(const TemporalImage& im, bool write) {
     return NVSDK_NGX_Create_ImageView_Resource_VK(im.view, im.image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, im.format,
                                                   im.width, im.height, write);
@@ -135,6 +143,7 @@ NVSDK_NGX_Resource_VK resource(const TemporalImage& im, bool write) {
 std::atomic<int> reported{0}, collecting{-1};
 std::atomic<int> rr_reported{0};
 std::atomic<bool> rr_collecting{false};
+std::atomic<int> fg_override{-1};   // (frame generation's preset by the NVIDIA App or a driver profile, a wonder_fg::Model)
 bool verbose_ngx() {
     static const bool enabled = env_switch("RX_VK_DLSS_LOG") > 0;
     return enabled;
@@ -142,6 +151,11 @@ bool verbose_ngx() {
 
 void NVSDK_CONV ngx_log(const char* message, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {
     int mode = collecting.load();
+    if (const char* report = message ? strstr(message, "Feature [FrameGeneration] Override Reported: ModelPreset, Value: ") : nullptr) {
+        const int value = atoi(strstr(report, "Value: ") + 7);   // (1 A, 2 B, 3 C)
+        if (strstr(report, "Applied: Yes") && value >= 1 && value <= 3)
+            fg_override = value == 1 ? wonder_fg::PresetA : value == 2 ? wonder_fg::PresetB : wonder_fg::PresetC;
+    }
     // (Ray Reconstruction: what NVIDIA's override report says was applied, else its own lines, a mode each, the last one said:
     // "(Quality) Using ... Preset Preset_F")
     if (message && rr_collecting.load()) {
@@ -290,7 +304,7 @@ void ray_reconstruction_support(const std::vector<fs::path>& dirs, const std::st
 /// NGX on this device, once: false when DLSS cannot run here (the reason logged)
 bool ngx_init() {
     State& s = st();
-    std::lock_guard lk(s.mu);
+    NgxLock lk(s.mu);
     if (s.ngx_tried) return s.ngx_ok;
     s.ngx_tried = true;
     // (the game folder or nothing: an empty one made "ngx" relative, and NGX looked for its runtime in the current folder)
@@ -388,6 +402,7 @@ unsigned wanted_preset() {
 int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool native_aa,
             uint32_t* in_w, uint32_t* in_h, const char** fail) {
     State& s = st();
+    NgxLock lk(s.mu);
     // (the DLSS model row's preset once it has held it for half a second at 60 fps: stepping K to L (past M) makes L's
     // feature alone, not M's too, whose video memory NGX would keep for seconds (issue 17). The feature drawing meanwhile
     // keeps its own preset; the first feature, or one made again after being let go, takes the row's at once)
@@ -494,7 +509,7 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     if (s.refused == key) return *fail = "its feature was not made", 0;
     if (s.feature) {   // (the old one, once a new one is to be made)
         NVSDK_NGX_Handle* old = s.feature;
-        temporal_later([old] { NVSDK_NGX_VULKAN_ReleaseFeature(old); });
+        temporal_later([old] { ngx_release_feature(old); });
         s.feature = nullptr;
     }
     // (the DLSS model row's preset for every mode, K by default: NVIDIA's transformer model, or its CNN's E under 7 GB of
@@ -554,6 +569,7 @@ bool start() { return ngx_init(); }
 void release();
 bool evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     State& s = st();
+    NgxLock lk(s.mu);
     NVSDK_NGX_Resource_VK color = resource(f.color, false), depth = resource(f.depth, false), mv = resource(f.motion, false),
                           output = resource(f.output, true);
     NVSDK_NGX_VK_DLSS_Eval_Params ep{};
@@ -601,13 +617,14 @@ void release() {
     dlssd_release();   // (Ray Reconstruction goes with it)
     if (!s.feature) return;
     NVSDK_NGX_Handle* old = s.feature;
-    temporal_later([old] { NVSDK_NGX_VULKAN_ReleaseFeature(old); });
+    temporal_later([old] { ngx_release_feature(old); });
     s.feature = nullptr;
     s.feature_rw = s.feature_rh = s.feature_ow = s.feature_oh = s.min_rw = s.min_rh = 0;
 }
 
 uint64_t memory() {
     State& s = st();
+    NgxLock lk(s.mu);
     unsigned long long ngx = 0;
     return s.caps && NVSDK_NGX_SUCCEED(NGX_DLSS_GET_STATS(s.caps, &ngx)) ? (uint64_t)ngx : 0;
 }
@@ -624,6 +641,7 @@ const TemporalEngine kEngine{"NVIDIA DLSS", "DLSS", start, prepare, evaluate, re
 /// callback (NVIDIA ships it for CUDA only)
 bool dlssd_optimal(uint32_t ow, uint32_t oh, int quality, unsigned* w, unsigned* h) {
     State& s = st();
+    NgxLock lk(s.mu);
     void* callback = nullptr;
     NVSDK_NGX_Parameter_GetVoidPointer(s.caps, NVSDK_NGX_Parameter_DLSSDOptimalSettingsCallback, &callback);
     if (!callback) return false;
@@ -661,13 +679,14 @@ void dlssd_release() {
     State& s = st();
     if (!s.rr) return;
     NVSDK_NGX_Handle* old = s.rr;
-    temporal_later([old] { NVSDK_NGX_VULKAN_ReleaseFeature(old); });
+    temporal_later([old] { ngx_release_feature(old); });
     s.rr = nullptr;
     s.rr_rw = s.rr_rh = s.rr_ow = s.rr_oh = 0;
 }
 
 int dlssd_prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, int quality, int preset, const char** fail) {
     State& s = st();
+    NgxLock lk(s.mu);
     if (dlssd_why() != RrWhy::ok) return *fail = "not available", 0;
     if (dlssd_ready(rw, rh, ow, oh, quality, preset)) return 1;
     dlssd_release();
@@ -705,6 +724,7 @@ int dlssd_prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, ui
 
 bool dlssd_evaluate(VkCommandBuffer cmd, const RrFrame& f) {
     State& s = st();
+    NgxLock lk(s.mu);
     if (!s.rr) return false;
     NVSDK_NGX_Resource_VK color = resource(f.color, false), depth = resource(f.depth, false), mv = resource(f.motion, false),
                           output = resource(f.output, true), diffuse = resource(f.diffuse, false),
@@ -740,6 +760,7 @@ bool wonder_optimal(uint32_t w, uint32_t h, int index, WonderMode& mode) {
         NVSDK_NGX_PerfQuality_Value_Balanced, NVSDK_NGX_PerfQuality_Value_MaxPerf,
         NVSDK_NGX_PerfQuality_Value_UltraPerformance, NVSDK_NGX_PerfQuality_Value_DLAA};
     if (index < 0 || index >= 6 || !w || !h || dev.props.vendorID != 0x10de || dlss_why() != DLSS_OK || !ngx_init()) return false;
+    NgxLock lk(st().mu);
     unsigned x = 0, y = 0, xmax = 0, ymax = 0, xmin = 0, ymin = 0;
     float sharp = 0;
     if (NVSDK_NGX_FAILED(NGX_DLSS_GET_OPTIMAL_SETTINGS(st().caps, w, h, modes[index],
@@ -792,6 +813,14 @@ void dlss_probe() {
     ngx_init();
 }
 
+void dlss_ngx_message(const char* message) { ngx_log(message, NVSDK_NGX_LOGGING_LEVEL_ON, NVSDK_NGX_Feature_Reserved_Core); }
+
+void dlss_ngx_exclusive(const std::function<void()>& f) {
+    NgxLock lk(st().mu);
+    dlss_probe();
+    f();
+}
+
 // ---- NVIDIA DLSS Frame Generation through NGX (no Streamline) ----
 //
 // The renderer's frame generation (vk_framegen.cpp) keeps showing and pacing the frames; DLSS-G makes them, from the window's
@@ -828,6 +857,14 @@ struct Fg {
     NVSDK_NGX_Parameter* params = nullptr;
     NVSDK_NGX_Handle* feature = nullptr;
     uint32_t fw = 0, fh = 0;          // (the picture its feature was made for)
+    VkFormat made_format = VK_FORMAT_UNDEFINED;   // (and its format: RGB10A2 PQ in HDR)
+    // (Wonder's: the HUD-less picture and UI layer of the set being made, the preset asked and the one its feature was made
+    // with, and what the runtime says it uses: a wonder_fg::Model, -1 no report)
+    wonder_fg::Layers layers{};
+    bool ortho = false;
+    int model = 0, made_model = 0;
+    std::atomic<int> reported{-1};
+    std::atomic<bool> report_due{true};   // (the runtime is asked for its preset at the next set)
     int create_failures = 0;
     int refusals = 0;                 // (sets NGX refused in a row: kFgRefusalsOff of them give frame generation up)
     bool closed = false;
@@ -864,14 +901,13 @@ Fg& fgs() {
 
 /// Whether DLSS-G may run in this process at all: not with DLSS off for the run (RX_VK_DLSS=0) or RX_VK_DLSS_FG=0
 bool fg_possible() {
-    return false;   // Wondershot uses Super Resolution only.
+    // Wonder's own frame generation, where it goes through NGX (Linux: wonder_framegen.cpp ngx_route)
+    static const bool off = env_switch("RX_VK_DLSS_FG") == 0;
+    return !off && wonder_fg::ngx_route();
 }
 /// Whether it is asked for now: RX_VK_DLSS_FG=1 for the run, else the Frame generation by row (read each time: it changes
 /// while the game runs)
-bool fg_asked() {
-    static const bool forced = env_switch("RX_VK_DLSS_FG") > 0;
-    return fg_possible() && (forced || opts.framegen_by == 0);
-}
+bool fg_asked() { return fg_possible() && wonder_fg::path() == wonder_fg::Path::Ngx; }
 
 /// A 4x4 inverse in doubles (a float one of a projection with a far plane in the thousands loses what reprojection needs)
 bool fg_inverse(const float* m, float* out) {
@@ -928,6 +964,7 @@ bool fg_start(Fg& g) {
         return false;
     }
     State& s = st();
+    NgxLock lk(s.mu);
     int available = 0, needs_driver = 0, init = 0;
     unsigned major = 0, minor = 0, most = 0;
     NVSDK_NGX_Parameter_GetI(s.caps, NVSDK_NGX_Parameter_FrameGeneration_Available, &available);
@@ -1048,7 +1085,7 @@ void fg_release(Fg& g) {
         std::lock_guard qk(dev.present_mu);
         device_wait_idle_locked();
     }
-    NVSDK_NGX_VULKAN_ReleaseFeature(g.feature);
+    ngx_release_feature(g.feature);
     g.feature = nullptr;
     g.held = false;
     g.fw = g.fh = 0;
@@ -1181,6 +1218,44 @@ void dlss_fg_device_extensions(std::vector<const char*>& want, const std::vector
          missing.empty() ? "" : "; the device lacks: ", missing.c_str());
 }
 
+int dlss_fg_runtime_most() { return (int)fgs().most_known.load(std::memory_order_relaxed); }
+int dlss_fg_reported_model() { return fgs().reported.load(std::memory_order_relaxed); }
+void dlss_fg_forget_model() { fgs().reported = -1, fgs().report_due = true; }
+int dlss_fg_override_model() { return fg_override.load(std::memory_order_relaxed); }
+
+bool dlss_fg_wonder(VkCommandBuffer cmd, const wonder_fg::Frame& f, const wonder_fg::Layers& layers) {
+    if (!fg_asked()) return false;
+    Fg& g = fgs();
+    std::lock_guard lk(g.mu);
+    if (g.closed || !fg_start(g)) return false;
+    const uint32_t rw = f.render_width, rh = f.render_height;
+    if (!f.depth || !f.motion || !rw || !rh) return false;
+    if (!fg_image(cmd, g.depth, VK_FORMAT_R32_SFLOAT, rw, rh) || !fg_image(cmd, g.motion, VK_FORMAT_R16G16_SFLOAT, rw, rh))
+        return false;
+    fg_barrier(cmd);
+    const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                        {rw, rh, 1}};
+    vkCmdCopyImage(cmd, f.depth, VK_IMAGE_LAYOUT_GENERAL, g.depth.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    vkCmdCopyImage(cmd, f.motion, VK_IMAGE_LAYOUT_GENERAL, g.motion.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    fg_barrier(cmd);
+    const wonder_fg::Camera& cam = f.camera;
+    std::memcpy(g.view_to_clip, cam.view_to_clip, sizeof g.view_to_clip);
+    std::memcpy(g.clip_to_view, cam.clip_to_view, sizeof g.clip_to_view);
+    std::memcpy(g.to_prev, cam.to_prev, sizeof g.to_prev);
+    std::memcpy(g.from_prev, cam.from_prev, sizeof g.from_prev);
+    for (int i = 0; i < 3; i++) g.pos[i] = cam.pos[i], g.right[i] = cam.right[i], g.up[i] = cam.up[i], g.fwd[i] = cam.fwd[i];
+    g.jitter[0] = f.jitter[0], g.jitter[1] = f.jitter[1];
+    g.depth_reversed = cam.depth_inverted;
+    g.ortho = cam.ortho;
+    g.near_z = cam.near_z, g.far_z = cam.far_z, g.fov = cam.fov_y, g.aspect = cam.aspect;
+    g.inputs_reset |= f.use == wonder_fg::Use::reset;
+    g.rw = rw, g.rh = rh;
+    g.layers = layers;
+    g.model = (int)wonder_fg::wanted_model();
+    g.inputs++;
+    return true;
+}
+
 void dlss_fg_inputs(VkCommandBuffer cmd, const TemporalFrame& f, const float projection[16], const float view_projection[16],
                     const float clip_jitter[2], bool motion) {
     if (!fg_asked()) return;
@@ -1243,6 +1318,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     Fg& g = fgs();
     std::lock_guard lk(g.mu);
     if (g.closed) return 0;
+    NgxLock ngx(st().mu);
     if (!fg_asked()) {   // (turned off in the menu: its feature let go, its memory back)
         if (g.feature) fg_release(g), logf("vk: DLSS Frame Gen (NGX): off (Frame generation by): its feature let go");
         return 0;
@@ -1281,12 +1357,14 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     }
     if (g.inputs == g.used || !g.rw) return g.no_inputs++, skip(FG_SKIP_INPUTS);
     g.used = g.inputs;
-    if (g.feature && (g.fw != w || g.fh != h)) fg_release(g);
+    // (the window's picture, vk_framegen.cpp's frames: in HDR they are encoded PQ, the format the HUD-less layer has too)
+    const VkFormat format = g.layers.hud_view ? g.layers.hud_format : VK_FORMAT_R8G8B8A8_UNORM;
+    if (g.feature && (g.fw != w || g.fh != h || g.made_model != g.model || g.made_format != format)) fg_release(g), g.reported = -1, g.report_due = true;
     if (!g.feature) {
         if (g.create_failures >= 3) return g.refused++, skip(FG_SKIP_REFUSED);
         NVSDK_NGX_DLSSG_Create_Params cp{};
         cp.Width = w, cp.Height = h;
-        cp.NativeBackbufferFormat = VK_FORMAT_R8G8B8A8_UNORM;   // (the window's picture, vk_framegen.cpp's frames)
+        cp.NativeBackbufferFormat = format;
         cp.RenderWidth = g.rw, cp.RenderHeight = g.rh;
         // (frame generation's own size keys, which NGX takes over the generic ones the helper sets: it warned about those)
         NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_Width, w);
@@ -1294,6 +1372,12 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
         NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_InternalWidth, g.rw);
         NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_InternalHeight, g.rh);
         NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_DynamicResolution, 0u);
+        // (the presets, read at creation: B recomposes the UI from the HUD-less picture, C is the lighter blend, A neither)
+        NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled,
+                                  g.model == wonder_fg::PresetB ? 1u : 0u);
+        NVSDK_NGX_Parameter_SetUI(g.params, NVSDK_NGX_DLSSG_Parameter_LiteCandidateBlendingEnabled,
+                                  g.model == wonder_fg::PresetC ? 1u : 0u);
+        g.made_model = g.model;
         ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself)
         const NVSDK_NGX_Result r = NGX_VK_CREATE_DLSSG(cmd, 1, 1, &g.feature, g.params, &cp);
         note_other_work();
@@ -1306,14 +1390,14 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
             if (g.create_failures >= 3) g.start_failed = true;
             return g.refused++, skip(FG_SKIP_REFUSED);
         }
-        g.fw = w, g.fh = h;
+        g.fw = w, g.fh = h, g.made_format = format;
         g.held = true;
         g.last_sequence = 0;
         logf("vk: DLSS Frame Gen (NGX): feature made for %ux%u from %ux%u inputs, %d made frame(s) a set", w, h, g.rw, g.rh,
              count);
     }
     const VkImageSubresourceRange one{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    NVSDK_NGX_Resource_VK back = NVSDK_NGX_Create_ImageView_Resource_VK(color_view, color, one, VK_FORMAT_R8G8B8A8_UNORM, w, h, false);
+    NVSDK_NGX_Resource_VK back = NVSDK_NGX_Create_ImageView_Resource_VK(color_view, color, one, format, w, h, false);
     NVSDK_NGX_Resource_VK depth = NVSDK_NGX_Create_ImageView_Resource_VK(g.depth.view, g.depth.image, one, g.depth.format, g.rw,
                                                                          g.rh, false);
     NVSDK_NGX_Resource_VK mvecs = NVSDK_NGX_Create_ImageView_Resource_VK(g.motion.view, g.motion.image, one, g.motion.format,
@@ -1335,7 +1419,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     std::memcpy(o.cameraPos, g.pos, sizeof g.pos), std::memcpy(o.cameraUp, g.up, sizeof g.up);
     std::memcpy(o.cameraRight, g.right, sizeof g.right), std::memcpy(o.cameraFwd, g.fwd, sizeof g.fwd);
     o.cameraNear = g.near_z, o.cameraFar = g.far_z, o.cameraFOV = g.fov, o.cameraAspectRatio = g.aspect;
-    o.colorBuffersHDR = false;
+    o.colorBuffersHDR = format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     o.depthInverted = g.depth_reversed;   // (the chain's depth: [0, 1], reversed for FSR 3.1 on the chain: depth_reversed)
     o.cameraMotionIncluded = true;      // (its motion is the whole of it: camera and actors)
     // (a new history after a present NGX did not make, a cut the chain saw, or a new feature)
@@ -1348,7 +1432,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     }
     o.automodeOverrideReset = false;
     o.notRenderingGameFrames = false;
-    o.orthoProjection = false;
+    o.orthoProjection = g.ortho;
     // (no value stands for "no motion here": RX_VK_DLSS_FG_INVALID=0 makes zero motion that, as Streamline has it)
     static const bool zero_invalid = env_switch("RX_VK_DLSS_FG_INVALID") == 0;
     o.motionVectorsInvalidValue = zero_invalid ? 0.0f : FLT_MAX;
@@ -1357,6 +1441,12 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     o.multiFrameCount = (unsigned)count;
     NVSDK_NGX_VK_DLSSG_Eval_Params ep{};
     ep.pBackbuffer = &back, ep.pDepth = &depth, ep.pMVecs = &mvecs;
+    NVSDK_NGX_Resource_VK hud{}, ui{};
+    if (g.layers.hud_view && g.layers.ui_view) {
+        hud = NVSDK_NGX_Create_ImageView_Resource_VK(g.layers.hud_view, g.layers.hud, one, g.layers.hud_format, w, h, false);
+        ui = NVSDK_NGX_Create_ImageView_Resource_VK(g.layers.ui_view, g.layers.ui, one, g.layers.ui_format, w, h, false);
+        ep.pHudless = &hud, ep.pUI = &ui;
+    }
     NVSDK_NGX_Parameter_SetULL(g.params, NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID, sequence);
     // (NGX's hint that this set should not be shown: a byte it writes, read back a few sets later for the count)
     NVSDK_NGX_Resource_VK no_interp{};
@@ -1380,7 +1470,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     fg_barrier(cmd);
     for (int k = 1; k <= count; k++) {
         NVSDK_NGX_Resource_VK made = NVSDK_NGX_Create_ImageView_Resource_VK(out_views[k - 1], out[k - 1], one,
-                                                                            VK_FORMAT_R8G8B8A8_UNORM, w, h, true);
+                                                                            format, w, h, true);
         ep.pOutputInterpFrame = &made;
         o.multiFrameIndex = (unsigned)k;
         ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself)
@@ -1406,8 +1496,25 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, u
     g.last_sequence = sequence;
     g.made++;
     g.sets_made++;
+    static int told_count, told_model = -1;
+    if (told_count != count || told_model != g.made_model) {
+        told_count = count, told_model = g.made_model;
+        logf("vk: Wonder FG DLSS: %dx preset %c (NGX, %ux%u) evaluated", count + 1, "BAC"[g.made_model], w, h);
+    }
+    if (g.report_due.exchange(false)) {
+        // (what the runtime uses: a driver profile can make it another than asked)
+        void* cb = nullptr;
+        NVSDK_NGX_Parameter_GetVoidPointer(g.params, "DLSSG.GetCurrentSettingsCallback", &cb);
+        if (!cb) NVSDK_NGX_Parameter_GetVoidPointer(st().caps, "DLSSG.GetCurrentSettingsCallback", &cb);
+        unsigned uir = 0, lite = 0;
+        if (cb && !NVSDK_NGX_FAILED(((PFN_NVSDK_NGX_DLSSG_GetCurrentSettingsCallback)cb)(g.feature, g.params)) &&
+            !NVSDK_NGX_FAILED(NVSDK_NGX_Parameter_GetUI(g.params, NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled,
+                                                        &uir)) &&
+            !NVSDK_NGX_FAILED(NVSDK_NGX_Parameter_GetUI(g.params, NVSDK_NGX_DLSSG_Parameter_LiteCandidateBlendingEnabled, &lite)))
+            g.reported = lite ? wonder_fg::PresetC : uir ? wonder_fg::PresetB : wonder_fg::PresetA;
+    }
     skip(FG_SKIP_NONE);
-    return count;
+    return o.reset ? 0 : count;   // (a new history: NGX gave the game's own frame back, shown once as itself)
 }
 
 void dlss_fg_idle() {
@@ -1451,7 +1558,7 @@ void dlss_fg_close() {
         return;
     }
     device_wait_idle_locked();
-    if (g.feature) NVSDK_NGX_VULKAN_ReleaseFeature(g.feature), g.feature = nullptr;
+    if (g.feature) ngx_release_feature(g.feature), g.feature = nullptr;
     if (g.params) NVSDK_NGX_VULKAN_DestroyParameters(g.params), g.params = nullptr;
     logf("vk: DLSS Frame Gen (NGX): let go for the exit");
 }
@@ -1469,6 +1576,8 @@ bool dlssd_evaluate(VkCommandBuffer, const RrFrame&) { return false; }
 void dlssd_release() {}
 int dlssd_reported_preset() { return 0; }
 void dlss_probe() {}
+void dlss_ngx_exclusive(const std::function<void()>& f) { f(); }
+void dlss_ngx_message(const char*) {}
 void dlss_retry() {}
 int dlss_ngx_ready() { return 0; }
 void dlss_instance_extensions(std::vector<const char*>&, const std::vector<VkExtensionProperties>&) {}
@@ -1492,6 +1601,11 @@ int dlss_fg_frames(VkCommandBuffer, VkImage, VkImageView, uint32_t, uint32_t, in
 }
 void dlss_fg_idle() {}
 void dlss_fg_close() {}
+int dlss_fg_runtime_most() { return 0; }
+int dlss_fg_reported_model() { return -1; }
+void dlss_fg_forget_model() {}
+int dlss_fg_override_model() { return -1; }
+bool dlss_fg_wonder(VkCommandBuffer, const wonder_fg::Frame&, const wonder_fg::Layers&) { return false; }
 
 #endif
 

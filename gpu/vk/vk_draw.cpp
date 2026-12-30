@@ -57,8 +57,9 @@
 #include "hidden_mesh.h"      // (longshot: a hidden mesh's depth draws left out, hidden_depth_draw)
 #include "vk_temporal.h"
 #include "wonder_camera.h"
+#include "wonder_framegen_run.h"
 #include "wonder_scene_pairs.h"
-#include "wonder_shape_replay.h"
+#include "wonder_motion_vk.h"
 #include "vk_dlss.h"
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_framegen.h"   // (framegen_hud_before: a gameplay upscale's picture, for FSR 3.1 frame interpolation's HUD mark; hdr_scene_copy)
@@ -2884,6 +2885,9 @@ static VkPipeline deferred_from_note(const Program& p, uint64_t key, const NvnSt
     bool cold = false;
     return pipeline_from_caches(p, *note, &cold);
 }
+// (Wonder frame generation's coverage draw of a UI draw, draw() below: that pipeline is not for the pipeline state list, which
+// every player's preparation makes, frame generation on or not)
+thread_local bool fg_mask_lookup = false;
 PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]) {
     // the key: what is baked into it (the rest is dynamic state)
     // (longshot: and which variant: p.key is the same for all the variants of a program by its textures' types, and a draw of
@@ -2985,7 +2989,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     }
     use_counters.pipes_new++, census.play_pipes_new++;
     // (new to the notes and one the preparation predicted: only the prediction put it in a cache. Counted once made, by how)
-    const bool fresh = pipeline_note(key, p, s, at, topo, color_types);
+    const bool fresh = pipeline_note(key, p, s, at, topo, fg_mask_lookup ? nullptr : color_types);
     const bool predicted = fresh && predicted_key(key);
     static const bool sync = env_on("RX_VK_SYNC_PIPELINES");
     if (sync) {
@@ -6940,7 +6944,7 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         if (last != line) last = line, logf("vk: dump-st %03d %s", dump_seq(), line);
     }
     if (at.depth && d.dt && at.n && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
-        at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && wonder_active())
+        at.depth_format == scene_depth_format() && wonder_active())
         wonder_jitter(d.vp, at.width, at.height);
     if (dev.vrs) {   // (every draw: a pipeline of the renderer's own, bound in between, makes the dynamic rate unset)
         const VkExtent2D size = vrs::rate(at.depth != nullptr, d.dt, at.color_format[0], at.depth_format, at.width, at.height);
@@ -9339,8 +9343,8 @@ static void dlss_trace_draw(const NvnState& s, const Program& p, const DrawArgs&
     logf("%s", line);
 }
 
-#include "wonder_shape_draw.inc"
 #include "wonder_rt_draw.inc"
+#include "wonder_motion_draw.inc"
 
 /// (longshot) A skinned draw into the scene, for the temporal upscaler's actor motion (vk_temporal.cpp: DLSS's and FSR's). OoT's characters and the things that
 /// move by themselves are indexed draws of one vertex stream: the position at attribute 0 (RGB32F or RGBA16F), the weights at 4
@@ -9679,6 +9683,106 @@ void mask_stabilize(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t 
     if (told++ == 0) logf("vk: tree-shadow mask blend on #%u %ux%u, weight %.2f", tex->id, w, h, weight);
 }
 
+/// (Wonder's frame generation, wonder_framegen_run.h) A UI draw's second turn into the mask of what the UI takes of the
+/// scene, or the final copy's from the HUD-less scene: the same draw call, with the same descriptors, buffers and dynamic
+/// state, into another target, after the draw's own pass and queries have ended. The original draw is untouched
+struct FgAgain {
+    enum class Kind { None, Indexed, Plain, IndexedIndirect, Indirect };
+    enum class Into { Nothing, Mask, Hudless };
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    const Targets* at = nullptr;
+    Into into = Into::Nothing;
+    Kind kind = Kind::None;
+    VkPipeline pipeline = VK_NULL_HANDLE;   // (the mask's)
+    bool depth_written = false;
+    VkCompareOp compare = VK_COMPARE_OP_ALWAYS;
+    uint32_t count = 0, instances = 0, first = 0, first_instance = 0, max = 0, stride = 0;
+    int32_t base_vertex = 0;
+    BufferRef args{}, counts{};
+
+    void issue() const {
+        switch (kind) {
+        case Kind::None: break;
+        case Kind::Indexed: vkCmdDrawIndexed(cmd, count, instances, first, base_vertex, first_instance); break;
+        case Kind::Plain: vkCmdDraw(cmd, count, instances, first, first_instance); break;
+        case Kind::IndexedIndirect:
+            if (counts) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, counts.buffer, counts.offset, max, stride);
+            else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, max, stride);
+            break;
+        case Kind::Indirect:
+            if (counts) vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, counts.buffer, counts.offset, max, stride);
+            else vkCmdDrawIndirect(cmd, args.buffer, args.offset, max, stride);
+            break;
+        }
+    }
+    void indexed(uint32_t n, uint32_t inst, uint32_t first_index, int32_t base, uint32_t first_inst) {
+        kind = Kind::Indexed, count = n, instances = inst, first = first_index, base_vertex = base, first_instance = first_inst;
+    }
+    void plain(uint32_t n, uint32_t inst, uint32_t first_vertex, uint32_t first_inst) {
+        kind = Kind::Plain, count = n, instances = inst, first = first_vertex, first_instance = first_inst;
+    }
+    void indirect(bool with_indices, BufferRef a, BufferRef c, uint32_t most, uint32_t step) {
+        kind = with_indices ? Kind::IndexedIndirect : Kind::Indirect, args = a, counts = c, max = most, stride = step;
+    }
+    ~FgAgain() {
+        if (into == Into::Nothing || kind == Kind::None) return;
+        const Targets& t = *at;
+        const Pass kept = pass();   // (the pass goes on after this as it was: its UI placement included)
+        VkImageView view = VK_NULL_HANDLE;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        end_pass(cmd);
+        if (into == Into::Mask) {
+            if (!wonder_fg::mask_target(view, format)) return;
+        } else if (!wonder_fg::hudless_begin(cmd, t.color[0], t.color_format[0], view)) {
+            return;
+        }
+        full_barrier(cmd);
+        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView = view, color.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        depth.imageView = t.depth_view, depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.renderArea = {{0, 0}, {t.width, t.height}};
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1, ri.pColorAttachments = &color;
+        if (t.depth && depth_aspect(t.depth_format)) ri.pDepthAttachment = &depth;
+        if (t.depth && has_stencil(t.depth_format)) ri.pStencilAttachment = &depth;
+        vkCmdBeginRendering(cmd, &ri);
+        if (into == Into::Mask) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            if (dev.eds3_blend) {
+                const VkBool32 on = VK_TRUE;
+                const VkColorBlendEquationEXT eq{VK_BLEND_FACTOR_ZERO,
+                                                 mask_opaque ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                                 VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD};
+                const VkColorComponentFlags wm = VK_COLOR_COMPONENT_R_BIT;
+                vkCmdSetColorBlendEnableEXT(cmd, 0, 1, &on);
+                vkCmdSetColorBlendEquationEXT(cmd, 0, 1, &eq);
+                vkCmdSetColorWriteMaskEXT(cmd, 0, 1, &wm);
+            }
+            // (the depth and stencil tests as the draw had them, writing nothing; a draw that wrote its depth passes at it)
+            vkCmdSetDepthWriteEnable(cmd, VK_FALSE);
+            vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+            if (depth_written)
+                vkCmdSetDepthCompareOp(cmd, compare == VK_COMPARE_OP_LESS      ? VK_COMPARE_OP_LESS_OR_EQUAL
+                                            : compare == VK_COMPARE_OP_GREATER ? VK_COMPARE_OP_GREATER_OR_EQUAL
+                                                                               : compare);
+        }
+        issue();
+        vkCmdEndRendering(cmd);
+        full_barrier(cmd);
+        if (into == Into::Mask) wonder_fg::mask_drawn();
+        else wonder_fg::hudless_end(cmd, t.color[0]);
+        begin_pass(cmd, t);
+        pass() = kept;
+        bound().reset();
+        descriptors_disturbed();
+    }
+    bool mask_opaque = false;
+};
+
 static bool writes_memory(const Program& p) {
     for (const Stage& st : p.stages) {
         const auto& info = st.info;
@@ -9924,6 +10028,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (cp->failed) SKIP_HERE();
     const RtUse rt_use = rt::mode() ? rt_before(cmd, cb, s, *cp, at, d, topo) : (rt::rest(), RtUse{});   // (ray tracing: vk_rt.h)
     if (rt_use.program) cp = rt_use.program;
+    const WonderMotionUse motion = wonder_motion_before(s, *cp, at, d, topo, rt_use);   // (Wonder's object motion)
+    if (motion.program) cp = motion.program;
     Program& p = const_cast<Program&>(*cp);
     if (p.fallback_task && !d.indirect) {
         const int batch_size = (int)fallback_task_groups(p);
@@ -9950,7 +10056,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             ensure_layout(p);
         }
         const int64_t pipes_new = use.on ? use_counters.pipes_new : 0;   // (another file's thread-local: read for the life log only)
-        pe = rt_use.pipe ? rt_use.pipe : graphics_pipeline(p, s, at, topo, types);
+        pe = motion.pipe ? motion.pipe : rt_use.pipe ? rt_use.pipe : graphics_pipeline(p, s, at, topo, types);
         if (use.on) use.pipeline(pe->ready.load(std::memory_order_acquire), use_counters.pipes_new != pipes_new);
     }
     if (!pe->ready.load(std::memory_order_acquire)) {
@@ -10095,7 +10201,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // Log every actual depth-tested scene draw (colour B10G11R11 + depth D24S8) once per target size, independent of
     // whether DLSS/DLAA (wonder_active) is on: the Off 100% path must show the same scene attachments as DLAA.
     if (at.n && at.color[0] && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
-        at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt) {
+        at.depth_format == scene_depth_format() && s.ds.dt) {
         static std::mutex scene_log_mu;
         static std::set<uint64_t> scene_logged;
         static thread_local uint64_t scene_logged_last = 0;
@@ -10119,9 +10225,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const auto wonder_size = (uint32_t)wonder_render_size();
     const bool wonder_wait = !wonder_size && wonder_waiting_for_scene();
     const bool matched_scene = (wonder_size || wonder_wait) && wonder_matched_scene_camera();
-    if ((wonder_size || wonder_wait) && at.n && at.color[0] && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
-        at.depth_format == VK_FORMAT_D24_UNORM_S8_UINT && s.ds.dt &&
-        (wonder_wait || (at.width | (at.height << 16)) == wonder_size)) {
+    // (frame generation with no upscaler: the same scene and camera are followed, for the motion pass alone)
+    const bool fg_scene = !wonder_size && !wonder_wait && wonder_fg::capture_active();
+    if ((wonder_size || wonder_wait || fg_scene) && at.n && at.color[0] && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+        at.depth_format == scene_depth_format() && s.ds.dt &&
+        (wonder_wait || fg_scene || (at.width | (at.height << 16)) == wonder_size)) {
         const auto frame = texture_frame_no(), generation = texture_destroy_generation();
         SceneCamera* track = nullptr;
         // Only a draw that actually writes depth supplies the sampled scene's depth.
@@ -10149,7 +10257,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     const bool tone = code_key(p) == 0x9c39b1dd1e1bad88ULL && !wonder_menu_sdr_now();
-    const bool temporal = tone && (wonder_size || wonder_wait);
+    const bool temporal = tone && (wonder_size || wonder_wait || fg_scene);
     const bool want_smaa = tone && !wonder_size && menu_smaa_enabled();
     SmaaSource smaa;
     const bool same_desc = !temporal && !want_smaa && code_key(p) != kWonderTone && !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p &&
@@ -10380,6 +10488,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (rt_use.program) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 1, 1, &rt_use.set, rt_use.n_offsets, rt_use.offsets);
     }
+    if (motion.program) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 1, 1, &motion.set, 2, motion.offsets);
     if (watched(code_key(p))) {   // (RX_VK_WATCH_PROG: the draw's state, 80 lines)
         static std::atomic<int> n{0};
         if (n++ < 80) {
@@ -10447,6 +10556,59 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 logf("vk: restart (%lld draws so far): prog %016llx topology %d index type %d restart index %#x%s count %d",
                      (long long)n, (unsigned long long)p.key, (int)topo, d.itype, s.restart_index,
                      d.indirect ? " indirect" : "", d.count);
+        }
+    }
+    // (frame generation: declared first, so that it runs after the queries and the pass)
+    FgAgain again;
+    struct ToneDone {
+        VkCommandBuffer cmd;
+        Texture* picture;
+        ~ToneDone() {
+            if (!picture) return;
+            end_pass(cmd);
+            wonder_fg::tone_done(cmd, picture);
+        }
+    } tone_done{cmd, nullptr};
+    if (wonder_fg::capture_active() && !d.mesh && !p.fallback && at.n == 1 && at.color[0] && !at.has_proxy_images &&
+        !at.color_level[0] && !at.color_layer[0] && at.samples == VK_SAMPLE_COUNT_1_BIT) {
+        const Texture* picture = wonder_fg::toned_picture();
+        const bool blended = (s.color.blend_en & 1) != 0;
+        if (tone) {
+            tone_done.picture = ps.tex[0];
+        } else if (picture && at.color[0] == picture) {
+            const auto op = wonder_fg::mask_op(blended, (int)s.blend[0].src_rgb, (int)s.blend[0].dst_rgb, (int)s.blend[0].eq_rgb,
+                                               (int)s.color.logic_op, (unsigned)target_write_mask(p, s, 0));
+            VkImageView view = VK_NULL_HANDLE;
+            VkFormat format = VK_FORMAT_UNDEFINED;
+            if (op != wonder_fg::MaskOp::skip && wonder_fg::mask_target(view, format)) {
+                // the draw's pipeline for the mask: the state it is made with changed for the lookup alone
+                const auto blend_was = s.blend[0];
+                const auto color_was = s.color;
+                const auto chmask_was = s.chmask;
+                s.blend[0].src_rgb = s.blend[0].src_a = 1;   // (NVN: ZERO)
+                s.blend[0].dst_rgb = s.blend[0].dst_a = op == wonder_fg::MaskOp::opaque ? 1 : 6;   // (ONE_MINUS_SRC_ALPHA)
+                s.blend[0].eq_rgb = s.blend[0].eq_a = 1;   // (ADD)
+                s.color.blend_en = 1;
+                s.chmask.mask = (s.chmask.mask & ~0xfu) | 0x1u;
+                Targets into = at;
+                into.color_view[0] = view, into.color_format[0] = format, into.color_view_nvn[0] = 0;
+                uint8_t into_types[8];
+                color_types_of(into, into_types);
+                fg_mask_lookup = true;
+                PipeEntry* me = graphics_pipeline(p, s, into, topo, into_types);
+                fg_mask_lookup = false;
+                s.blend[0] = blend_was, s.color = color_was, s.chmask = chmask_was;
+                // (never waited for: until it is built the UI's part comes from the difference alone, wonder_ui.comp)
+                if (me->ready.load(std::memory_order_acquire) && me->pipeline.load(std::memory_order_acquire)) {
+                    again.cmd = cmd, again.at = &at, again.into = FgAgain::Into::Mask, again.pipeline = me->pipeline;
+                    again.mask_opaque = op == wonder_fg::MaskOp::opaque;
+                    again.depth_written = s.ds.dt && s.ds.dw;
+                    again.compare = compare_op(s.ds.df);
+                }
+            }
+        } else if (picture && !blended && code_key(p) == 0xb7914ae65792d0c8ULL &&
+                   std::find(gfx_sampled().begin(), gfx_sampled().end(), picture) != gfx_sampled().end()) {
+            again.cmd = cmd, again.at = &at, again.into = FgAgain::Into::Hudless;
         }
     }
     // (Wonder HDR) the tone mapper puts the game's world into the float picture; the menus and the HUD are drawn over it after this.
@@ -10673,6 +10835,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
                          (uint32_t)d.base_instance);
+        again.indexed(quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0, (uint32_t)d.base_instance);
         st_draws++, ps.draws++;
         return;
     }
@@ -10691,10 +10854,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             occ.issue();
             if (cnt) vkCmdDrawIndexedIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndexedIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
+            again.indirect(true, args, cnt, std::max(d.max, 1), ind_stride);
         } else {
             occ.issue();
             if (cnt) vkCmdDrawIndirectCount(cmd, args.buffer, args.offset, cnt.buffer, cnt.offset, std::max(d.max, 1), ind_stride);
             else vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
+            again.indirect(false, args, cnt, std::max(d.max, 1), ind_stride);
         }
     } else if (d.indexed) {
         const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
@@ -10722,11 +10887,13 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDrawIndexed(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index, d.base_vertex,
                          (uint32_t)d.base_instance);
-        if (wonder_shape::active() && cb.dyn_valid) collect_wonder_shape(s, p, d, at, ib, cb.dyn.vp, cb.dyn.sc);
+        again.indexed((uint32_t)d.count, (uint32_t)std::max(1, d.instances), first_index, d.base_vertex, (uint32_t)d.base_instance);
+        if (cb.dyn_valid) wonder_motion_drawn(cb.dyn.vp, cb.dyn.sc);
     } else {
         FINE_SCOPE(FT_DRAWCALL);
         occ.issue();
         vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
+        again.plain((uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
     }
     st_draws++, ps.draws++;
 }

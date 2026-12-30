@@ -1,0 +1,29 @@
+#version 450
+// Wonder's frame generation (wonder_framegen.cpp): the scene's depth attachment, copied so that the present reads this
+// frame's. A flat (orthographic) course's depth is linear in the distance over a very long range. AMD FSR's passes take
+// reversed perspective depth only, and DLSS does not tell a character from what is behind it by the linear one: it is written
+// as a reversed perspective one over the same range (r = near over the range).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D scene;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D depth;
+
+layout(push_constant) uniform Push {
+    uvec2 size;
+    uint mode;       // 0 as it is, 1 turned over, 2 a flat course's, to reversed perspective
+    uint near_one;   // (mode 2: the game's near plane is at 1)
+    float r;
+} pc;
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(uvec2(at), pc.size))) return;
+    float d = texelFetch(scene, at, 0).r;
+    if (pc.mode == 1u) d = 1.0 - d;
+    else if (pc.mode == 2u) {
+        const float t = pc.near_one != 0u ? 1.0 - d : d;
+        d = pc.r * (1.0 - t) / (pc.r + t);
+    }
+    imageStore(depth, at, vec4(d));
+}

@@ -309,9 +309,10 @@ def rebuild_args(folder, have, *, include_fsr4=False):
 
 
 def keep_choices(a, stamp):
-    """A rebuild takes the NVIDIA choices the install was built with (its version file's dlss= and dlssd= lines)"""
+    """A rebuild takes the NVIDIA choices the install was built with (its version file's dlss=, dlssd= and dlssg= lines)"""
     a.accept_nvidia_license |= stamp.get("dlss") == "1"
     a.ray_reconstruction |= stamp.get("dlssd") == "1"
+    a.frame_generation |= stamp.get("dlssg") == "1"
 
 
 def play(folder):
@@ -335,6 +336,8 @@ def build_command(a, folder, game, mode):
         cmd.append("--accept-nvidia-license")
         if a.ray_reconstruction:
             cmd.append("--ray-reconstruction")
+        if a.frame_generation:
+            cmd.append("--frame-generation")
     if a.work:
         cmd.extend(["--work", str(a.work.resolve())])
     return cmd
@@ -379,6 +382,8 @@ def main():
     ap.add_argument("--accept-nvidia-license", action="store_true", help="Accept the NVIDIA RTX SDK licence and enable DLSS")
     ap.add_argument("--ray-reconstruction", action="store_true",
                     help="With --accept-nvidia-license: install NVIDIA's DLSS Ray Reconstruction too (about 48 MB)")
+    ap.add_argument("--frame-generation", action="store_true",
+                    help="With --accept-nvidia-license: install NVIDIA's DLSS Frame Generation too")
     action.add_argument("--ray-reconstruction-only", action="store_true",
                         help="Add (with --ray-reconstruction) or remove Ray Reconstruction in --out; nothing is compiled")
     ap.add_argument("--game-files", choices=["copy", "link", "direct"], default="link",

@@ -45,6 +45,10 @@ def block(text, marker):
 FIXTURE = r"""
 #include <cstdio>
 #include <cstdlib>
+// (Wonder's frame generation and Streamline's swapchain, both off here: tests/test_wonder_framegen.py)
+namespace slfg { inline bool routed() { return false; } }
+namespace wonder_fg { inline int display_framegen() { return 0; } }
+inline constexpr int kMaxMult = 8;
 #include "longshot_env.h"
 #ifdef _WIN32
 static int unsetenv(const char* name) { return _putenv_s(name, ""); }
@@ -73,8 +77,12 @@ int main(int argc, char** argv) {
 CHOICE = r"""
 #include <algorithm>
 #include <atomic>
+namespace slfg { inline bool routed() { return false; } }
 #include <cstdio>
 #include <vector>
+// (Wonder's frame generation, off here)
+namespace wonder_fg { inline int display_framegen() { return 0; } }
+inline constexpr int kMaxMult = 8;
 enum VkPresentModeKHR { VK_PRESENT_MODE_IMMEDIATE_KHR = 0, VK_PRESENT_MODE_MAILBOX_KHR = 1, VK_PRESENT_MODE_FIFO_KHR = 2 };
 enum DlssWhy { DLSS_OK, DLSS_NEEDS_RTX };
 struct Options { int framegen = 0; } opts;   // (the Frame generation row: 0 off, 1 Auto, 2 to 8 the multiplier)

@@ -830,6 +830,8 @@ static int back_to(uint32_t wrong) {
     }
     if (trace) fprintf(trace, "b %lld %u %u\n", (long long)hos_now_ns(), tick, wrong);
     tick = wrong - 1, part = 0, ahead = 0;
+    int rx_option(int id, int otherwise);
+    rx_option(953, 0);   /* (the renderer: the game was put right, frame generation makes nothing across it) */
     return 1;
 }
 static int again(void) {   /* 1: the next of those is on its way */

@@ -70,6 +70,9 @@ struct Options {
     int rt_strength = 1;    // (Wonder, ray tracing) how far it changes the picture, whatever the preset: 0 Natural, 1 Strong, 2 Very strong
     int wonder_rr = 0;      // (Wonder, DLSS Ray Reconstruction) NVIDIA's denoiser for the ray traced light: 0 off, 1 on
     int wonder_rr_model = 0;   // its network: 0 Preset F, 1 Preset E
+    int wonder_fg = 0;      // (Wonder, wonder_framegen.h Engine) frame generation: 0 off, 1 NVIDIA DLSS, 2 AMD FSR
+    int wonder_fg_multiplier = 2;   // (DLSS Frame Generation) frames shown for each of the game's, 2 to 6
+    int wonder_fg_model = 0;        // (DLSS Frame Generation, wonder_framegen.h Model) 0 Preset B, 1 Preset A, 2 Preset C
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
                           // device's limit at most; gpu/vk/vk_draw.cpp aniso_override, RX_VK_ANISO over it)
     int shadow_res = 0;   // (longshot) Shadow resolution, the sun's cascades: 0 Auto (the size for the card's memory,

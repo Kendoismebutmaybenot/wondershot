@@ -38,19 +38,19 @@ class LauncherFixture(unittest.TestCase):
             file.write_text(location)
         self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
-    def prepare(self, version, with_input=False, dlss=False, fsr4=False, xess=False, dlssd=False):
+    def prepare(self, version, with_input=False, dlss=False, fsr4=False, xess=False, dlssd=False, dlssg=False, fsrfg=False):
         (self.tools / "version.txt").write_text(version)
         args = [a.replace("{input:game}", str(self.game)).replace("{data}", str(self.data))
                 for a in self.manifest["prepare"]["args"][1:]
                 if with_input or "{input:game}" not in a]
         for option in self.manifest["prepare"]["options"]:
-            if {"dlss": dlss, "fsr4": fsr4, "xess": xess, "dlssd": dlssd}.get(option["id"]):
+            if {"dlss": dlss, "fsr4": fsr4, "xess": xess, "dlssd": dlssd, "dlssg": dlssg, "fsrfg": fsrfg}.get(option["id"]):
                 args.extend(option["args"])
         with patch("sys.argv", ["make_wonder.py", *args, "--tools", str(self.tools)]):
             return wonder.main()
 
     def fake_build(self, game, out, work, tools, jobs, *, files, dlss, fsr4=False, xess=False, private_copy=False,
-                   ray_reconstruction=False):
+                   ray_reconstruction=False, frame_generation=False, fsr_frame_generation=False):
         self.assertEqual(files, "copy")
         self.assertTrue(private_copy)
         self.assertEqual(Path(game, "exefs/main").read_text(), "exefs/main")
@@ -233,6 +233,15 @@ class LauncherSetupTests(LauncherFixture):
             self.assertEqual(build.call_count, 1)
             self.assertEqual([c.args[2] for c in runtime.call_args_list], [True, False])
 
+    def test_frame_generation_options_bring_what_they_need(self):
+        options = {o["id"]: o for o in self.manifest["prepare"]["options"]}
+        self.assertEqual(options["dlssg"]["args"], ["--accept-nvidia-license", "--frame-generation"])
+        self.assertEqual((options["dlssg"]["gpu"], options["dlssg"]["default"]), ("nvidia", False))
+        self.assertEqual(options["dlssg"]["license"]["url"], fetch.STREAMLINE.license_url)
+        self.assertEqual(options["fsrfg"]["args"], ["--accept-amd-license", "--fsr-frame-generation"])
+        self.assertEqual((options["fsrfg"]["os"], options["fsrfg"]["default"]), (["windows"], False))
+        self.assertEqual(options["fsrfg"]["license"]["url"], fetch.FSR_FG.license_url)
+
     def test_fsr4_license_only_on_optional_windows_checkbox(self):
         setup = self.manifest["prepare"]
         option, = (opt for opt in setup["options"] if opt["id"] == "fsr4")
@@ -242,7 +251,7 @@ class LauncherSetupTests(LauncherFixture):
         self.assertEqual(option["license"]["url"], fetch.FSR.license_url)
         self.assertEqual(option["args"], [fetch.FSR.flag])
         for other in [setup, self.manifest["start"], *(opt for opt in setup["options"] if opt is not option)]:
-            self.assertNotIn(fetch.FSR.flag, other["args"])
+            self.assertEqual(fetch.FSR.flag in other.get("args", []), other.get("id") == "fsrfg")
         self.assertFalse(any(opt["id"] == "fsr3" for opt in setup["options"]))  # Built in, no AMD download.
 
     def test_windows_xess_checkout_and_cached_setup(self):

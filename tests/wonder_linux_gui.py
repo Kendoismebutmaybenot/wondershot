@@ -63,6 +63,13 @@ with tempfile.TemporaryDirectory() as tmp:
     window.dlss.click()
     assert not window.dlss.isChecked() and not window.dlssd.isChecked()
     assert gui.json.loads(window.settings.read_text())["dlssd310916"] is False
+    # DLSS Frame Generation's box needs DLSS too, is saved, and clears with it.
+    window.dlssg.click()
+    assert window.dlssg.isChecked() and window.dlss.isChecked()
+    assert gui.json.loads(window.settings.read_text())["dlssg310916"] is True
+    window.dlss.click()
+    assert not window.dlss.isChecked() and not window.dlssg.isChecked()
+    assert gui.json.loads(window.settings.read_text())["dlssg310916"] is False
     # An install built with DLSS that differs only by Ray Reconstruction is changed without a build.
     window.folder.mkdir()
     for name in ("wonder", "image.bin", "wonder_vk.so", "libSDL2-2.0.so.0"):

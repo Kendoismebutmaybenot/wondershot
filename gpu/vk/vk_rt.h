@@ -201,7 +201,13 @@ bool code_kept(const spirv_pack::Hash& h, std::vector<uint32_t>& spirv);
 struct Bend {
     std::unique_ptr<Program> program;
     std::atomic<int> state{0};             // 0 being looked at, 1 bends and its copy is ready, 2 its matrices say it all
+    std::atomic<bool> sways{false};        // (places_of: the program moves vertices itself)
 };
 Bend* bend_of(const Program& p);
+/// The same copy for any vertex program, whether it bends or not: Wonder's object motion (wonder_motion_draw.inc), with
+/// ray tracing on or off. state 2: it cannot be had
+Bend* places_of(const Program& p);
+/// Where the frame's bent places are (scene_bent's offsets[1] into it), or none
+VkBuffer bent_buffer();
 
 }   // namespace mkwvk::rt

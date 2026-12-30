@@ -60,7 +60,7 @@ Things that cost time here:
 - Wonder **does** have DLSS Super Resolution and DLAA, FSR, and Intel XeSS-SR: Wondershot's own rows under Graphics → Upscaling
   (`wonder_renderer`, `wonder_quality`, `wonder_model` in `wonder_options.ini`). DLSS needs the optional NVIDIA SDK at build
   time (`make_wonder.py --accept-nvidia-license`, or the Builder's DLSS box); the `Wonder DLSS`/`Wonder DLAA` log lines say
-  what ran. Longshot's `dlss` rows are hidden (they hook Ocarina of Time's passes), and there is no frame generation.
+  what ran. Longshot's `dlss` rows are hidden (they hook Ocarina of Time's passes), and so are its frame generation rows.
   XeSS is renderer ID 5; its six named quality modes are queried from Intel's runtime. The
   optional Windows download needs the user's Intel license opt-in. Do not count a missing library, menu text, a capability
   probe, or a requested resolution as a successful upscale: look for both Intel's execute and a non-debug
@@ -69,6 +69,11 @@ Things that cost time here:
 - DLSS **Ray Reconstruction** is Wondershot's too (`wonder_rr`, `wonder_rr_model`; rows under Upscaling, after DLSS Model): off by default, its
   runtime an optional download (`--ray-reconstruction`, the Builder's box) beside DLSS's in `ngx/`. Only a `Wonder RR ...
   evaluated` line in a moving course with ray tracing on counts as it working (`docs/dev/reference/wonder-ray-tracing.md`).
+- **Frame generation** is Wondershot's too (`wonder_fg`, `wonder_fg_multiplier`, `wonder_fg_model`; rows under Upscaling):
+  off by default. DLSS's goes through NVIDIA Streamline on Windows (`--frame-generation`, which also compiles it in) and NGX
+  on Linux; FSR 3.1's is in the tree, AMD's ML DLL optional (`--fsr-frame-generation`). Generated frames never advance the
+  game. Only a `Wonder FG ... evaluated` line in a moving course counts as it working
+  (`docs/dev/reference/wonder-frame-generation.md`).
 
 ## Releases
 

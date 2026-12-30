@@ -83,7 +83,11 @@ struct Policy {   // (device_policy.h's acquire_ahead off, as with every driver 
 };
 struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain_generation = 0; Extent swap_extent;
     std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; std::mutex present_mu; Policy policy; } dev;
-struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore acquired = 14; };
+struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore image = 14; };
+namespace slfg { bool on = false; bool routed() { return on; } }   // (the window's swapchain is NVIDIA Streamline's)
+constexpr int VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO = 9;
+struct VkSemaphoreCreateInfo { int sType; };
+[[maybe_unused]] VkResult vkCreateSemaphore(int, const VkSemaphoreCreateInfo*, void*, VkSemaphore* out) { *out = 15; return VK_SUCCESS; }
 namespace fps_stats { enum { kGpuWait, kPace }; }
 namespace gpu_wait_stats { struct Exclude { Exclude() {} }; }   // (vk_work.h: a wait left out of the GPU wait counts)
 void fps_wait(int, int64_t) {}
@@ -205,7 +209,19 @@ int main() {
         if (submits != s + 1 || queue_held) problem("no copy after the swapchain was made again while an image was held");
         present(f);
         if (submits != s + 2) problem("the second present on the new swapchain did not copy");
-        // 5. a lost device while the image is waited for: reported
+        // 5. Streamline's swapchain: the image by a semaphore, which the copy waits for on the GPU, and no fence
+        {
+            slfg::on = true, shown = true;
+            const size_t fences = signaled_fences.size();
+            const int s = submits;
+            for (int i = 0; i < 3; i++) present(f);
+            if (submits != s + 3 || queue_held || !signaled_semaphores.empty()) problem("Streamline's image was not waited for by the copy");
+            if (signaled_fences.size() != fences) problem("a fence went to Streamline's acquire");
+            slfg::on = false;
+            present(f);
+            if (submits != s + 4 || queue_held) problem("no copy after the driver's own swapchain came back");
+        }
+        // 6. a lost device while the image is waited for: reported
         fence_lost = true;
         bool thrown = false;
         try { present(f); } catch (const Lost&) { thrown = true; }

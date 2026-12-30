@@ -10,6 +10,7 @@
 //
 // Without a window (HOS_HEADLESS) presents render into an image of their own; RX_VK_SHOTS=<dir> writes every
 // RX_VK_SHOT_EVERY-th one (default 300) there as a PNG.
+#include <csignal>
 #include <algorithm>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -49,6 +50,8 @@
 #include "vk_gprof.h"
 #include "vk_framegen.h"
 #include "vk_dlss.h"   // (longshot: dlss_fg_idle)
+#include "vk_streamline.h"
+#include "wonder_framegen_run.h"
 #include "vk_fps.h"
 #include "perf_report.h"
 #include "vk_menu.h"
@@ -151,6 +154,30 @@ std::atomic<uint64_t> pushed{0};
 std::atomic<uint64_t> q_values{0};   // the fence values handed out (a submit or a present takes one each)
 ::mkwvk::rec::DrainingMutex replay_mu;   // one replay at a time (the game submits from several threads; RX_VK_RECORDER=defer: what
                                          // a thread recorded is drained before another may take it)
+// (what ends the process here says so in the log first: the lines wait in the host's queue, and would go with the process)
+void log_out() {
+    if (host && host->log_flush) host->log_flush();
+}
+const bool rec_flush_hook = (::mkwvk::rec::g_log_flush = log_out, true);
+#ifdef _WIN32
+// (abort(), ours or a vendor library's: neither an exception nor an exit, so no crash report has it. Which code asked for it)
+const bool abort_hook = (std::signal(SIGABRT, [](int) {
+    void* at[24];
+    const int n = CaptureStackBackTrace(0, 24, at, nullptr);
+    char text[1024] = "";
+    for (int i = 0, len = 0; i < n && len < (int)sizeof text - 80; i++) {
+        HMODULE m = nullptr;
+        char name[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)at[i], &m))
+            GetModuleFileNameA(m, name, sizeof name);
+        const char* base = strrchr(name, '\\');
+        len += snprintf(text + len, sizeof text - len, " %.40s+%#llx", base ? base + 1 : name,
+                        (unsigned long long)((uintptr_t)at[i] - (uintptr_t)m));
+    }
+    logf("vk: FATAL: abort() called:%s", text);
+    log_out();
+}), true);
+#endif
 // (RX_VK_RECORDER=thread: the recorder thread named, and above normal priority as the render thread)
 // RX_VK_RECORDER_PIN (experiment): next = the physical core below the reserved one (the replay thread's: hos_reserved_cpus),
 // sibling = the reserved core itself (shares it with the replay thread), or a hex mask; unset: not pinned
@@ -4359,6 +4386,7 @@ struct Frame {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence done = VK_NULL_HANDLE;
+    VkSemaphore image = VK_NULL_HANDLE;   // (Streamline's swapchain alone: its image is free, waited for by the copy)
 };
 Frame frames[kPresentSlotsMax];   // (present_image uses present_slots_for of them)
 uint32_t frame_index = 0;
@@ -5552,6 +5580,7 @@ void do_present(const nvn_tex* t, const int crop_in[4], uint64_t native_generati
                  t ? t->d.width : 0, t ? t->d.height : 0, t ? t->d.format : 0,
                  tex ? (tex->gpu_written ? "rendered" : "never rendered") : "no image");
         if (tex) src = tex->image, sw = tex->width, sh = tex->height;
+        wonder_fg::present_begin(tex);   // (frame generation: this present's scene inputs, or none)
         if (t && !dropped_output) temporal_note_present(t->d.width, t->d.height);   // (RX_VK_DLSS_PREWARM: the size its feature is made for)
         if (trial.generation && t) {
             trial.serial = t->serial;
@@ -6362,6 +6391,14 @@ static bool acquire_fence_ready() {
     acquire_fence = made;
     return true;
 }
+/// Streamline's swapchain signals the semaphore of vkAcquireNextImageKHR on a queue of its own and takes no call without
+/// one (NVIDIA's driver crashed on a fence alone). Its pacer gives the image, so the copy waits for it on the GPU and no
+/// image is held here. One a frame slot: the slot's fence says the copy that waited is done
+static bool image_semaphore_ready(VkSemaphore& semaphore) {
+    if (semaphore) return true;
+    const VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    return vkCreateSemaphore(dev.device, &sci, nullptr, &semaphore) == VK_SUCCESS;
+}
 
 void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb, bool allow_scale) {
     present_image_with_trial(src, sw, sh, crop, view, source_srgb, allow_scale, {});
@@ -6504,7 +6541,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         return;
     }
     const uint64_t want = dev.swap_resize.exchange(0, std::memory_order_acquire);
-    if (want || !dev.swapchain || reflex_swapchain_stale() || vsync_changed || hdr_off_ready || hdr_attempt_on) {   // (resized, gone, Reflex, V-Sync, or live HDR switching)
+    const bool side_changed = slfg::wanted() != slfg::routed();   // (DLSS Frame Generation's swapchain, or the window's own)
+    if (want || !dev.swapchain || reflex_swapchain_stale() || vsync_changed || hdr_off_ready || hdr_attempt_on || side_changed) {   // (resized, gone, Reflex, V-Sync, live HDR switching, or Streamline)
         present_thread_drain();   // (before the queue's lock: the presenter takes it)
         std::lock_guard qk(dev.present_mu);
         const uint32_t width = want ? (uint32_t)(want >> 32) : dev.swap_extent.width;
@@ -6582,7 +6620,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     {
         std::lock_guard lk(menu_mu);
         preview_path = async_on() && dev.swapchain && dev.present_wait && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR &&
-                       !dev.hdr && !menu_hdr_running() && !opts.reflex && !opts.dlss && !framegen_on() && !present_defer_into;
+                       !dev.hdr && !menu_hdr_running() && !opts.reflex && !opts.dlss && !framegen_on() && !present_defer_into && !slfg::routed();
         output_preview_path.store(preview_path, std::memory_order_release);
         {
             std::unique_ptr<OutputTrialBacking> released;
@@ -6647,12 +6685,16 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     if (held_image.held && held_image.generation != dev.swapchain_generation) held_image_drop();   // (its swapchain is gone)
     const bool was_held = held_image.held;
     const bool was_ahead = was_held && held_image.ahead;   // (acquire ahead: asked for on the presenter right after the present before)
-    if (!was_held && !acquire_fence_ready()) return;   // (no fence to acquire with: the frame is not shown)
+    const bool by_semaphore = slfg::routed() && !was_held;   // (Streamline's swapchain: image_semaphore_ready)
+    if (by_semaphore && !image_semaphore_ready(f.image)) return;
+    if (!was_held && !by_semaphore && !acquire_fence_ready()) return;   // (no fence to acquire with: the frame is not shown)
     if (was_held) index = held_image.index;   // (acquired at an earlier present, not free then: no other acquire meanwhile)
     VkResult res = VK_SUCCESS;
     const bool image_count = acquire_ahead_counted();   // (image_waits: RX_VK_ACQUIRE_AHEAD set only, the default costs nothing)
     const int64_t image_t0 = image_count ? fps_clock() : 0;
-    if (!was_held) res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index);
+    const VkSemaphore image_semaphore = by_semaphore ? f.image : VK_NULL_HANDLE;
+    const VkFence image_fence = by_semaphore ? VK_NULL_HANDLE : acquire_fence;
+    if (!was_held) res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, image_semaphore, image_fence, &index);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (acquire_t0) fps_wait(fps_stats::kPace, fps_clock() - acquire_t0);
     if (res == VK_ERROR_SURFACE_LOST_KHR) {
@@ -6680,7 +6722,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         return;
     }
     if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) return;
-    {   // (#1376: the image free before any work for it goes to the queue; a held one is looked at without waiting, and one
+    if (!by_semaphore) {   // (#1376: the image free before any work for it goes to the queue; a held one is looked at without waiting, and one
         // asked for a present ahead is waited for as one acquired now, once it is not free at once)
         const int64_t free_t0 = fence_t0 ? fps_clock() : 0;
         bool ready;
@@ -6732,43 +6774,73 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     const bool native_pq = present_native_pq.load(std::memory_order_relaxed);
     // (Wonder HDR: never through the 8-bit scale pass, which would clip the highlights; the HDR pass resamples it itself)
     const bool wonder_hdr = presented_float;
+    // (Wonder frame generation in HDR: the sets' frames are the HDR pass's own output already, colour vision included)
+    const bool encoded = src && framegen_holds_pq(src);
     // (Wondershot live HDR) On an HDR10 swapchain: mode 2 for Wonder's float picture, 1 for the game's own PQ, 0 only for the
     // hand-edited legacy active 1 (SDR expanded, as before), else 3: a plain SDR-in-HDR handover frame (stays plain SDR at paper
     // white, no expansion and no HDR grading), between the swapchain switch and the guest's window-texture flip
     const bool legacy_hdr = dev.hdr && !wonder_hdr && !native_pq && menu_hdr_running() == 1;
     const int hdr_mode = wonder_hdr ? 2 : native_pq ? 1 : legacy_hdr ? 0 : 3;
-    const VkImage scaled = allow_scale && !wonder_hdr && src && view ? framegen_scale(f.cmd, view, src, sw, sh, crop, rect.w, rect.h, native_pq) : VK_NULL_HANDLE;
-    // (longshot) the Insert menu's HDR: the picture (scaled, or the game's own with its crop) to HDR10, copied in as the SDR one is
     const int colour = menu_colour_vision_mode();
-    const bool correct_sdr = src && !dev.hdr && colour_vision::enabled(colour);
-    const VkImage hdr_image = dev.hdr && src && view
-        ? (scaled ? framegen_hdr(f.cmd, framegen_scaled_view(), rect.w, rect.h, nullptr, rect.w, rect.h, hdr_mode, colour)
-                  : framegen_hdr(f.cmd, view, sw, sh, crop, rect.w, rect.h, hdr_mode, colour,
-                                 wonder_hdr ? hdr_scene_now(sw) : HdrScene{}))
-        : VK_NULL_HANDLE;
-    const bool corrected = correct_sdr && index < dev.swap_views.size() && colour_vision_sdr(
-        f.cmd, scaled ? framegen_scaled_view() : view, scaled ? rect.w : sw, scaled ? rect.h : sh,
-        scaled ? nullptr : crop, dst, dev.swap_views[index], rect, colour, !scaled && source_srgb);
-    if (corrected) {
-        trace_route = 4;
-    } else if (hdr_image) {
-        trace_route = 3;
-        full_barrier(f.cmd);
-        blit_crop_to_rect(f.cmd, hdr_image, rect.w, rect.h, nullptr, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
-    } else if (scaled) {
-        trace_route = 1;
-        blit_crop_to_rect(f.cmd, scaled, rect.w, rect.h, nullptr, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
-    } else if (src && !native_pq) {
-        blit_crop_to_rect(f.cmd, src, sw, sh, crop, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
-    } else {
-        if (src) {   // (Native, unscaled, and the HDR pass not made: black, said once, rather than the picture converted)
-            static bool told;
-            if (!told) told = true, logf("vk: HDR: Native's picture could not go through the HDR pass: shown black");
+    // (also run for the HUD-less picture of a frame Streamline makes frames from, so it matches bit for bit where no UI is)
+    struct Composed { VkImage scaled, hdr_image; bool corrected; uint32_t route; };
+    const auto compose = [&](VkImage source, VkImageView source_view, VkImage to, VkImageView to_view) -> Composed {
+        uint32_t route = 0;
+        const VkImage scaled = allow_scale && !wonder_hdr && !encoded && source && source_view ? framegen_scale(f.cmd, source_view, source, sw, sh, crop, rect.w, rect.h, native_pq) : VK_NULL_HANDLE;
+        // (longshot) the Insert menu's HDR: the picture (scaled, or the game's own with its crop) to HDR10, copied in as the SDR one is
+        const bool correct_sdr = source && !dev.hdr && colour_vision::enabled(colour);
+        const VkImage hdr_image = dev.hdr && !encoded && source && source_view
+            ? (scaled ? framegen_hdr(f.cmd, framegen_scaled_view(), rect.w, rect.h, nullptr, rect.w, rect.h, hdr_mode, colour)
+                      : framegen_hdr(f.cmd, source_view, sw, sh, crop, rect.w, rect.h, hdr_mode, colour,
+                                     wonder_hdr ? hdr_scene_now(sw) : HdrScene{}))
+            : VK_NULL_HANDLE;
+        const bool corrected = correct_sdr && to_view && colour_vision_sdr(
+            f.cmd, scaled ? framegen_scaled_view() : source_view, scaled ? rect.w : sw, scaled ? rect.h : sh,
+            scaled ? nullptr : crop, to, to_view, rect, colour, !scaled && source_srgb);
+        if (corrected) {
+            route = 4;
+        } else if (hdr_image) {
+            route = 3;
+            full_barrier(f.cmd);
+            blit_crop_to_rect(f.cmd, hdr_image, rect.w, rect.h, nullptr, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
+        } else if (scaled) {
+            route = 1;
+            blit_crop_to_rect(f.cmd, scaled, rect.w, rect.h, nullptr, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
+        } else if (source && (!native_pq || encoded)) {
+            blit_crop_to_rect(f.cmd, source, sw, sh, crop, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);
+        } else {
+            if (source) {   // (Native, unscaled, and the HDR pass not made: black, said once, rather than the picture converted)
+                static bool told;
+                if (!told) told = true, logf("vk: HDR: Native's picture could not go through the HDR pass: shown black");
+            }
+            route = 2;
+            const VkClearColorValue black{};
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(f.cmd, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
         }
-        trace_route = 2;
-        const VkClearColorValue black{};
-        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        return {scaled, hdr_image, corrected, route};
+    };
+    const Composed shown = compose(src, view, dst, index < dev.swap_views.size() ? dev.swap_views[index] : VK_NULL_HANDLE);
+    [[maybe_unused]] const bool corrected = shown.corrected;
+    [[maybe_unused]] const VkImage hdr_image = shown.hdr_image;
+    trace_route = shown.route;
+    // (Streamline's frame generation: the HUD-less picture drawn as this one was, while the frame has one)
+    const wonder_fg::Frame& fg_frame = wonder_fg::frame();
+    wonder_fg::WindowImages fg_images{};
+    const bool fg_inputs = slfg::routed() && src && fg_frame.use != wonder_fg::Use::off &&
+                           wonder_fg::window_images(f.cmd, dev.swap_extent.width, dev.swap_extent.height, dev.swap_format,
+                                                    dev.swap_view_format, fg_images);
+    if (fg_inputs) {
+        full_barrier(f.cmd);
+        image_barrier(f.cmd, fg_images.hudless, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (has_bars) {
+            const VkClearColorValue black{0.0f, 0.0f, 0.0f, 1.0f};
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(f.cmd, fg_images.hudless, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+            image_barrier(f.cmd, fg_images.hudless, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
+        compose(fg_frame.hudless, fg_frame.hudless_source, fg_images.hudless, fg_images.hudless_render);
+        image_barrier(f.cmd, fg_images.hudless, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     }
     if (src && framelog_on()) {
         static uint32_t seq;
@@ -6815,7 +6887,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             logf("vk: present geometry: limit of %u changes reached; further geometry messages suppressed", PresentGeometryTrace::kLimit);
         }
     }
-    const bool applied_colour = corrected || (hdr_image && colour_vision::enabled(colour));
+    const bool applied_colour = corrected || ((hdr_image || encoded) && colour_vision::enabled(colour));
     static int last_colour = 0;
     if (src && applied_colour && colour != last_colour)
         logf("vk: colour vision mode %d applied in %s", colour, dev.hdr ? "HDR" : "SDR");
@@ -6825,14 +6897,42 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         if (!warned) warned = true, logf("vk: colour vision correction unavailable for this presentation route");
     }
     menu_game_rect((float)rect.x, (float)rect.y, (float)rect.w, (float)rect.h);
+    // (the swapchain's picture without and with the renderer's overlays: the difference is UI too, never moved)
+    const auto keep = [&](VkImage into) {
+        image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                            {dev.swap_extent.width, dev.swap_extent.height, 1}};
+        vkCmdCopyImage(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, into, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    };
+    if (fg_inputs) keep(fg_images.before);
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height, applied_colour ? colour : 0);   // (longshot) Dear ImGui's overlays, over all of it
     menu_rumble_tick();   // (longshot: the Rumble strength row's own rumble, vk_menu.cpp)
+    if (slfg::routed()) {
+        wonder_fg::Layers layers;
+        slfg::Present fg_present;
+        fg_present.frame = &fg_frame;
+        fg_present.width = dev.swap_extent.width, fg_present.height = dev.swap_extent.height;
+        fg_present.content = {{(int32_t)rect.x, (int32_t)rect.y}, {rect.w, rect.h}};
+        if (fg_inputs) {
+            keep(fg_images.back);
+            const int whole[4] = {0, 0, (int)sw, (int)sh};
+            const int* part = crop && crop[2] > 0 && crop[3] > 0 ? crop : whole;
+            if (wonder_fg::make_layers(f.cmd, fg_frame, fg_images.back_view, fg_present.width, fg_present.height, part, nullptr,
+                                       fg_images.hudless_view, fg_images.before_view, layers, &fg_present.content)) {
+                fg_present.layers = &layers;
+                fg_present.hudless = fg_images.hudless, fg_present.hudless_view = fg_images.hudless_view;
+                fg_present.hudless_format = unorm_of(dev.swap_format);
+            }
+        }
+        slfg::present(f.cmd, fg_present);
+    }
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     // Allocate the trial backing before submitting this copy, so allocation cannot hold up its presenter hand-off.
     if (trial.generation && preview_path && present_thread_on())
         make_output_trial_frame(trial, dev.swapchain_generation, OutputPath::FifoShown);
     if (vkEndCommandBuffer(f.cmd) == VK_ERROR_DEVICE_LOST) device_lost();
-    // (no wait: the image was free before the copy was recorded, image_free above. Not on the timeline either: one queue runs
+    // (no wait, but Streamline's semaphore: the image was free before the copy was recorded, image_free above. Not on the timeline either: one queue runs
     // submits in order, and a wait for a value another thread had counted but not yet submitted blocked the queue for good)
     VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     signal.semaphore = dev.swap_rendered[index];
@@ -6844,6 +6944,10 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     si.pCommandBufferInfos = &cb;
     si.signalSemaphoreInfoCount = 1;
     si.pSignalSemaphoreInfos = &signal;
+    VkSemaphoreSubmitInfo acquired{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    acquired.semaphore = f.image;
+    acquired.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    if (by_semaphore) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &acquired;
     std::unique_lock qk(dev.present_mu);
     if (!pend.cbs.empty()) flush_reason = FR_PRESENT;
     queue_flush_locked();
@@ -6913,7 +7017,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
 //   FIFO (V-Sync On, or a driver's only mode: the acquire is what paces there, and the presenter waits there for the present
 //   to be shown), or for the start-up screen's presents: each image asked for at its present, as before.
 static bool acquire_ahead_wanted() {
-    if (!acquire_ahead_on()) return false;
+    if (!acquire_ahead_on() || slfg::routed()) return false;
     const int why = framegen_on() ? 1
                     : dev.swap_mode != VK_PRESENT_MODE_IMMEDIATE_KHR && dev.swap_mode != VK_PRESENT_MODE_MAILBOX_KHR ? 2 : 0;
     static int told = -1;
@@ -6968,7 +7072,7 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     VkResult res;
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.pNext = reflex_present_id(nullptr);   // (NVIDIA Reflex: the frame's present id, and its present's markers)
-    const bool hand_off = present_copy_done && present_thread_on();
+    const bool hand_off = present_copy_done && present_thread_on() && !slfg::routed();
     OutputTrialFrame frame;
     if (trial.generation) {
         const bool fifo_shown = preview_path && hand_off && !pi.pNext && dev.present_wait &&
@@ -7007,7 +7111,7 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     const auto copy_done = [&] { return (::vkx::vkWaitForFences)(dev.device, 1, &copy, VK_TRUE, 0) == VK_SUCCESS; };
     const bool copy_was_done = copy && copy_done();
     const int64_t present_t0 = fps_breakdown_on() ? fps_clock() : 0;
-    if (dev.present_queue_supported) {
+    if (dev.present_queue_supported && !slfg::routed()) {
         qk.unlock();
         std::lock_guard pq(dev.present_queue_mu);
         res = vkQueuePresentKHR(dev.present_queue, &pi);
@@ -7020,6 +7124,7 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     }
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     reflex_presented();
+    slfg::presented();
     if (res == VK_ERROR_SURFACE_LOST_KHR) {
         if (!qk.owns_lock()) qk.lock();
         invalidate_lost_surface(res);
@@ -8627,6 +8732,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         static const bool realtime_env = getenv("HOS_REALTIME_STEP") != nullptr;
         if (id == 11) return opts.stick_dead_zone;
         if (id == 952) { wonder_camera_cut(); return 0; }
+        if (id == 953) { wonder_fg::cut(); return 0; }   // (an online rollback put the game right: no frames made across it)
         if (id == 951) return wonder_render_size();
         if (id == 950) return (int)dev.props.limits.maxImageDimension2D;   // (private live-size spike: Wonder's window limit)
         if (id == HOS_OPT_WALK_MODE) return opts.walk_mode;

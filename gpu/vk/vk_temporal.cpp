@@ -79,12 +79,14 @@
 #include "pre_bloom.h"
 #include "temporal_jitter.h"
 #include "wonder_camera.h"
+#include "wonder_framegen_run.h"
 #include "wonder_rr.h"
-#include "wonder_shape_replay.h"
-#include "shaders/wonder_shape_rigid_vert_spv.h"
-#include "shaders/wonder_shape_skin_vert_spv.h"
-#include "shaders/wonder_shape_frag_spv.h"
-#include "shaders/wonder_shape_debug_frag_spv.h"
+#include "wonder_motion_vk.h"
+#include "shaders/wonder_motion_vert_spv.h"
+#include "shaders/wonder_motion_frag_spv.h"
+#include "shaders/wonder_motion_debug_frag_spv.h"
+#include "shaders/wonder_motion_count_frag_spv.h"
+#include "shaders/wonder_motion_exact_frag_spv.h"
 #include "upscaler_rows.h"
 #include "vk_dlss.h"
 #include "vk_draw.h"
@@ -1129,9 +1131,9 @@ void wonder_use_engine(const TemporalEngine* e) {
     s.last_frame = 0;
     wc.valid = wc.edgeValid = false;
 }
-void wonder_shape_drop();
+void wonder_motion_drop();
 void wonder_drop() {
-    wonder_shape_drop();
+    wonder_motion_drop();
     wc.edgeValid=false;
     for (auto& levels : wc.pyramid)
         for (auto& im : levels)
@@ -1206,7 +1208,7 @@ bool wonder_rr_choose(const Texture* depth, uint32_t w, uint32_t h) {
     // (only for a frame the resolve will take: the size and depth it upscales, the feature already made for them, and the
     // tone mapper's pass not one of a menu's left alone)
     const bool ready = wonder_active() && wu::is_dlss(wc.renderer) && !wc.debug && depth && !wonder_menu_sdr_now() &&
-                       depth->format == VK_FORMAT_D24_UNORM_S8_UINT && (w | (h << 16)) == renderSize.load() &&
+                       depth->format == scene_depth_format() && (w | (h << 16)) == renderSize.load() &&
                        dlssd_ready(w, h, wc.ow, wc.oh, wonder_rr::quality_of(wc.quality), wonder_rr::preset_of((wc.settings >> 14) & 3));
     const bool held = wc.rr_frames.held(texture_frame_no());
     const bool chosen = wc.rr_frames.choose(texture_frame_no(), ready);
@@ -1290,7 +1292,7 @@ void wonder_present(uint32_t w, uint32_t h) {
     accept_matched_scene_camera.store(wc.renderer == wu::Fsr3 || wc.renderer == wu::Xess, std::memory_order_relaxed);
     wc.quality = wu::quality(wc.renderer, (next >> 4) & 7u);
     wc.model = (next >> 8) & 3;
-    wc.debug = next & 4096;
+    wc.debug = (next & 4096) || wonder_motion::asked("view");
     if (wc.renderer == wu::Off || !wonder_upscaler_available(wc.renderer, wc.quality)) {
         renderSize = 0;
         if (wc.renderer != wu::Off) logf("vk: Wonder requested upscaler %u quality %d unavailable at %ux%u; using game renderer",
@@ -1323,7 +1325,110 @@ void wonder_jitter(VkViewport& vp, uint32_t w, uint32_t h) {
     vp.y += j[1];
 }
 
-#include "wonder_shape_backend.inc"
+#include "wonder_motion_backend.inc"
+namespace {
+/// The flow shader's constants (shaders/wonder_flow.comp)
+struct WonderFlowPush {
+    uint32_t w, h, stride, reset;
+    float dx, dy;
+    uint32_t debug, camera_flags;
+    float reproject[16], jitter[2];
+    float fsr_near_over_span;
+};
+static_assert(offsetof(WonderFlowPush, fsr_near_over_span) == 104 && sizeof(WonderFlowPush) == 108);
+
+/// Depth and motion for frame generation alone, with no upscaler and no DLAA: the same motion pass at the scene's size, with
+/// no jitter; the scene is left as it is (wonder_framegen.cpp). The images are the upscaler's, which is off meanwhile: its
+/// history starts again when it comes back
+struct FgMotion {
+    bool valid = false;
+    uint64_t last = 0;
+    unsigned generation = 0;
+    wonder_camera::Sample camera{};
+} fg_motion_state;
+
+void wonder_fg_motion(VkCommandBuffer cmd, VkImageView color, Texture* depth, uint32_t w, uint32_t h,
+                      const wonder_camera::Sample* camera, const Texture* object_scene) {
+    auto& s = st();
+    FgMotion& m = fg_motion_state;
+    if (!color || !depth || depth->width != w || depth->height != h || depth->samples != VK_SAMPLE_COUNT_1_BIT ||
+        depth->format != scene_depth_format())
+        return;
+    const auto now = texture_frame_no();
+    end_pass(cmd);
+    descriptors_disturbed();
+    free_dead(false);
+    s.holding = true;
+    s.asked = now;
+    wc.valid = wc.edgeValid = false;
+    const auto dv = depth_view(depth);
+    if (!dv || !make_pipelines()) return;
+    constexpr auto S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    const VkDescriptorType types[] = {S, S, S, S, I, I, I, I, I};
+    if (!wc.pipeline && !make_pipeline(BUILTIN_SPV_ARGS(WONDER_FLOW_COMP_SPV), types, 9, sizeof(WonderFlowPush), wc.set,
+                                       wc.layout, wc.pipeline))
+        return;
+    constexpr auto rgba = VK_FORMAT_R16G16B16A16_SFLOAT, rg = VK_FORMAT_R16G16_SFLOAT;
+    if (!make_wonder_target(cmd, s.color, rgba, w, h, true) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, w, h) ||
+        !make_wonder_target(cmd, s.motion, rg, w, h, true, VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+        !make_image(cmd, wc.bias, VK_FORMAT_R8_UNORM, w, h) || !make_image(cmd, wc.previous, rgba, w, h) ||
+        !make_image(cmd, wc.history, rgba, w, h) || !make_image(cmd, wc.tiles[0], rg, (w + 1) / 2, (h + 1) / 2) ||
+        !make_image(cmd, wc.tiles[1], rg, (w + 1) / 2, (h + 1) / 2))
+        return;
+    for (auto& levels : wc.pyramid) {
+        unsigned scale = 2;
+        for (auto& im : levels) {
+            if (!make_image(cmd, im, rgba, (w + scale - 1) / scale, (h + scale - 1) / scale)) return;
+            scale *= 2;
+        }
+    }
+    const wonder_camera::Sample current = camera ? *camera : wonder_camera::Sample{};
+    const unsigned generation = cuts.load();
+    bool reset = !m.valid || m.last + 1 != now || generation != m.generation;
+    float project[16]{};
+    const bool have_cam = !reset && wonder_camera::reprojection(current, m.camera, project);
+    if (!reset && (current.valid != m.camera.valid || (current.valid && !have_cam))) reset = true;
+    full_barrier(cmd);
+    int read = 0;
+    const float none[2] = {0, 0};
+    const auto dispatch = [&](unsigned stride, unsigned scale, VkImageView input, VkImageView before, VkImageView target,
+                              unsigned first) {
+        WonderFlowPush pc{w, h, stride, first, 0, 0, 0u, (have_cam ? 1u : 0u) | (current.minus_w ? 2u : 0u), {}, {}, 0.0f};
+        std::memcpy(pc.reproject, project, sizeof project);
+        const VkImageView views[] = {input, dv, before, wc.tiles[read].view, s.color.view, s.depth.view,
+                                     stride == 1 ? s.motion.view : wc.tiles[1 - read].view, target, wc.bias.view};
+        VkDescriptorImageInfo info[9]{};
+        VkWriteDescriptorSet writes[9]{};
+        for (unsigned i = 0; i < 9; i++) {
+            info[i] = {i < 4 ? (i == 1 || i == 3 ? s.point : s.linear) : VK_NULL_HANDLE, views[i], VK_IMAGE_LAYOUT_GENERAL};
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[i].dstBinding = i;
+            writes[i].descriptorType = types[i];
+            writes[i].descriptorCount = 1;
+            writes[i].pImageInfo = &info[i];
+        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wc.pipeline);
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wc.layout, 0, 9, writes);
+        vkCmdPushConstants(cmd, wc.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        vkCmdDispatch(cmd, (w + 8 * scale - 1) / (8 * scale), (h + 8 * scale - 1) / (8 * scale), 1);
+        full_barrier(cmd);
+    };
+    for (int i = 0; i < 3; ++i)
+        dispatch(0, 2u << i, i ? wc.pyramid[0][i - 1].view : color, wc.previous.view, wc.pyramid[0][i].view, i == 0);
+    for (int i = 2; i >= -2; --i) {
+        const unsigned stride = 1u << (i + 2);
+        dispatch(stride, stride, i < 0 ? color : wc.pyramid[0][i].view, i < 0 ? wc.previous.view : wc.pyramid[1][i].view,
+                 wc.history.view, reset);
+        read = 1 - read;
+    }
+    std::swap(wc.pyramid[0], wc.pyramid[1]);
+    wonder_motion_overlay(cmd, depth, dv, w, h, none, have_cam && !reset, false);
+    wonder_fg::scene_inputs(cmd, {VK_NULL_HANDLE, s.motion.image, dv, s.motion.view, w, h, {0, 0}, reset, current, m.camera,
+                                  wonder_motion_exact()});
+    std::swap(wc.previous, wc.history);
+    m.valid = true, m.generation = generation, m.last = now, m.camera = current;
+}
+}   // namespace
 VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* depth, uint32_t w, uint32_t h, const wonder_camera::Sample* camera, const Texture* object_scene) {
     auto& s = st();
     std::lock_guard lock(s.mu);
@@ -1332,7 +1437,7 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
         const auto size = resumeSize.load();
         wonder_fsr::Depth d{};
         if (size && color && depth && depth->width == w && depth->height == h &&
-            depth->format == VK_FORMAT_D24_UNORM_S8_UINT && depth->samples == VK_SAMPLE_COUNT_1_BIT &&
+            depth->format == scene_depth_format() && depth->samples == VK_SAMPLE_COUNT_1_BIT &&
             camera && wonder_fsr::from_camera(*camera, d)) {
             wc.edgeValid = wc.valid = false;
             wc.missing = 0;
@@ -1340,10 +1445,11 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
             renderSize = size;
             logf("vk: Wonder %s resumed on a verified scene camera", wonder_name());
         }
+        if (wonder_fg::capture_active()) wonder_fg_motion(cmd, color, depth, w, h, camera, object_scene);
         return {}; // native scene is already recorded; do not feed it to a scaled engine
     }
     if (!depth || !color || depth->width != w || depth->height != h || depth->samples != VK_SAMPLE_COUNT_1_BIT ||
-        depth->format != VK_FORMAT_D24_UNORM_S8_UINT || (w | (h << 16)) != renderSize.load()) {
+        depth->format != scene_depth_format() || (w | (h << 16)) != renderSize.load()) {
         if (wc.valid || !wc.last || now - wc.last > 120)
             logf("vk: Wonder %s fallback: scene %ux%u, depth %s, requested %ux%u", wonder_name(), w, h,
                  depth ? "present" : "missing", renderSize.load() & 65535, renderSize.load() >> 16);
@@ -1377,14 +1483,8 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
     }
     constexpr auto S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const VkDescriptorType types[] = {S, S, S, S, I, I, I, I, I};
-    struct Push {
-        uint32_t w, h, stride, reset;
-        float dx, dy;
-        uint32_t debug, camera_flags;
-        float reproject[16], jitter[2];
-        float fsr_near_over_span;
-    };
-    static_assert(offsetof(Push, fsr_near_over_span) == 104 && sizeof(Push) == 108);
+    using Push = WonderFlowPush;
+    fg_motion_state.valid = false;
     if (!wc.pipeline &&
         !make_pipeline(BUILTIN_SPV_ARGS(WONDER_FLOW_COMP_SPV), types, 9, sizeof(Push), wc.set, wc.layout, wc.pipeline)) {
         wonder_fail("motion pipeline");
@@ -1434,7 +1534,8 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
 
     constexpr auto rgba = VK_FORMAT_R16G16B16A16_SFLOAT, rg = VK_FORMAT_R16G16_SFLOAT;
     if (!make_wonder_target(cmd, s.color, rgba, w, h, true) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, w, h) ||
-        !make_wonder_target(cmd, s.motion, rg, w, h, true) || !make_wonder_target(cmd, s.output, rgba, wc.ow, wc.oh, false, VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        !make_wonder_target(cmd, s.motion, rg, w, h, true, wonder_fg::capture_active() ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0) ||
+        !make_wonder_target(cmd, s.output, rgba, wc.ow, wc.oh, false, VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
         !make_image(cmd, wc.bias, VK_FORMAT_R8_UNORM, w, h) || !make_image(cmd, wc.previous, rgba, w, h) ||
         !make_image(cmd, wc.history, rgba, w, h) || !make_image(cmd, wc.tiles[0], rg, (w + 1) / 2, (h + 1) / 2) ||
         !make_image(cmd, wc.tiles[1], rg, (w + 1) / 2, (h + 1) / 2)) {
@@ -1589,7 +1690,7 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
         edgePass(uint32_t(-13),w,h,wc.edgeAverage.view);
 
     }
-    wonder_shape_overlay(cmd, depth, object_scene, dv, w, h, current_cam, wc.previous_camera, f.jitter, have_cam && !f.reset, wc.debug);
+    wonder_motion_overlay(cmd, depth, dv, w, h, f.jitter, have_cam && !f.reset, wc.debug);
     bool reconstructed = false;
     if (noisy) {
         rt::rr_motion(cmd, f.depth, f.motion, f.color);
@@ -1646,6 +1747,10 @@ VkImageView wonder_resolve(VkCommandBuffer cmd, VkImageView color, Texture* dept
              wonder_name(), wc.quality == 5 ? "Native" : qualities[wc.quality], w, h, wc.ow, wc.oh,
              'A' + (actual ? actual : int(m.preset)) - 1, actual ? "NGX reported" : "hint only", f.jitter[0], f.jitter[1],
              f.reset, menu_smaa_enabled() ? "enabled" : "off", wc.debug ? "motion visualization" : "evaluated");
+    // (frame generation's copy of this frame's depth and motion, with the camera before it, before that is overwritten)
+    if (wonder_fg::capture_active())
+        wonder_fg::scene_inputs(cmd, {VK_NULL_HANDLE, s.motion.image, dv, s.motion.view, w, h, {f.jitter[0], f.jitter[1]},
+                                      f.reset, current_cam, wc.previous_camera, wonder_motion_exact()});
     std::swap(wc.previous, wc.history);
     wc.valid = true;
     wc.generation = generation;

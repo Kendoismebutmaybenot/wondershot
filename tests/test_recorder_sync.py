@@ -84,8 +84,8 @@ def code(text):
 
 # These .inc files are implementation, with the same recorder macros as their owning translation units.
 ROUTED_IMPLEMENTATIONS = {
-    "vk_draw.cpp": ("wonder_shape_draw.inc", "wonder_rt_draw.inc"),
-    "vk_temporal.cpp": ("wonder_shape_backend.inc",),
+    "vk_draw.cpp": ("wonder_motion_draw.inc", "wonder_rt_draw.inc"),
+    "vk_temporal.cpp": ("wonder_motion_backend.inc",),
 }
 
 
@@ -422,6 +422,12 @@ def broken(text, old, new, what):
     return text.replace(old, new)
 
 
+def ended_loudly(r):
+    """--throw: exit code 3, and the reason logged before the log is written out"""
+    why, out, _ = r.stdout.partition("the log written out")
+    return r.returncode == 3 and out != "" and "FATAL: RX_VK_RECORDER=thread" in why
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cxx", default="clang++")
@@ -459,7 +465,7 @@ def main():
             raise SystemExit("FAIL: the exit test passes the old destructor")
     r = run(exe, None, "--throw", timeout=60)   # (the recorder thread's exception: loud, exit code 3)
     print("---- --throw: exit code %s\n%s" % (r.returncode, r.stdout.rstrip()))
-    if r.returncode != 3 or "FATAL: RX_VK_RECORDER=thread" not in r.stdout:
+    if not ended_loudly(r):
         raise SystemExit("FAIL: an exception on the recorder thread did not end the process loudly")
 
     work_h = (VK / "vk_work.h").read_text(encoding="utf-8")
@@ -500,6 +506,8 @@ def main():
          ("--only", None)),
         ("thread: the recorder thread's exception swallowed",
          broken(rec, "        recorder_fatal(e.what());", "        (void)e;", "fatal"), work_h, ("--throw", None)),
+        ("thread: the reason of the end lost with the queued log",
+         broken(rec, "    if (g_log_flush) g_log_flush();", "", "log flush"), work_h, ("--throw", None)),
         # (rec::unordered(): a call that does depend on the ring added to it must fail a check)
         ("thread: vkQueueSubmit2 made without waiting (added to unordered())", unordered_too(rec, "vkQueueSubmit2"), work_h, ("--only", None)),
         ("thread: direct recording (Dear ImGui) without waiting (B_DIRECT added to unordered())", unordered_too(rec, "DIRECT"), work_h,
@@ -524,7 +532,7 @@ def main():
             caught = r.returncode != 0
         elif env_mode == "--throw":
             r = run(exe_b, None, "--throw", timeout=30)
-            caught = not (r.returncode == 3 and "FATAL: RX_VK_RECORDER=thread" in r.stdout)
+            caught = not ended_loudly(r)
         else:
             r = run(exe_b, env_mode)
             caught = r.returncode != 0

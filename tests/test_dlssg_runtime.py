@@ -88,7 +88,7 @@ def main():
             fail("dlss_fg_frames: a set not made for %s does not say so (dlss_fg_skip)" % why)
     if "if (!blend) return g.not_blended++, 0;" not in frames:
         fail("dlss_fg_frames: a set with nothing to blend from (a loading hitch) changes the reason the menu shows")
-    if not re.search(r"g\.made\+\+;.*?skip\(FG_SKIP_NONE\);\s*return count;", frames, re.S):
+    if not re.search(r"g\.made\+\+;.*?skip\(FG_SKIP_NONE\);\s*return o\.reset \? 0 : count;", frames, re.S):
         fail("dlss_fg_frames: a set DLSS-G made does not clear the reason the menu shows")
     skip_at = function(src, "int dlss_fg_skip(unsigned* most) {")
     if "fg_skip.load(" not in skip_at or "fg_skip_most.load(" not in skip_at:

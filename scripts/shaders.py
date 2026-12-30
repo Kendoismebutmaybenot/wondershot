@@ -611,6 +611,7 @@ def spirv_operands(grammar_path, out_path):
 
 
 # Used by the existing "wonder" and "all" commands. Graphics variants keep distinct names and defines.
+WONDER_COMPUTE_SHADERS = ("wonder_flow", "wonder_depth", "wonder_ui", "wonder_ui_over", "wonder_fg_motion")
 WONDER_RT_SHADERS = ("wrt_geometry", "wrt_surface", "wrt_trace", "wrt_accumulate", "wrt_filter", "wrt_rr_light",
                      "wrt_guides", "wrt_rr_motion")
 WONDER_RT_PARTS = ("wrt_common.glsl", "wrt_hit.glsl")
@@ -648,15 +649,15 @@ def wonder_rt_shaders(glslang_path=None, check=False):
 
 
 def wonder_object_shaders(glslang_path=None, check=False):
-    variants = (("vert", "wonder_shape_rigid_vert", ""), ("vert", "wonder_shape_skin_vert", "TWO_WEIGHTS"),
-                ("frag", "wonder_shape_frag", ""), ("frag", "wonder_shape_debug_frag", "DEBUG_OUTPUT"))
+    variants = (("vert", "wonder_motion_vert", ""), ("frag", "wonder_motion_frag", ""), ("frag", "wonder_motion_debug_frag", "DEBUG_OUTPUT"),
+                ("frag", "wonder_motion_count_frag", "COUNT_PIXELS"), ("frag", "wonder_motion_exact_frag", "EXACT_OUTPUT"))
     glslang = find_glslang(glslang_path)
     if not glslang and (glslang_path or not check):
         need_glslang(glslang_path)
     made = {}
     with tempfile.TemporaryDirectory(prefix="wonder-shape-shaders-") as tmp:
         for extension, name, define in variants:
-            src = CRT_DIR / ("wonder_shape." + extension)
+            src = CRT_DIR / ("wonder_motion." + extension)
             header = CRT_DIR / (name + "_spv.h")
             symbol = name.upper() + "_SPV"
             switches = ["-V", "--target-env", "vulkan1.2"] + (["-D" + define + "=1"] if define else [])
@@ -678,7 +679,7 @@ def wonder_object_shaders(glslang_path=None, check=False):
                 made[header] = prefix + body
     for header, data in made.items():
         header.write_text(data, encoding="utf-8", newline="\n")
-    print("Wonder object shaders: four source/define pairs " + ("verified" if check else "compiled"))
+    print("Wonder object shaders: five source/define pairs " + ("verified" if check else "compiled"))
 
 
 def main(argv=None):
@@ -708,7 +709,7 @@ def main(argv=None):
     if a.cmd in ("crt", "all"):
         local_compute_shaders("crt", CRT_SHADERS, a.glslang, a.check)
     if a.cmd in ("wonder", "all"):
-        local_compute_shaders("wonder", ("wonder_flow",), a.glslang, a.check)
+        local_compute_shaders("wonder", WONDER_COMPUTE_SHADERS, a.glslang, a.check)
         wonder_object_shaders(a.glslang, a.check)
         wonder_rt_shaders(a.glslang, a.check)
     if a.cmd in ("smaa", "all"):

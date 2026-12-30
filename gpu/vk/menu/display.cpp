@@ -99,6 +99,9 @@ const char* hn_vsync(int v, int variant) {
         snprintf(b, sizeof b, "%s is set: it chooses for this run.", display_vsync_env() ? display_vsync_env() : "RX_VK_FIFO or RX_VK_IMMEDIATE");
         return b;
     }
+#ifndef MENU_LAYOUT_ONLY
+    if ((variant < 0 || variant == 2) && wonder_fg_vsync_note()) return wonder_fg_vsync_note();
+#endif
     return variant <= 0 ? t[std::clamp(v, 0, 2)] : nullptr;
 }
 /// The Window scaling filter row's value: its filter, or that none is needed (the saved value stays, for another window size)

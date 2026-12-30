@@ -118,7 +118,7 @@ def check_order():
     idle_fn = block(fg, "void framegen_idle(bool recorded)")
     # (the rule's step, with this present's use of FSR in Present's fsr_used place, not recorded; and the flag cleared for the next)
     for part in ("std::exchange(fsr_given, false)",
-                 "step(counts, {on, on && fsr3fi::frames_wanted(), recorded, fsr_used, fg.w != 0})",
+                 "step(counts, {on, on && (fsr3fi::frames_wanted() || wonder_fg::path() == wonder_fg::Path::Fsr), recorded,",
                  "if (due.fsr) fsr3fi::release();", "if (!due.shared) return;"):
         if part not in idle_fn:
             raise SystemExit("test_framegen_idle: framegen_idle does not use the rule: %s" % part)
@@ -129,7 +129,11 @@ def check_order():
     calls = [i for i in range(len(frames)) if frames.startswith("fsr3fi::generate(", i)]
     if given < 0 or not 0 <= taken < given or len(calls) != 2 or not all(given < i for i in calls):
         raise SystemExit("test_framegen_idle: fsr3fi_frames does not mark FSR's use before each generate call")
-    if fg.count("fsr3fi::generate(") != 2:
+    # (and once in wonder_frames, Wonder frame generation's FSR, marked before it)
+    wonder = block(fg, "int wonder_frames(")
+    if not 0 <= wonder.find("fsr_given = true;") < wonder.find("fsr3fi::generate("):
+        raise SystemExit("test_framegen_idle: wonder_frames does not mark FSR's use before its generate call")
+    if fg.count("fsr3fi::generate(") != 3:
         raise SystemExit("test_framegen_idle: fsr3fi::generate called outside fsr3fi_frames: mark its use there too")
 
 

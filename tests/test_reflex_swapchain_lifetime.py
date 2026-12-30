@@ -70,6 +70,8 @@ struct Reflex {
 } state;
 struct {int device=1;}dev;
 Reflex& rx(){return state;}
+namespace slfg { bool routed_=false; int marks=0, slept=0, low=-1; bool reflex_routed(){return routed_;}
+void marker(int){++marks;} void reflex_sleep(bool l,bool){++slept;low=l;} }
 bool framegen_on(){return fg;}
 bool session=false;bool menu_coop_ticks(){return session;}
 int waits=0;
@@ -155,6 +157,11 @@ int main(){
     reset();state.frame_marked=false;reflex_present_id(&next);reflex_sleep();
     if(reflex_present_id(&next)!=&state.pid||*state.pid.pPresentIds!=2)return 30;
     reset();before_lock=retire_before_lock;if(reflex_submit_id(&next)!=&next||invalid||markers)return 28;   // (retired before its lock)
+    // Streamline's swapchain (DLSS Frame Generation): its sleep and markers only, none of the driver's calls
+    reset();slfg::routed_=true;wanted=0;reflex_sleep();reflex_present_begins();reflex_submit_ends();
+    if(reflex_present_id(&next)!=&next)return 31;
+    reflex_presented();if(sleeps||markers||modes||slfg::slept!=1||slfg::low!=0||slfg::marks!=5||reflex_swapchain_stale())return 32;
+    slfg::routed_=false;
     std::puts("PASS: Reflex retirement before locks and across waits, reused handles, stable wait targets and recovery; "
               "with frame generation the game's frames paced, made frames without present ids, the game frame's own id; "
               "queue submits tagged with their game frame, none for made frames, unmarked or shown frames, or Reflex off");

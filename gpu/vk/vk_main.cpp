@@ -31,6 +31,8 @@
 #include "vk_bug_report.h"
 #include "auto_settings.h"
 #include "vk_dlss.h"
+#include "vk_ffx_fg.h"
+#include "vk_streamline.h"
 #include "vk_fsr4.h"
 #include "vk_xess.h"
 #include "vk_reflex.h"
@@ -528,7 +530,7 @@ bool create_device() {
             if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT))
                 compute_family = i;
     }
-    static const float priorities[2] = {1.0f, 1.0f};
+    static const float priorities[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     std::vector<VkDeviceQueueCreateInfo> qs;
     auto queues = [&](uint32_t family, uint32_t count) {
         for (auto& x : qs)
@@ -606,6 +608,9 @@ bool create_device() {
     }
     rt::device_features(tail);
     antilag_device_features(tail);   // (AMD Anti-Lag 2's, when its extension is there)
+    // (DLSS Frame Generation through NVIDIA Streamline: the queues, extensions and features it takes of the device, asked
+    // now so the row needs no restart. Streamline itself is loaded only when the row asks for it: vk_streamline.cpp)
+    slfg::device_prepare(dev.physical, dev.queue_family, exts, want, queues, tail);
     *tail = nullptr;   // A retry can reuse the static Reflex/Anti-Lag nodes; detach the old tail.
     vkGetPhysicalDeviceFeatures2(dev.physical, &f);
     rt::device_features_checked();
@@ -855,6 +860,10 @@ bool create_device() {
     ci.ppEnabledExtensionNames = want.data();
     const VkResult result = vkCreateDevice(dev.physical, &ci, nullptr, &dev.device);
     if (result != VK_SUCCESS) {
+        if (slfg::device_retry()) {
+            logf("vk: driver rejected the device as DLSS Frame Generation takes it (%d); making it without", (int)result);
+            return create_device();
+        }
         if (allow_xess && xess_retry_without(result)) {
             logf("vk: driver rejected optional XeSS device requirements (%d); retrying without XeSS", (int)result);
             return create_device();   // xess_retry_without marked it unavailable; rebuild a fresh base chain.
@@ -1085,6 +1094,15 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     // chain and clears that vector. A present still in the making keeps its chain: answer not-made,
     // and the resize path re-publishes its request for the next frame (vk_replay.cpp)
     if (!swapchain_made_ready()) return false;
+    if (slfg::routed()) slfg::off();   // (before any change to its swapchain)
+    if (const bool streamline = slfg::wanted(); streamline != slfg::routed()) {
+        // (the window's calls change sides: what one side made, it destroys, and the other makes its own)
+        retire_swapchain();
+        if (dev.surface) vkDestroySurfaceKHR(dev.instance, dev.surface, nullptr);
+        dev.surface = VK_NULL_HANDLE;
+        dev.present_queue_supported = false;
+        slfg::route(streamline);
+    }
     if (!dev.surface) {
         window_size(&width, &height);
         if (!width || !height) return false;
@@ -1189,6 +1207,12 @@ bool create_swapchain(uint32_t width, uint32_t height) {
             for (auto m : modes)
                 if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) mode = m;
     }
+    // (DLSS Frame Generation on Vulkan has no V-Sync: Streamline paces its own swapchain, immediate, on a VRR display)
+    if (slfg::routed()) {
+        for (auto m : modes)
+            if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) mode = m;
+        logf("vk: Wonder FG DLSS: present mode %d (V-Sync is not offered with it)", (int)mode);
+    }
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = dev.surface;
     ci.minImageCount = std::max(caps.minImageCount, 4u);   // (longshot: mailbox with frame interpolation: an image always free)
@@ -1274,7 +1298,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
         format_list.pNext = ci.pNext;
         ci.pNext = &format_list;
     }
-    reflex_swapchain_info(ci);   // (NVIDIA Reflex: latency mode on)
+    reflex_swapchain_info(ci);   // (NVIDIA Reflex: latency mode on; not on Streamline's swapchain, whose Reflex is its own)
     // (Wondershot live HDR) The HDR10 attempt that failed goes back to SDR here: the old chain is already retired (oldSwapchain),
     // so a working SDR chain at the same size replaces it. Exactly one retry: hdr_swapchain_want() is set to 0 before the
     // recursive call, so that call loads hdr_want == 0 and its own failed_hdr_fallback returns false at once (never recurses
@@ -2191,6 +2215,7 @@ void mkwvk_close_asked(void) {
         if (WaitForSingleObject(prep_ended, 10000) != WAIT_OBJECT_0) logf("vk: the preparation did not stop within 10 s: closing anyway");
     }
     dlss_fg_close();   // (NVIDIA DLSS Frame Generation through NGX: its feature let go before the process exits, vk_dlss.cpp)
+    slfg::off();
     // (longshot) let go of the window's swapchain and everything it pins while the process is still here. The compositor
     // (gamescope on the Deck, any Wayland/X server) reprograms the display right as the window goes away, and on the Deck an
     // atomic commit there failed with ENOMEM after a long run had this process holding most of the system's memory: the
@@ -2234,6 +2259,13 @@ void mkwvk_close_asked(void) {
     }
     const bool had = dev.swapchain != VK_NULL_HANDLE;   // (a window that never presented: nothing was ever made)
     retire_swapchain();   // (device_wait_idle_locked, the rendered semaphores, the chain: vk_main.cpp above)
+    if (slfg::routed()) {   // (its surface goes by the side that made it, before Streamline shuts down)
+        if (dev.surface) vkDestroySurfaceKHR(dev.instance, dev.surface, nullptr);
+        dev.surface = VK_NULL_HANDLE;
+        slfg::route(false);
+    }
+    slfg::close();
+    ffx_fg::release();   // (AMD's frame generation contexts, the GPU idle since the swapchain was let go)
     if (had) logf("vk: the window is closing: the swapchain is let go with its images (what the compositor needs back for its final frames)");
 }
 

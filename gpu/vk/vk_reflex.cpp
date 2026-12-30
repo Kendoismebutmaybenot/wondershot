@@ -23,6 +23,10 @@
 // markers belong to the game's frame, at do_present), and its display thread shows each set later, made frames first: a set
 // keeps the game frame it was made at (reflex_frame), and its game frame alone is presented with that present id and the
 // present markers (reflex_present_frame); made frames get neither. Present ids only go up: one that would not is left off.
+// While DLSS Frame Generation's swapchain (Streamline) is in use the sleep and the markers go through sl.reflex and sl.pcl
+// instead (vk_streamline.cpp), one route at a time, with no latency mode of ours on that swapchain and no present ids; low
+// latency is then on even with the row Off, as frame generation needs it.
+//
 // Without Reflex under frame generation its held-back frame adds its whole delay (+12 to +18 ms from input to the screen at
 // 4x against frame generation off with Reflex on).
 //
@@ -50,6 +54,7 @@
 #include "vk_menu.h"
 #include "menu_module.h"   // (menu_coop_ticks)
 #include "vk_framegen.h"   // (framegen_on: the cap under FIFO, fifo_min_interval_us)
+#include "vk_streamline.h"   // (DLSS Frame Generation: Reflex and its markers are Streamline's while its swapchain is in use)
 #include "vk_work.h"   // (last: RX_VK_RECORDER=defer drains before the latency-sleep wait; =thread does not need to, the driver signals it)
 
 namespace mkwvk {
@@ -236,7 +241,7 @@ bool reflex_available() { return rx().ready; }
 
 void reflex_swapchain_info(VkSwapchainCreateInfoKHR& ci) {
     Reflex& r = rx();
-    r.latency_next = r.ready && engaged();
+    r.latency_next = r.ready && engaged() && !slfg::reflex_routed();
     if (!r.latency_next) return;   // (Off with RX_VK_REFLEX_OFF_PACED=0: the swapchain as without Reflex)
     r.latency_info.pNext = ci.pNext;
     r.latency_info.latencyModeEnable = VK_TRUE;
@@ -246,7 +251,7 @@ void reflex_swapchain_info(VkSwapchainCreateInfoKHR& ci) {
 bool reflex_swapchain_stale() {
     Reflex& r = rx();
     std::lock_guard lk(r.mu);
-    return r.ready && r.swapchain && r.latency != engaged();
+    return r.ready && r.swapchain && !slfg::reflex_routed() && r.latency != engaged();
 }
 
 void reflex_swapchain_created(VkSwapchainKHR swapchain) {
@@ -274,6 +279,11 @@ void reflex_swapchain_destroyed() {
 void reflex_present_begins() {
     Reflex& r = rx();
     std::lock_guard lk(r.mu);
+    if (slfg::reflex_routed()) {
+        slfg::marker(VK_LATENCY_MARKER_SIMULATION_END_NV);
+        slfg::marker(VK_LATENCY_MARKER_RENDERSUBMIT_START_NV);
+        return;
+    }
     if (!on() || !r.frame_marked) return;
     mark(VK_LATENCY_MARKER_SIMULATION_END_NV);
     mark(VK_LATENCY_MARKER_RENDERSUBMIT_START_NV);
@@ -284,6 +294,7 @@ thread_local uint64_t reflex_present_frame = kReflexThisFrame;
 void reflex_submit_ends() {
     Reflex& r = rx();
     std::lock_guard lk(r.mu);
+    if (slfg::reflex_routed()) { slfg::marker(VK_LATENCY_MARKER_RENDERSUBMIT_END_NV); return; }
     if (!on() || reflex_present_frame != kReflexThisFrame) return;   // (frame generation's copies: not the game's rendering)
     if (r.frame_marked) mark(VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
 }
@@ -327,6 +338,7 @@ const void* reflex_present_id(const void* next) {
     // after its last (vk_replay.cpp presenter_loop); one with ours, ours when it goes up from that, else its own too)
     const uint64_t before = r.handed;
     r.handed = before + 1;
+    if (slfg::reflex_routed()) { slfg::marker(VK_LATENCY_MARKER_PRESENT_START_NV); return next; }
     if (!on()) return next;
     uint64_t id = reflex_present_frame;
     if (id == kReflexThisFrame) {   // (the frame being made, presented as it is: no frame generation)
@@ -344,6 +356,7 @@ const void* reflex_present_id(const void* next) {
 void reflex_presented() {
     Reflex& r = rx();
     std::lock_guard lk(r.mu);
+    if (slfg::reflex_routed()) { slfg::marker(VK_LATENCY_MARKER_PRESENT_END_NV); return; }
     if (!on()) return;
     if (r.presenting) mark(VK_LATENCY_MARKER_PRESENT_END_NV, r.presenting);
     r.presenting = 0;
@@ -363,6 +376,12 @@ void reflex_present_end(uint64_t id) {
 }
 
 void reflex_sleep() {
+    if (slfg::reflex_routed()) {
+        const gpu_wait_stats::Exclude pacing;
+        const rec::Settled settled;
+        slfg::reflex_sleep(wanted_mode() > 0, wanted_mode() == 2);
+        return;
+    }
     Reflex& r = rx();
     uint64_t generation, value;
     const uint32_t minimum = fifo_min_interval_us();   // (before the lock: it may ask Windows)

@@ -26,7 +26,33 @@ struct {
     struct { uint32_t width = 1720, height = 720; } swap_extent;
     bool hdr = false;
     std::vector<VkImageView> swap_views{17};
+    int swap_format = 0, swap_view_format = 0;
 } dev;
+// (Wonder's frame generation and Streamline's swapchain, off here: tests/test_wonder_framegen.py)
+[[maybe_unused]] constexpr int VK_IMAGE_LAYOUT_GENERAL = 2;
+namespace slfg {
+struct Present { const void* frame = nullptr; const void* layers = nullptr; VkImage hudless = 0; VkImageView hudless_view = 0;
+                 int hudless_format = 0; uint32_t width = 0, height = 0; struct { struct { int32_t x, y; } offset;
+                 struct { uint32_t w, h; } extent; } content{}; };
+inline bool routed() { return false; }
+inline void present(int, const Present&) {}
+}
+namespace wonder_fg {
+enum class Use { off, reset, on };
+struct Frame { Use use = Use::off; VkImage hudless = 0; VkImageView hudless_source = 0; };
+struct WindowImages { VkImage before = 0, back = 0, hudless = 0; VkImageView before_view = 0, back_view = 0, hudless_view = 0, hudless_render = 0; };
+struct Layers {};
+inline const Frame& frame() { static const Frame f; return f; }
+inline bool window_images(int, uint32_t, uint32_t, int, int, WindowImages&) { return false; }
+inline bool make_layers(int, const Frame&, VkImageView, uint32_t, uint32_t, const int*, const int*, VkImageView, VkImageView,
+                        Layers&, const void*) { return false; }
+}
+[[maybe_unused]] constexpr int VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL = 3;
+struct VkImageCopy { struct { int aspect, mip, layer, layers; } a; struct { int x, y, z; } ao;
+                     struct { int aspect, mip, layer, layers; } b; struct { int x, y, z; } bo;
+                     struct { uint32_t w, h, d; } e; };
+inline void vkCmdCopyImage(int, VkImage, int, VkImage, int, int, const VkImageCopy*) {}
+inline int unorm_of(int f) { return f; }
 std::atomic<bool> present_native_pq{false};
 int menu_hdr_running() { return 0; }
 void menu_game_rect(float, float, float, float) {}
@@ -68,6 +94,7 @@ void vkCmdClearColorImage(int, VkImage, int, const VkClearColorValue*, int, cons
 void image_barrier(int, VkImage, int, int) {}
 void full_barrier(int) {}
 VkImageView framegen_scaled_view() { return 19; }
+bool framegen_holds_pq(VkImage) { return false; }   // (Wonder frame generation in HDR: no sets here)
 struct HdrScene { VkImageView view = 0; bool limit = false; };
 HdrScene hdr_scene_now(uint32_t) { return {}; }
 VkImage framegen_hdr(int, VkImageView, uint32_t, uint32_t, const int*, uint32_t, uint32_t, int input_mode, int colour = 0, HdrScene = {}) {

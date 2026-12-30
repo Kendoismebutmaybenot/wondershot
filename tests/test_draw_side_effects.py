@@ -126,6 +126,8 @@ void exposure_note(NvnState&, const Program&) {}
 struct RtUse { Program* program = nullptr; PipeEntry* pipe = nullptr; };   // (ray tracing, gpu/vk/wonder_rt_draw.inc: off here)
 namespace rt { int mode() { return 0; } void rest() {} }
 template <class... T> RtUse rt_before(T&&...) { std::abort(); }
+struct WonderMotionUse { Program* program = nullptr; PipeEntry* pipe = nullptr; };   // (object motion, wonder_motion_draw.inc: off here)
+template <class... T> WonderMotionUse wonder_motion_before(T&&...) { return {}; }
 int cb;
 void ensure_layout(Program&) {}
 // These cases use non-fallback programs, whose topology stays unchanged.

@@ -839,7 +839,7 @@ bool prepare(uint32_t width, uint32_t height, uint32_t render_width, uint32_t re
 
 uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uint32_t count) {
     free_dead();
-    if (!frames_wanted()) return 0;
+    if (in.scene_only ? !capable() : !frames_wanted()) return 0;
     if (!in.color || !in.color_image || !in.depth || !in.motion) return 0;
     if (in.color_format == VK_FORMAT_UNDEFINED) return 0;
     if (!in.width || !in.height || !in.render_width || !in.render_height) return 0;
@@ -934,7 +934,7 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
     k.optical_flow_block_size = (int32_t)kOfBlockSize;
     // (no debug view, no debug bar; the HUD kept where it is: marked in the colour's alpha, or else guessed)
     // (HUD-less: no HUD in either source to keep, and AMD's inpainting lays this frame's over the made one)
-    k.dispatch_flags = hudless ? 0u : keep_static_flag() | (keep_static_flag() && in.hud_mask ? kHudMask : 0u);
+    k.dispatch_flags = hudless || in.scene_only ? 0u : keep_static_flag() | (keep_static_flag() && in.hud_mask ? kHudMask : 0u);
     k.max_render_size[0] = rw, k.max_render_size[1] = rh;
     k.optical_flow_half_res_mode = 0;
     k.num_instances = 1;

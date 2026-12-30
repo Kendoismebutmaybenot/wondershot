@@ -77,7 +77,7 @@ class FlowTests(unittest.TestCase):
         (self.folder / "wondershot_version.txt").write_text(f"version={OLD}\ngame={self.game}\nfiles=direct\n",
                                                             encoding="utf-8")
         self.args = argparse.Namespace(update=False, jobs=1, enable_linux_fsr4=False, accept_nvidia_license=False, work=None,
-                                       ray_reconstruction=False)
+                                       ray_reconstruction=False, frame_generation=False)
 
     def flow(self, script):
         flow = ui.Flow(app, self.args, self.folder, NEW, True)
@@ -88,12 +88,13 @@ class FlowTests(unittest.TestCase):
 
     def test_an_update_keeps_the_nvidia_choices(self):
         (self.folder / "wondershot_version.txt").write_text(
-            f"version={OLD}\ngame={self.game}\nfiles=direct\ndlss=1\ndlssd=1\n", encoding="utf-8")
+            f"version={OLD}\ngame={self.game}\nfiles=direct\ndlss=1\ndlssd=1\ndlssg=1\n", encoding="utf-8")
         self.flow("print('@@done x')")
         self.assertEqual((self.args.accept_nvidia_license, self.args.ray_reconstruction), (True, True))
         command = app.build_command(self.args, self.folder, self.game, "direct")
         self.assertIn("--accept-nvidia-license", command)
         self.assertIn("--ray-reconstruction", command)
+        self.assertIn("--frame-generation", command)
 
     def test_ray_reconstruction_alone_is_never_a_build(self):
         argv = ["wondershot.py", "--ray-reconstruction-only", "--out", str(self.folder), "--accept-nvidia-license",

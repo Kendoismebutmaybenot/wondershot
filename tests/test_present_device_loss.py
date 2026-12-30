@@ -58,6 +58,7 @@ def main():
 using VkResult = int;
 enum { VK_SUCCESS=0, VK_ERROR_DEVICE_LOST=-4, VK_TRUE=1, VK_NULL_HANDLE=0 };
 struct { int device=1, queue=2, present_queue=3, swapchain=4; } dev;
+[[maybe_unused]] int image_semaphore=0, image_fence=0;
 int sc=4;   // (acquire ahead's acquire: on the swapchain the presenter's present went to)
 struct { int done=5, pool=7, cmd=8; } f;
 bool was_held=false; int acquire_fence=6;   // (#1376: the acquire's fence, and no image held from an earlier present)

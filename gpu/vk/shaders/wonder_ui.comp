@@ -1,0 +1,46 @@
+#version 450
+// Wonder's frame generation: the UI layer of a presented picture (wonder_framegen.cpp), premultiplied and in the encoded
+// values presented, so that  backbuffer = ui.rgb + (1 - ui.a) * hudless  holds for any blend. wonder_framegen_rules.h
+// ui_layer is the same function. The coverage is what the game's UI draws took of the picture (mask: what is left of it,
+// 1 none) and at least what the two pictures need; a pixel the renderer's own overlays wrote is opaque UI.
+// Also writes the HUD-less picture at this size, which the display thread's engines take as their colour.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D back;
+layout(set = 0, binding = 1) uniform sampler2D hudless;
+layout(set = 0, binding = 2) uniform sampler2D mask;
+layout(set = 0, binding = 3) uniform sampler2D before_overlays;
+layout(set = 0, binding = 4) uniform writeonly image2D ui;
+layout(set = 0, binding = 5) uniform writeonly image2D hud_out;
+
+layout(push_constant) uniform Push {
+    vec4 back_map;      // uv = map.xy + map.zw * (pixel centre / size)
+    vec4 hud_map;
+    vec4 mask_map;
+    uvec2 size;
+    uint flags;         // 1: mask holds this frame's draws; 2: before_overlays is this picture without the renderer's overlays
+} pc;
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(uvec2(at), pc.size))) return;
+    const vec2 rel = (vec2(at) + 0.5) / vec2(pc.size);
+    const vec2 back_uv = pc.back_map.xy + pc.back_map.zw * rel;
+    const vec3 b = textureLod(back, back_uv, 0.0).rgb;
+    const vec3 h = textureLod(hudless, pc.hud_map.xy + pc.hud_map.zw * rel, 0.0).rgb;
+    float t = 1.0;
+    const vec2 m = pc.mask_map.xy + pc.mask_map.zw * rel;
+    if ((pc.flags & 1u) != 0u && all(greaterThanEqual(m, vec2(0.0))) && all(lessThan(m, vec2(1.0))))
+        t = textureLod(mask, m, 0.0).r;
+    float a = 1.0 - t;
+    for (int i = 0; i < 3; i++)
+        if (h[i] > 1.0 / 1024.0) a = max(a, 1.0 - b[i] / h[i]);
+    a = clamp(a, 0.0, 1.0);
+    vec4 layer = vec4(max(b - (1.0 - a) * h, vec3(0.0)), a);
+    if ((pc.flags & 2u) != 0u &&
+        any(greaterThan(abs(b - textureLod(before_overlays, back_uv, 0.0).rgb), vec3(0.5 / 255.0))))
+        layer = vec4(b, 1.0);
+    imageStore(ui, at, layer);
+    imageStore(hud_out, at, vec4(h, 1.0));
+}

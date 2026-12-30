@@ -27,6 +27,10 @@ STUBS = r'''
 #include "gpu/vk/vk_api.h"
 
 namespace fps_stats = mkwvk::fps_stats;
+// (Wonder's frame generation and Streamline's swapchain, both off here: tests/test_wonder_framegen.py)
+namespace slfg { inline bool routed() { return false; } }
+namespace wonder_fg { inline int display_framegen() { return 0; } }
+inline constexpr int kMaxMult = 8;
 struct { int fps_cap = 0, vsync = 0, framegen = 0; } opts;
 int refresh_mhz = 0;
 int display_refresh_mhz() { return refresh_mhz; }

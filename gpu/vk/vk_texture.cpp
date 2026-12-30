@@ -192,6 +192,10 @@ VkFormat image_format_of(VkFormat vf, bool astc_decoded) {
     }
     return is_depth_format(vf) ? vf : astc_decoded ? VK_FORMAT_R8G8B8A8_UNORM : linear_twin(vf);
 }
+VkFormat scene_depth_format() {
+    static const VkFormat format = image_format_of(VK_FORMAT_D24_UNORM_S8_UINT, false);
+    return format;
+}
 /// (longshot) The format a view of an image takes for a use: the view's NVN format as this device has it (widened), the image's own
 /// for depth and for a format Vulkan lacks, decoded ASTC as RGBA8, ASTC kept as BC3 as BC3 (sampled only); UNDEFINED: no such view
 /// (a compressed format is no target). texture_view's choice, and the pipeline state list's: one rule for both

@@ -31,6 +31,10 @@ std::unordered_map<const Program*, std::unique_ptr<Bend>>& bend_map() {
     static std::unordered_map<const Program*, std::unique_ptr<Bend>> m;
     return m;
 }
+std::unordered_map<const Program*, std::unique_ptr<Bend>>& places_map() {
+    static std::unordered_map<const Program*, std::unique_ptr<Bend>> m;
+    return m;
+}
 /// p's fields for a copy (salt: which copy), its stages' code still the game's
 std::unique_ptr<Program> copy_of(const Program& p, uint64_t salt) {
     auto v = std::make_unique<Program>();
@@ -66,7 +70,8 @@ std::mutex code_mu;
 std::unordered_map<spirv_pack::Hash, std::vector<uint8_t>, spirv_pack::HashHash> codes;   // (its words' number, then zstd)
 }   // namespace
 void code_keep(const spirv_pack::Hash& h, const std::vector<uint32_t>& spirv) {
-    if (!supported() || spirv.empty()) return;
+    // (Wonder's object motion patches vertex programs as the ray tracer's copies do, without needing ray tracing)
+    if ((!supported() && !dev.features.vertexPipelineStoresAndAtomics) || spirv.empty()) return;
     {
         std::lock_guard lk(code_mu);
         if (codes.count(h)) return;
@@ -81,7 +86,7 @@ void code_keep(const spirv_pack::Hash& h, const std::vector<uint32_t>& spirv) {
     codes.emplace(h, std::move(small));
 }
 void code_keep_all(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
-    for (size_t k = 0; supported() && k < p.stages.size(); k++) {
+    for (size_t k = 0; (supported() || dev.features.vertexPipelineStoresAndAtomics) && k < p.stages.size(); k++) {
         const spirv_pack::Hash h = spirv_pack::hash_words(spirv[k].data(), spirv[k].size());
         p.stages[k].code_hash_a = h.a, p.stages[k].code_hash_b = h.b;
         code_keep(h, spirv[k]);
@@ -97,8 +102,9 @@ bool code_kept(const spirv_pack::Hash& h, std::vector<uint32_t>& spirv) {
     return ZSTD_decompress(spirv.data(), spirv.size() * 4, it->second.data() + 8, it->second.size() - 8) == words * 4;
 }
 
-Bend* bend_of(const Program& p) {
-    auto& slot = bend_map()[&p];
+namespace {
+Bend* places_copy(const Program& p, std::unordered_map<const Program*, std::unique_ptr<Bend>>& map, bool any) {
+    auto& slot = map[&p];
     if (slot) return slot.get();
     slot = std::make_unique<Bend>();
     Bend* l = slot.get();
@@ -119,18 +125,19 @@ Bend* bend_of(const Program& p) {
         l->state.store(2, std::memory_order_release);
         return l;
     }
-    auto v = std::make_shared<std::unique_ptr<Program>>(copy_of(p, 0x776f6e6462656e64ull));
-    jobs_push([l, v, object, shape] {
+    auto v = std::make_shared<std::unique_ptr<Program>>(copy_of(p, any ? 0x776f6e646d6f766eull : 0x776f6e6462656e64ull));
+    jobs_push([l, v, object, shape, any] {
         Program& c = **v;
         bool bent = false;
         const bool ok = make_modules(c, VK_SHADER_STAGE_VERTEX_BIT, [&](std::vector<uint32_t>& code) {
             std::vector<uint32_t> patched;
             bent = rt_patch::bends(code, object, shape);
-            if (!bent || !rt_patch::patch_places(code, 1, patched)) return false;
+            if ((!bent && !any) || !rt_patch::patch_places(code, 1, patched)) return false;
             code = std::move(patched);
             return true;
         });
-        if (bent)
+        if (any) l->sways.store(bent, std::memory_order_relaxed);
+        if (bent && !any)
             logf("vk: rt: vertex program %016llx bends its meshes: %s", (unsigned long long)c.key_base,
                  ok ? "traced as it draws them" : "traced at rest");
         if (ok) l->program = std::move(*v), l->program->ready.store(true, std::memory_order_release);
@@ -138,6 +145,10 @@ Bend* bend_of(const Program& p) {
     });
     return l;
 }
+}   // namespace
+
+Bend* bend_of(const Program& p) { return places_copy(p, bend_map(), false); }
+Bend* places_of(const Program& p) { return places_copy(p, places_map(), true); }
 
 Lit* lit_of(const Program& p) {
     auto& slot = lits()[&p];

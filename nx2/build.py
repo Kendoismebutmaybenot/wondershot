@@ -657,6 +657,22 @@ def ngx_sdk(sdk, linux):
 # LONGSHOT_NGX_SDK=<folder>: the Vulkan back end with NVIDIA DLSS Super Resolution, from NVIDIA's NGX SDK fetched into that
 # folder by scripts/fetch.py dlss (its include/ and this platform's lib/; never committed, NVIDIA's license). Off without it.
 NGX_SDK = ngx_sdk(os.environ.get("LONGSHOT_NGX_SDK", ""), LINUX)
+def streamline_sdk(sdk, linux):
+    """LONGSHOT_STREAMLINE as the build takes it: the folder when it has Streamline's headers and this build is for Windows
+    (Streamline has no Linux build), else "" (and why, said)"""
+    if sdk and linux:
+        return ""
+    if sdk and not os.path.isfile(os.path.join(sdk, "include", "sl.h")):
+        print("build: LONGSHOT_STREAMLINE=%s has no include/sl.h (scripts/fetch.py streamline fetches it): built without "
+              "DLSS Frame Generation" % sdk, flush=True)
+        return ""
+    return sdk
+
+
+# LONGSHOT_STREAMLINE=<folder>: DLSS Frame Generation on Windows through NVIDIA Streamline (gpu/vk/vk_streamline.cpp), from
+# the headers scripts/fetch.py streamline puts there (never committed, NVIDIA's license). Its libraries are loaded at run
+# time from the game folder, so nothing is linked. Off without it
+STREAMLINE = streamline_sdk(os.environ.get("LONGSHOT_STREAMLINE", ""), LINUX)
 # (llvm-mingw: what NVIDIA's library asks of Microsoft's runtime, linked in with it. Not compiled otherwise)
 NGX_MSVC_RT = "vk_ngx_msvc_rt.cpp"
 # LONGSHOT_FSR=1: the Vulkan back end with AMD FSR 4 (gpu/vk/vk_fsr4.cpp), from AMD's FSR API headers (third_party/fidelityfx,
@@ -2135,6 +2151,11 @@ def main():
         ngx_deps = tree_headers(os.path.join(NGX_SDK, "include")) if NGX_SDK else b""
         if NGX_SDK:
             print("the Vulkan back end: with NVIDIA DLSS (NVIDIA's NGX SDK in %s)" % NGX_SDK, flush=True)
+        # (only vk_streamline.cpp sees Streamline's headers; without them it is the stubs that say it is not in this build)
+        sl_flags = ["-DLONGSHOT_STREAMLINE", "-I" + os.path.join(STREAMLINE, "include")] if STREAMLINE else []
+        sl_deps = tree_headers(os.path.join(STREAMLINE, "include")) if STREAMLINE else b""
+        if STREAMLINE:
+            print("the Vulkan back end: with NVIDIA DLSS Frame Generation (Streamline's headers in %s)" % STREAMLINE, flush=True)
         # (AMD FSR 4, a build's option too: only vk_fsr4.cpp sees AMD's headers; without them it is the stubs that say FSR is
         # not there)
         fsr_flags = ["-DLONGSHOT_FSR", "-I" + os.path.join(kit.HERE, "..", "third_party", "fidelityfx")] if FSR else []
@@ -2205,6 +2226,7 @@ def main():
                       (output_device_deps if os.path.relpath(src, vk).replace(os.sep, "/") in ("vk_menu.cpp", "menu/audio.cpp")
                        else b"") +
                       (ngx_deps if os.path.basename(src) == "vk_dlss.cpp" else b"") +
+                      (sl_deps if os.path.basename(src) == "vk_streamline.cpp" else b"") +
                       (fsr_deps if os.path.basename(src) == "vk_fsr4.cpp" else b"") +
                       (xess_deps if os.path.basename(src) == "vk_xess.cpp" else b"") +
                       (imgui_deps if os.path.basename(src) in imgui_users else b""))
@@ -2215,6 +2237,7 @@ def main():
                             ([shader_stamp] if os.path.basename(src) == "vk_shader.cpp" else []) +
                             ([stamp_def] if os.path.basename(src) == "vk_version.cpp" else []) +
                             (ngx_flags if os.path.basename(src) == "vk_dlss.cpp" else []) +
+                            (sl_flags if os.path.basename(src) == "vk_streamline.cpp" else []) +
                             (imgui_flags if os.path.basename(src) in imgui_users else []) +
                             (fsr_flags if os.path.basename(src) == "vk_fsr4.cpp" else []) +
                             (xess_flags if os.path.basename(src) == "vk_xess.cpp" else []),

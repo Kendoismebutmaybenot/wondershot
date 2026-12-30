@@ -21,7 +21,7 @@
 namespace fixture {
 using VmaAllocation = void*;
 constexpr int kMaxMult = 8;
-struct Device { VkDevice device{}; bool push_descriptor = true, offscreen = false; std::mutex present_mu; } dev;
+struct Device { VkDevice device{}; bool push_descriptor = true, offscreen = false, hdr = false; std::mutex present_mu; } dev;
 struct Options { int framegen = 2; } opts;
 auto vkCmdPushDescriptorSetKHR = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(uintptr_t(1));
 constexpr uint32_t FG_COPY_COMP_SPV[] = {0}, FG_LUMA_COMP_SPV[] = {0}, FG_FLOW_COMP_SPV[] = {0},

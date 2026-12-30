@@ -201,8 +201,9 @@ def check_paths():
         sys.exit("FAIL: do_present does not tell Native HDR by the format the game presents alone")
     # (Native: never the game's image blitted in its image's format; the shot's scale pass told it is PQ as well)
     image = function(replay, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb, bool allow_scale, OutputTrialSource trial) {")
-    if "} else if (src && !native_pq) {" not in image or \
-            "framegen_scale(f.cmd, view, src, sw, sh, crop, rect.w, rect.h, native_pq)" not in image:
+    if "} else if (source && (!native_pq || encoded)) {" not in image or \
+            "dev.hdr && !encoded && source" not in image or \
+            "framegen_scale(f.cmd, source_view, source, sw, sh, crop, rect.w, rect.h, native_pq)" not in image:
         sys.exit("FAIL: present_image can blit Native HDR's picture from its image, or scales it as SDR")
     shot = present[present.index("const VkImage fx_img ="):]
     if "kShotW, kShotH,\n" not in shot[:shot.index(";")] or "present_native_pq.load(" not in shot[:shot.index(";")]:

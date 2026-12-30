@@ -1133,11 +1133,13 @@ static void stress() {
     for (int i = 0; i < g_stress_frames; i++) frame();
     recording_end(13);
 }
-/// --throw: a driver call throws on the recorder thread: the process must end loudly (exit code 3, "FATAL"), never go on
+/// --throw: a driver call throws on the recorder thread: the process must end loudly (exit code 3, "FATAL", the host's
+/// queued log written out: the reason waits in it), never go on
 static int throw_test() {
     rec::set_mode(rec::THREAD);
     std::lock_guard lk(g_replay_mu);
     vkCmdDraw(kCmd, 1, 1, 0, 0);
+    rec::g_log_flush = [] { std::printf("the log written out\n"), std::fflush(stdout); };
     g_throw = true;
     vkCmdDraw(kCmd, 2, 1, 0, 0);
     vkCmdDraw(kCmd, 3, 1, 0, 0);

@@ -16,6 +16,12 @@
 "Preset L"
 "Preset F"
 "Preset E"
+"Preset A"
+"Preset B"
+"Preset C"
+# the frame generation engines' product names
+"NVIDIA DLSS Frame Generation"
+"AMD FSR Frame Generation"
 # NVIDIA's name for it, which German, Dutch and Thai keep
 "Ray Reconstruction"
 "Lanczos"
@@ -341,6 +347,7 @@
 
 [same fr]
 "Collection"
+"Version %.23s."
 "Orange"
 # words and button names this language writes as English does (read one by one)
 " (native)"
@@ -369,6 +376,7 @@
 "Volume"
 
 [same de]
+"Version %.23s."
 "Offline"
 "Orange"
 "System"

@@ -57,6 +57,7 @@
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
 #include "wonder_upscaler_menu.h"
+#include "wonder_framegen.h"   // (the FPS counter's shown rate)
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
 #include "vk_bug_report.h"   // (the Gameplay tab's Bug report: what it writes, and how)
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
@@ -6338,6 +6339,15 @@ void menu_tick() {
             if (opts.framegen >= 1 && who) snprintf(fps_sub, sizeof fps_sub, "Base %.0f, %s", game, who);
             else if (opts.framegen >= 1) snprintf(fps_sub, sizeof fps_sub, "Base %.0f", game);
             else fps_sub[0] = 0;
+            // (Wonder's frame generation: the number stays the game's own rate, and what is shown is said beside it, only
+            // while made frames were shown lately, as the backend counted them)
+            if (wonder_fg::running() != wonder_fg::Off) {
+                snprintf(fps_text, sizeof fps_text, "%.0f", game);
+                fps_rate_now = game;
+                fps_sub[0] = 0;
+                if (const float presented = wonder_fg::presented_fps(); presented > 0)
+                    snprintf(fps_sub, sizeof fps_sub, "shown %.0f", presented);
+            }
             // (in the menu's language: the counter draws with Tab, past ui::'s translation, so it is put in here)
             if (const char* t = i18n::tr(fps_sub); t != fps_sub) snprintf(fps_sub, sizeof fps_sub, "%s", t);
         }

@@ -27,6 +27,8 @@
 #include "framegen_idle.h"   // (longshot: when its images are let go, framegen_idle)
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
+#include "vk_ffx_fg.h"
+#include "wonder_framegen_run.h"
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
 #include "vk_fsr3_inputs.h"   // (AMD FSR 3.1 frame interpolation's depth and motion)
 #include "vk_fsr3fi.h"
@@ -68,6 +70,9 @@
 #endif
 
 namespace mkwvk {
+
+// (vk_replay.cpp do_present: what the presented picture is)
+extern std::atomic<bool> present_native_pq, present_wonder_hdr;
 int display_refresh_mhz();   // (vk_main.cpp: the window's display, mHz; outside the unnamed namespace, where it is defined)
 extern std::atomic<uint32_t> present_kind;   // (vk_replay.cpp: the frame log's)
 extern std::mutex present_image_mu;   // (vk_replay.cpp: one present, or remake of the chain from it, at a time)
@@ -117,6 +122,10 @@ struct State {
     Pipe copy, luma, flow, median, synth;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
     Img frames[2], lumas[2], flows[2];
+    // (Wonder frame generation on the HDR10 swapchain: the game's frames and the sets are encoded PQ, RGB10A2, and hud_pq is
+    // the HUD-less picture encoded the same way; the present copies them as they are: framegen_holds_pq)
+    bool pq = false;
+    Img hud_pq;
     OutSet sets[3];   // (one shown, one waiting its place on the line, one being made: the pacer never holds the game back)
     int cur = 0, next_set = 0;
     bool have_prev = false;
@@ -449,6 +458,8 @@ void drop_size() {
     for (int i = 0; i < 2; i++) {
         drop_img(fg.frames[i]), drop_img(fg.lumas[i]), drop_img(fg.flows[i]);
     }
+    drop_img(fg.hud_pq);
+    fg.pq = false;
     for (OutSet& set : fg.sets)
         for (Img& t : set.frame) drop_img(t);
     fg.w = fg.h = 0;
@@ -458,7 +469,9 @@ void drop_size() {
 }
 
 bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
-    if (fg.w == w && fg.h == h && fg.mult == multiplier()) return true;
+    const bool pq = dev.hdr && wonder_fg::display_framegen() != 0;
+    const VkFormat format = pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
+    if (fg.w == w && fg.h == h && fg.mult == multiplier() && fg.pq == pq) return true;
     {   // (the display thread is done with the old sets first)
         std::unique_lock lk(fg.mu);
         fg.cv.wait(lk, [] { return fg.jobs.empty() && !fg.sets[0].busy && !fg.sets[1].busy && !fg.sets[2].busy; });
@@ -472,15 +485,16 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     bool ok = true;
     for (int i = 0; i < 2; i++) {
-        ok = ok && make_img(fg.frames[i], w, h, VK_FORMAT_R8G8B8A8_UNORM, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        ok = ok && make_img(fg.frames[i], w, h, format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         ok = ok && make_img(fg.lumas[i], qw, qh, VK_FORMAT_R16_SFLOAT, rw);
         ok = ok && make_img(fg.flows[i], cw, ch, VK_FORMAT_R16G16B16A16_SFLOAT, rw);
     }
     const int mult = multiplier();
     for (OutSet& set : fg.sets)
         for (int k = 0; k < mult; k++)
-            ok = ok && make_img(set.frame[k], w, h, VK_FORMAT_R8G8B8A8_UNORM,
+            ok = ok && make_img(set.frame[k], w, h, format,
                                 rw | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (pq) ok = ok && make_img(fg.hud_pq, w, h, format, rw | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!ok) {
         fg.failed = true;
         drop_size();
@@ -489,10 +503,11 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
         logf("vk: frame interpolation: its images (%ux%u) were not made: off", w, h);
         return false;
     }
-    fg.w = w, fg.h = h, fg.mult = mult;
+    fg.w = w, fg.h = h, fg.mult = mult, fg.pq = pq;
     for (int i = 0; i < 2; i++) {
         to_general(cmd, fg.frames[i].image), to_general(cmd, fg.lumas[i].image), to_general(cmd, fg.flows[i].image);
     }
+    if (fg.hud_pq.image) to_general(cmd, fg.hud_pq.image);
     for (OutSet& set : fg.sets)
         for (Img& t : set.frame)
             if (t.image) to_general(cmd, t.image);   // (only the multiplier's frames are made: a barrier on no image crashed the driver)
@@ -1163,7 +1178,11 @@ VkImageView smaa_scene_colour(VkCommandBuffer cmd, VkImageView scene, uint32_t w
 int framegen_capped(int framegen, int dlss_most) {
     return framegen >= 2 && dlss_most > 0 ? std::min(framegen, dlss_most + 1) : framegen;
 }
-int framegen_now() { return framegen_capped(opts.framegen, dlss_fg_most()); }
+// (Wonder's own frame generation stands in the place of the Insert menu's row, which stays Off there: nothing is saved into it)
+int framegen_now() {
+    const int wonder = wonder_fg::display_framegen();
+    return wonder ? std::min(wonder, kMaxMult) : framegen_capped(opts.framegen, dlss_fg_most());
+}
 
 FgMaker framegen_maker() {
     // (none recorded for half a second: Frame generation off, or the window's presents without it)
@@ -1186,7 +1205,7 @@ bool framegen_wanted(int menu_value, int allow) {
 
 bool framegen_on() {
     static const int allow = !getenv("RX_VK_FRAMEGEN") || atoi(getenv("RX_VK_FRAMEGEN")) != 0;
-    return framegen_wanted(opts.framegen, allow) && !dev.offscreen && !fg.failed;
+    return (framegen_wanted(opts.framegen, allow) || (allow && wonder_fg::display_framegen())) && !dev.offscreen && !fg.failed;
 }
 
 void framegen_idle(bool recorded) {
@@ -1195,7 +1214,8 @@ void framegen_idle(bool recorded) {
     const bool on = framegen_on();
     // (FSR's own images by this present's own use of them, not by `recorded`: a set the built-in or DLSS-G made leaves them unused)
     const bool fsr_used = std::exchange(fsr_given, false);
-    const Release due = step(counts, {on, on && fsr3fi::frames_wanted(), recorded, fsr_used, fg.w != 0});
+    const Release due = step(counts, {on, on && (fsr3fi::frames_wanted() || wonder_fg::path() == wonder_fg::Path::Fsr), recorded,
+                                    fsr_used, fg.w != 0});
     if (due.fsr) fsr3fi::release();
     if (!due.shared) return;
     {   // (as ensure_size: the display thread done with the sets, then every queue idle)
@@ -1838,6 +1858,131 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
     return count;
 }
 
+/// Wonder's made frames for one of the game's, into set.frame[0..]: from the frame's own depth and motion
+/// (wonder_framegen.cpp), the HUD-less picture for the engine and the UI layer over what it made. crop: the part of the
+/// window's picture presented, as fg.frames[cur] holds it. Returns how many were made; 0 shows the game's frame alone, and
+/// never the built-in blend, which would smear the HUD
+/// `view` (the game's picture, or the HUD-less one) as the present would put it on the HDR10 swapchain, into `into`: the
+/// same pass and the same choices (vk_replay.cpp present_image), so it equals the presented picture where no UI is, with the
+/// menus and the HUD held at the paper white
+bool encode_pq(VkCommandBuffer cmd, VkImageView view, uint32_t sw, uint32_t sh, const int crop[4], const Img& into, uint32_t w,
+               uint32_t h) {
+    const bool scrgb = present_wonder_hdr.load(std::memory_order_relaxed);   // (Wonder's float picture)
+    const int mode = scrgb ? 2 : present_native_pq.load(std::memory_order_relaxed) ? 1 : menu_hdr_running() == 1 ? 0 : 3;
+    full_barrier(cmd);
+    const VkImage out = framegen_hdr(cmd, view, sw, sh, crop, w, h, mode, menu_colour_vision_mode(),
+                                     scrgb ? hdr_scene_now(sw) : HdrScene{});
+    if (!out) return false;
+    const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                        {w, h, 1}};
+    full_barrier(cmd);
+    vkCmdCopyImage(cmd, out, VK_IMAGE_LAYOUT_GENERAL, into.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    full_barrier(cmd);
+    descriptors_disturbed();
+    return true;
+}
+
+int wonder_frames(VkCommandBuffer cmd, OutSet& set, int cur, const int* crop, uint32_t uw, uint32_t uh, uint64_t sequence,
+                  bool blend, int m) {
+    const wonder_fg::Frame& f = wonder_fg::frame();
+    const wonder_fg::Path path = wonder_fg::path();
+    if (f.use == wonder_fg::Use::off || (path != wonder_fg::Path::Fsr && path != wonder_fg::Path::Ngx) || m < 2) return 0;
+    const bool reset = f.use == wonder_fg::Use::reset || !blend;
+    wonder_fg::Layers layers;
+    const VkFormat format = fg.pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
+    const float peak = fg.pq ? (float)std::clamp(opts.hdr_peak, 400, 10000) : 1.0f;
+    if (fg.pq && !encode_pq(cmd, f.hudless_view, f.window_width, f.window_height, crop, fg.hud_pq, uw, uh)) return 0;
+    if (!wonder_fg::make_layers(cmd, f, fg.frames[cur].view, uw, uh, crop, fg.pq ? nullptr : crop,
+                                fg.pq ? fg.hud_pq.view : f.hudless_view, VK_NULL_HANDLE, layers, nullptr, format))
+        return 0;
+    const VkImageCopy copy{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                           {uw, uh, 1}};
+    int count = 0;
+    if (path == wonder_fg::Path::Ngx) {
+        VkImage outs[kMaxMult];
+        VkImageView views[kMaxMult];
+        for (int k = 0; k < m - 1; k++) outs[k] = set.frame[k].image, views[k] = set.frame[k].view;
+        if (!wonder_fg::frame().depth || !dlss_fg_wonder(cmd, f, layers)) return 0;
+        // (the runtime recomposes the UI itself, from the layers, where its preset does)
+        count = dlss_fg_frames(cmd, fg.frames[cur].image, fg.frames[cur].view, uw, uh, m - 1, outs, views, blend, sequence);
+        return reset ? 0 : count;
+    }
+    // AMD's machine-learning generation where its API offers it for this GPU, else the in-tree FSR 3.1
+    const wonder_fg::Caps ml = ffx_fg::caps();
+    if (ml.state == wonder_fg::State::ok && ml.ml) {
+        const auto image = [](VkImage i, VkFormat format, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
+            ffx_fg::Image out;
+            out.image = i, out.format = format, out.width = w, out.height = h, out.usage = usage;
+            return out;
+        };
+        constexpr VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ffx_fg::Inputs in;
+        in.cmd = cmd;
+        in.hudless = image(layers.hud, layers.hud_format, uw, uh, rw);
+        in.present = image(fg.frames[cur].image, format, uw, uh,
+                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        in.depth = image(f.depth, VK_FORMAT_R32_SFLOAT, f.render_width, f.render_height, rw);
+        in.motion = image(f.motion, VK_FORMAT_R16G16_SFLOAT, f.render_width, f.render_height, rw);
+        in.output = image(set.frame[0].image, format, uw, uh, rw);
+        in.hdr = fg.pq;
+        if (fg.pq) in.max_nits = peak;
+        in.render_width = f.render_width, in.render_height = f.render_height;
+        in.display_width = uw, in.display_height = uh;
+        in.jitter_x = f.jitter[0], in.jitter_y = f.jitter[1];
+        in.depth_inverted = f.camera.depth_inverted;
+        in.depth_infinite = !(f.camera.far_z < 1e8f);
+        in.camera_near = f.camera.near_z, in.camera_far = f.camera.far_z, in.fov_y = f.camera.fov_y;
+        std::memcpy(in.camera_position, f.camera.pos, sizeof in.camera_position);
+        std::memcpy(in.camera_up, f.camera.up, sizeof in.camera_up);
+        std::memcpy(in.camera_right, f.camera.right, sizeof in.camera_right);
+        std::memcpy(in.camera_forward, f.camera.fwd, sizeof in.camera_forward);
+        in.frame_ms = f.frame_ms;
+        in.frame_id = sequence;
+        in.reset = reset;
+        full_barrier(cmd);
+        const char* why = nullptr;
+        const bool made = ffx_fg::dispatch(in, &why);
+        full_barrier(cmd);
+        descriptors_disturbed();
+        if (made) {
+            if (reset) return 0;
+            wonder_fg::composite_ui(cmd, layers, set.frame[0].view, uw, uh);
+            static bool told;
+            if (!told) told = true, logf("vk: Wonder FG FSR: AMD ML %s (%ux%u) evaluated", ml.version, uw, uh);
+            return 1;
+        }
+        static int refused;
+        if (refused++ < 4) logf("vk: Wonder FG FSR: AMD ML did not make the frame (%s): the in-tree FSR 3.1", why ? why : "?");
+    }
+    fsr3fi::Inputs in;
+    in.color = layers.hud_view, in.color_image = layers.hud;
+    in.color_format = format;
+    in.scene_only = true;
+    in.native_pq = fg.pq, in.max_luminance = peak;
+    in.width = uw, in.height = uh;
+    in.depth = f.depth_view, in.motion = f.motion_view;
+    in.render_width = f.render_width, in.render_height = f.render_height;
+    in.jitter[0] = f.jitter[0], in.jitter[1] = f.jitter[1];
+    in.camera = f.fsr;
+    in.frame_time_ms = f.frame_ms;
+    in.reset = reset;
+    in.sequence = sequence;
+    fsr_given = true;
+    const float half = 0.5f;
+    if (fsr3fi::generate(cmd, in, &half, 1) != 1) return 0;   // (a reset: its history alone)
+    const VkImage made = fsr3fi::made_image(0);
+    if (!made) return 0;
+    full_barrier(cmd);
+    vkCmdCopyImage(cmd, made, VK_IMAGE_LAYOUT_GENERAL, set.frame[0].image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    full_barrier(cmd);
+    wonder_fg::composite_ui(cmd, layers, set.frame[0].view, uw, uh);
+    static bool told;
+    if (!told) told = true, logf("vk: Wonder FG FSR: FSR 3.1 (%ux%u, depth and motion %ux%u) evaluated", uw, uh, f.render_width,
+                                 f.render_height);
+    return 1;
+}
+
 bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], bool native_pq) {
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     const int x0 = (int)source.x, y0 = (int)source.y, w = (int)source.w, h = (int)source.h;
@@ -1862,7 +2007,8 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // (the multiplier the sets were made for, ensure_size above: the row read again here could be one step up by now, the
     // menu runs on the display thread, and the set's last image would be one that was never made)
     const int cur = fg.cur, prev = cur ^ 1, m = fg.mult;
-    const bool auto_rate = opts.framegen == 1;   // (read once, for the same reason)
+    const bool wonder = wonder_fg::display_framegen() != 0;
+    const bool auto_rate = !wonder && opts.framegen == 1;   // (read once, for the same reason)
     const bool blend = fg.have_prev && !gap;
     set->reflex_id = reflex_frame();   // (NVIDIA Reflex: the game frame this set shows, vk_reflex.cpp)
     set->antilag_id = antilag_frame();   // (AMD Anti-Lag 2: the same, vk_antilag.cpp)
@@ -1872,10 +2018,18 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     const uint32_t qw = (uw + 3) / 4, qh = (uh + 3) / 4, cw = (qw + 3) / 4, ch = (qh + 3) / 4;
     full_barrier(cmd);
     const int32_t pc[4] = {x0, y0, w, h};
-    pass(cmd, fg.copy, {{src, fg.nearest}, {fg.frames[cur].view, VK_NULL_HANDLE}}, uw, uh, pc, sizeof pc);
-    pass(cmd, fg.luma, {{fg.frames[cur].view, fg.nearest}, {fg.lumas[cur].view, VK_NULL_HANDLE}}, qw, qh);
+    if (fg.pq) {
+        // (encoded once, here; if the HDR pass cannot, the frame is left out of the set rather than shown converted)
+        if (!encode_pq(cmd, src, sw, sh, pc, fg.frames[cur], uw, uh)) {
+            const VkClearColorValue black{};
+            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(cmd, fg.frames[cur].image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &range);
+        }
+    } else
+        pass(cmd, fg.copy, {{src, fg.nearest}, {fg.frames[cur].view, VK_NULL_HANDLE}}, uw, uh, pc, sizeof pc);
+    if (!fg.pq) pass(cmd, fg.luma, {{fg.frames[cur].view, fg.nearest}, {fg.lumas[cur].view, VK_NULL_HANDLE}}, qw, qh);
     // (AMD FSR 3.1's source with the HUD marked, when it is asked: read by fsr3fi_frames below)
-    hud_source(cmd, cur, sw, sh, x0, y0, uw, uh, native_pq);
+    if (!wonder) hud_source(cmd, cur, sw, sh, x0, y0, uw, uh, native_pq);
     set->made = 0;
     set->shown = -1;
     set->by_time = false;   // (a reused set: only a fixed multiplier's below sets it)
@@ -1936,7 +2090,11 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // (longshot) NVIDIA DLSS Frame Generation through NGX where it runs and the Frame generation by row asks for it (vk_dlss.cpp):
     // every made frame of the set, from the scene's own depth, motion and camera. A set it does not make goes on below as before
     // (asked every present: turned off, it lets its feature go)
-    if (m > 1) {
+    if (wonder) {
+        const int window_crop[4] = {x0, y0, w, h};
+        set->made = wonder_frames(cmd, *set, cur, window_crop, uw, uh, sequence, blend, m);
+        wonder_fg::made(wonder_fg::path() == wonder_fg::Path::Fsr ? wonder_fg::Fsr : wonder_fg::Dlss, set->made + 1);
+    } else if (m > 1) {
         VkImage outs[kMaxMult];
         VkImageView views[kMaxMult];
         for (int k = 0; k < m - 1; k++) outs[k] = set->frame[k].image, views[k] = set->frame[k].view;
@@ -1945,8 +2103,8 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     FgMaker maker = set->made ? FgMaker::Dlss : FgMaker::None;
     // (longshot) DLSS FG chosen, on a temporal Upscaler, and no picture from it for this set (the game's own menus, movies and
     // loading screens draw no 3D: dlss_fg_holds): the game's frame alone, neither FSR 3.1's frames nor the built-in one's
-    const bool held = set->made == 0 && blend && m > 1 && dlss_fg_holds();
-    if (held) maker = FgMaker::DlssPaused;
+    const bool held = wonder || (set->made == 0 && blend && m > 1 && dlss_fg_holds());
+    if (held && !wonder) maker = FgMaker::DlssPaused;
     // (longshot) Where DLSS-G did not make them, AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h): the set's
     // made frames at k/m, 1/2 at 2x, 1/3 and 2/3 at 3x. Given every present it is asked, with none to make too (nothing to
     // blend from), so the next set has its history; any it does not make stays with the interpolation below
@@ -1995,6 +2153,14 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     fg.recorded = set;
     fg.recorded_at = now;
     return true;
+}
+
+bool framegen_holds_pq(VkImage image) {
+    if (!fg.pq || !image) return false;
+    for (const OutSet& set : fg.sets)
+        for (const Img& i : set.frame)
+            if (i.image == image) return true;
+    return false;
 }
 
 void framegen_queue(uint64_t value) {

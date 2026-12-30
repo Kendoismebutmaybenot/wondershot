@@ -1,0 +1,52 @@
+#version 450
+// Wonder's frame generation (wonder_framegen.cpp): the scene's motion, without the image matching's guesses beside an object
+// whose motion is exact. The matching works in tiles, so a running character's motion spills onto the scenery next to it, and
+// a made frame then tears that scenery along with the character. There the camera's motion is right.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D motion;
+layout(set = 0, binding = 1) uniform sampler2D exact;   // (1: a mesh's own motion, wonder_motion.frag)
+layout(set = 0, binding = 2) uniform sampler2D scene;   // (its depth)
+layout(set = 0, binding = 3, rg16f) uniform writeonly image2D result;
+
+layout(push_constant, row_major) uniform Push {
+    mat4 reproject;   // (clip now to clip before)
+    vec2 jitter;
+    uvec2 size;
+    uint minus_w;     // (clip z from -w, not 0)
+    uint near_one;    // (the scene's depth is 1 at the near plane)
+} pc;
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(uvec2(at), pc.size))) return;
+    vec2 mv = texelFetch(motion, at, 0).rg;
+    if (texelFetch(exact, at, 0).r < 0.5) {
+        const ivec2 way[8] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
+        const int far[4] = int[](4, 12, 24, 40);
+        ivec2 nearest = at;
+        int sides = 0, seen = 0;   // (the ways with an object's pixel within 24, and within 40)
+        for (int r = 0; r < 4; r++)
+            for (int i = 0; i < 8; i++) {
+                if ((seen & 1 << i) != 0) continue;
+                const ivec2 to = clamp(at + way[i] * far[r], ivec2(0), ivec2(pc.size) - 1);
+                if (texelFetch(exact, to, 0).r < 0.5) continue;
+                if (seen == 0) nearest = to;
+                seen |= 1 << i;
+                if (r < 3) sides++;
+            }
+        const float z = texelFetch(scene, at, 0).r, there = texelFetch(scene, nearest, 0).r;
+        const bool behind = pc.near_one != 0u ? z < there : z > there;
+        if (sides >= 6 && !behind) {
+            // (a part of the object that has no motion of its own, such as eyebrows: it goes where the face around it goes)
+            mv = texelFetch(motion, nearest, 0).rg;
+        } else if (seen != 0) {
+            const vec2 size = vec2(pc.size), uv = (vec2(at) + 0.5 - pc.jitter) / size;
+            const vec4 clip = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, pc.minus_w != 0u ? z * 2.0 - 1.0 : z, 1.0);
+            const vec4 before = pc.reproject * clip;
+            if (before.w > 0.0001) mv = (before.xy / before.w - clip.xy) * vec2(0.5, -0.5) * size;
+        }
+    }
+    imageStore(result, at, vec4(mv, 0.0, 0.0));
+}

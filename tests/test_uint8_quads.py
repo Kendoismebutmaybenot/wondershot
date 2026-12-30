@@ -54,6 +54,9 @@ struct DrawArgs {
     int itype = 0, prim = NVN_DRAW_PRIMITIVE_QUADS, count = 0, first = 0, instances = 1, base_vertex = 0, base_instance = 0;
     uint64_t ibuf = 0x1000;
 };
+// (Wonder frame generation's second turn of a draw: none here)
+struct { template <class... T> void indexed(T...) {} template <class... T> void plain(T...) {}
+         template <class... T> void indirect(T...) {} } again;
 void draw(const DrawArgs& d) {
     VkCommandBuffer cmd = 0;
 @BLOCK@

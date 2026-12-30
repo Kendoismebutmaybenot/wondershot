@@ -44,7 +44,10 @@ def main():
         structs = header[header.index("struct HdrScene {"):header.index("VkImage framegen_hdr(")] + structs
         assert ", false, 0)" in template
         template = template.replace(", false, 0)", ", false, 0, {})")
-    fixture = template.replace("/* ACTUAL_STATE */", structs).replace("/* ACTUAL_FUNCTIONS */", functions)
+    fixture = template.replace("/* ACTUAL_STATE */", structs).replace("/* ACTUAL_FUNCTIONS */", "namespace wonder_fg { enum class Path { None, Streamline, Ngx, Fsr }; enum Engine { Off, Dlss, Fsr };\n"
+        "inline int display_framegen() { return 0; } inline Path path() { return Path::None; } inline void made(Engine, int) {} }\n"
+        "template <class... T> int wonder_frames(T&&...) { return 0; }\n"
+        "template <class... T> bool encode_pq(T&&...) { return false; }   // (Wonder frame generation in HDR: never here)\n" + functions)
     with tempfile.TemporaryDirectory(prefix="present-source-crop-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")

@@ -470,6 +470,11 @@ class Builder(QWidget):
         self.dlssd.clicked.connect(self.set_dlssd)
         compiler.addWidget(self.dlssd)
         label(compiler, "NVIDIA's denoiser for the ray traced light. Needs DLSS: checking it checks DLSS too.", "soft", True)
+        self.dlssg = QCheckBox("NVIDIA DLSS Frame Generation (optional)")
+        self.dlssg.setChecked(saved.get("dlssg310916") is True and self.dlss.isChecked())
+        self.dlssg.clicked.connect(self.set_dlssg)
+        compiler.addWidget(self.dlssg)
+        label(compiler, "For GeForce RTX 40 or newer. Needs DLSS: checking it checks DLSS too.", "soft", True)
         self.fsr4 = QCheckBox("AMD FSR 4 Super Resolution")
         self.fsr4.setChecked(saved.get("fsr4") is True)
         self.fsr4.clicked.connect(self.set_dlss)
@@ -812,7 +817,7 @@ class Builder(QWidget):
     def update_plan(self, target):
         return dict(version=target, old=self.read_stamp().get("version"), out=str(self.folder), game=self.game,
                     mode=self.files_choice(), work=str(self.work()), dlss=self.dlss.isChecked(), fsr4=self.fsr4.isChecked(), jobs=self.args.jobs,
-                    dlssd=self.dlssd.isChecked())
+                    dlssd=self.dlssd.isChecked(), dlssg=self.dlssg.isChecked())
 
     def refresh_updates(self, installed, version):
         target = self.found[1][0] if self.found else self.version
@@ -961,9 +966,15 @@ class Builder(QWidget):
             self.dlss.setChecked(True)
         self.set_dlss()
 
+    def set_dlssg(self):
+        if self.dlssg.isChecked():
+            self.dlss.setChecked(True)
+        self.set_dlss()
+
     def clicked_dlss(self):
         if not self.dlss.isChecked():
             self.dlssd.setChecked(False)
+            self.dlssg.setChecked(False)
         self.set_dlss()
 
     def set_dlss(self):
@@ -976,7 +987,8 @@ class Builder(QWidget):
             self.config.mkdir(mode=0o700, parents=True, exist_ok=True)
             data = dict(game=self.game, out=str(self.folder), copy=self.modes.checkedId() == 1,
                         files=self.picked, portable=self.portable.isChecked(), dlss310916=self.dlss.isChecked(),
-                        fsr4=self.fsr4.isChecked(), dlssd310916=self.dlssd.isChecked())
+                        fsr4=self.fsr4.isChecked(), dlssd310916=self.dlssd.isChecked(),
+                        dlssg310916=self.dlssg.isChecked())
             temp = self.settings.with_suffix(".tmp")
             temp.write_text(json.dumps(data), encoding="utf-8")
             temp.replace(self.settings)
@@ -1057,6 +1069,8 @@ class Builder(QWidget):
         changed = bool((stamp.get("dlss") == "1") != self.dlss.isChecked()
                        or (stamp.get("fsr4") == "1") != self.fsr4.isChecked()
                        or self.fsr4.isChecked() and not (self.folder / "amd_fidelityfx_upscaler_vk.so").is_file()
+                       or (stamp.get("dlssg") == "1") != self.dlssg.isChecked()
+                       or self.dlssg.isChecked() and not (self.folder / "ngx/libnvidia-ngx-dlssg.so.310.9.16").is_file()
                        or files and files != self.files_choice()
                        or self.valid and source and source.resolve() != Path(self.game).resolve())
         rr_differs = ((stamp.get("dlssd") == "1") != self.dlssd.isChecked()
@@ -1224,6 +1238,7 @@ class Builder(QWidget):
         self.execute(["--game", self.game, "--out", str(self.folder), "--work", str(self.work()),
                       "--jobs", str(self.args.jobs), "--game-files", self.files_choice()] +
                      (["--accept-nvidia-license"] + rr if self.dlss.isChecked() else []) +
+                     (["--frame-generation"] if self.dlss.isChecked() and self.dlssg.isChecked() else []) +
                      (["--enable-linux-fsr4"] if self.fsr4.isChecked() else []), False)
 
     def execute(self, args, checking):

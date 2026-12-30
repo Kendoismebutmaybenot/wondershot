@@ -3,7 +3,8 @@
 
     python -I nx2/make_wonder.py --check --game <.nup or folder>
     python -I nx2/make_wonder.py --game <.nup or folder> --out <folder> [--work <folder>] [--tools <folder>] [--jobs <n>]
-                                 [--game-files link|copy|direct] [--accept-nvidia-license [--ray-reconstruction]] [--accept-intel-license (Windows)] [--accept-amd-license (Windows) | --enable-linux-fsr4 (Linux)]
+                                 [--game-files link|copy|direct] [--accept-nvidia-license [--ray-reconstruction] [--frame-generation]] [--accept-intel-license (Windows)]
+                                 [--accept-amd-license [--fsr-frame-generation] (Windows) | --enable-linux-fsr4 (Linux)]
     ... --ray-reconstruction-only --out <folder> [--accept-nvidia-license --ray-reconstruction]   (add or remove it; no compile)
     python -I nx2/make_wonder.py --check-update                      (is there a newer Wondershot release on GitHub?)
     python -I nx2/make_wonder.py --update-builder <tag>              (install and report the new Builder app's path)
@@ -1175,13 +1176,15 @@ def place_ray_reconstruction(out, runtime):
         os.replace(target + ".part", target)
 
 
-def stamp_ray_reconstruction(out, installed):
-    """wondershot_version.txt's dlssd=1 line added or taken out; the other lines as they were"""
+def stamp_option(out, option, installed):
+    """One of wondershot_version.txt's option lines (dlssd=1, dlssg=1, fsrfg=1) added or taken out, after the line of what
+    it belongs to; the other lines as they were"""
     path = os.path.join(out, "wondershot_version.txt")
     with open(path, encoding="utf-8", newline="") as f:
-        lines = [line for line in f.read().splitlines() if line != "dlssd=1"]
+        lines = [line for line in f.read().splitlines() if line != option]
     if installed:
-        lines.insert(lines.index("dlss=1") + 1 if "dlss=1" in lines else len(lines), "dlssd=1")
+        owner = "fsr4=1" if option == "fsrfg=1" else "dlss=1"
+        lines.insert(lines.index(owner) + 1 if owner in lines else len(lines), option)
     with open(path + ".part", "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
     os.replace(path + ".part", path)
@@ -1197,9 +1200,139 @@ def set_ray_reconstruction(tools, out, want):
             return False
     try:
         place_ray_reconstruction(out, runtime)
-        stamp_ray_reconstruction(out, want)
+        stamp_option(out, "dlssd=1", want)
     except OSError as exc:
         say("DLSS Ray Reconstruction could not be changed (%s). Close the game and try again." % exc)
+        return False
+    return True
+
+
+# ---- frame generation: NVIDIA's (DLSS), AMD's machine-learning one. The game's own FSR 3.1 one needs no file ----
+
+def fetch_module(tools):
+    sys.path.insert(0, os.path.join(tools, "scripts"))
+    import fetch
+    return fetch
+
+
+def dlssg_name():
+    return "libnvidia-ngx-dlssg.so.310.9.16"   # (Linux; Windows takes its copy from Streamline's release)
+
+
+def provision_frame_generation(tools):
+    """DLSS Frame Generation's files and NVIDIA's licences into the Builder's cache, only when the player asked for it beside
+    DLSS: on Windows NVIDIA's Streamline (its headers for the build, its libraries for the game, about 12 MB), on Linux the
+    runtime from the DLSS repository. Returns the cache's folder, or "" when they could not be had: the game is built without."""
+    fetch = fetch_module(tools)
+    stage("tools", "Checking NVIDIA DLSS Frame Generation")
+    try:
+        if not LINUX:
+            folder = dlss_cache("streamline-" + fetch.STREAMLINE_TAG, "windows")
+            fetch.STREAMLINE.fetch(folder, say=say)
+            return folder
+        folder = dlss_cache(fetch.DLSS_COMMIT, "linux")
+        path, digest = fetch.DLSS.platforms["linux"]["framegen"]
+        files = [(p, d, rel) for p, d, rel in fetch.DLSS.files("linux", runtime=False) if p == "LICENSE.txt"]
+        fetch.DLSS.download(files + [(path, digest, fetch.DLSS.destination(path))], folder, say=say)
+        return folder
+    except (OSError, ValueError) as exc:
+        say("DLSS Frame Generation was not installed: it could not be downloaded (%s). Everything else is as chosen; "
+            "try again when you are online." % exc)
+        return ""
+
+
+def frame_generation_installed(tools, out):
+    """Whether the game folder holds DLSS Frame Generation's runtime, each file the pinned one"""
+    fetch = fetch_module(tools)
+    if not LINUX:
+        return fetch.STREAMLINE.installed(out)
+    path = os.path.join(out, "ngx", dlssg_name())
+    return os.path.isfile(path) and fetch.sha256(path) == fetch.DLSS.platforms["linux"]["framegen"][1]
+
+
+def place_frame_generation(tools, out, cache):
+    """The game folder's DLSS Frame Generation runtime made to match the choice: None (not chosen) removes it, "" (chosen,
+    not downloaded) leaves what is there, the cache's folder is copied from."""
+    if cache == "":
+        return
+    folder = os.path.join(out, "ngx")
+    target = os.path.join(folder, dlssg_name() if LINUX else "streamline")
+    if cache is None and not os.path.exists(target):
+        return
+    fetch = fetch_module(tools)
+    if LINUX:
+        if cache is None:
+            remove_file(target)
+            return
+        os.makedirs(folder, exist_ok=True)
+        shutil.copy2(os.path.join(cache, "LICENSE.txt"), folder)
+        fetch.copy_if_changed(os.path.join(cache, "runtime", dlssg_name()), target)
+    elif cache is None:
+        for _, name in fetch.STREAMLINE.runtime_files():
+            remove_file(os.path.join(target, name))
+        try:
+            os.rmdir(target)   # (stays when the player put something else there)
+        except OSError:
+            pass
+    else:
+        fetch.STREAMLINE.install(cache, out)
+
+
+def provision_fsr_frame_generation(tools):
+    """AMD's frame generation DLL (about 37 MB) and licence into the Builder's cache, only when asked beside FSR 4. Returns the
+    cache's folder, or "" when it could not be had: the game is built without (its own FSR 3.1 frame generation remains)."""
+    fetch = fetch_module(tools)
+    folder = os.path.join(os.path.abspath(os.environ["LOCALAPPDATA"]), "WondershotBuilder", "ffx-fg", fetch.FSR_COMMIT)
+    stage("tools", "Checking AMD FSR Frame Generation")
+    try:
+        fetch.FSR_FG.fetch(folder, say=say)
+    except (OSError, ValueError) as exc:
+        say("AMD FSR Frame Generation was not installed: it could not be downloaded (%s). Everything else is as chosen; "
+            "try again when you are online." % exc)
+        return ""
+    return folder
+
+
+def fsr_frame_generation_installed(tools, out):
+    return fetch_module(tools).FSR_FG.complete(os.path.join(out, "ngx", "fsr"))
+
+
+def place_fsr_frame_generation(tools, out, cache):
+    """As place_frame_generation, for AMD's DLL in ngx/fsr"""
+    if cache == "":
+        return
+    folder = os.path.join(out, "ngx", "fsr")
+    if cache is None and not os.path.isdir(folder):
+        return
+    fetch = fetch_module(tools)
+    if cache is None:
+        for _, _, name in fetch.FSR_FG.files:
+            remove_file(os.path.join(folder, name))
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
+        return
+    os.makedirs(folder, exist_ok=True)
+    for _, digest, name in fetch.FSR_FG.files:
+        fetch.copy_if_changed(os.path.join(cache, name), os.path.join(folder, name), digest)
+
+
+def set_option(tools, out, option, want):
+    """A file-only option of a built game added or taken out, with its stamp line (dlssg=1 on Linux, fsrfg=1; on Windows
+    dlssg=1 is only ever taken out this way, adding it compiles). False when nothing was changed."""
+    provision, place = ((provision_frame_generation, place_frame_generation) if option == "dlssg=1"
+                        else (provision_fsr_frame_generation, place_fsr_frame_generation))
+    cache = None
+    if want:
+        cache = provision(tools)
+        if not cache:
+            return False
+    try:
+        place(tools, out, cache)
+        stamp_option(out, option, want)
+    except OSError as exc:
+        say("Frame generation's files could not be changed (%s). Close the game and try again." % exc)
         return False
     return True
 
@@ -1312,7 +1445,7 @@ def install_fsr4(runtime, out):
 
 
 def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xess=False, *, private_copy=False,
-          ray_reconstruction=False):
+          ray_reconstruction=False, frame_generation=False, fsr_frame_generation=False):
     t0 = time.time()
     GAME_PATH[0] = game
     stage("tools", "Getting the build tools")
@@ -1321,6 +1454,8 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xe
     runtime = provision_fsr4(tools, out) if fsr4 else None
     sdk = provision_dlss(tools) if dlss else None
     rr = provision_ray_reconstruction(tools) if sdk and ray_reconstruction else None
+    fg = provision_frame_generation(tools) if sdk and frame_generation else None
+    fsr_fg = provision_fsr_frame_generation(tools) if fsr4 and fsr_frame_generation and not LINUX else None
     progress("tools", 1.0)
 
     direct = None
@@ -1387,6 +1522,9 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xe
     env["LONGSHOT_FSR"] = "1" if fsr4 else "0"
     if sdk:
         env["LONGSHOT_NGX_SDK"] = sdk
+    env.pop("LONGSHOT_STREAMLINE", None)
+    if fg and not LINUX:
+        env["LONGSHOT_STREAMLINE"] = fg
     env["A64_HOT_FUNCS"] = hot_list(os.environ)
     env["A64_HOT_CHUNK"] = "1"   # (the listed functions in code_hot.c, which split_hot.py cuts into the pieces built at -O2)
     print("the hot list: %s" % (env["A64_HOT_FUNCS"] or "none"), flush=True)
@@ -1420,7 +1558,7 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xe
         if layered and files != "copy":
             stage("layer", "Putting the Switch 2 Edition's files over your romfs")
             layer_romfs(os.path.join(out, "romfs"), romfs, dlc, link=files != "copy", share_private=share_private)
-        assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk, rr)
+        assemble(out, work, tools, dlc, romfs, exefs, files, layered, direct, sdk, rr, fg, fsr_fg)
         if direct:
             direct.nup.f.close()  # The remaining steps open the finished indexes themselves.
         if LINUX and runtime:
@@ -1434,7 +1572,9 @@ def build(game, out, work, tools, jobs, files="link", dlss=False, fsr4=False, xe
         if intel_runtime:
             install_xess(intel_runtime, out)
         write_stamp(out, tools, files, layered, direct, sdk, fsr4, xess,
-                    rr is not None and os.path.isfile(os.path.join(out, "ngx", ray_reconstruction_name())))
+                    rr is not None and os.path.isfile(os.path.join(out, "ngx", ray_reconstruction_name())),
+                    bool(fg) and frame_generation_installed(tools, out),
+                    bool(fsr_fg) and fsr_frame_generation_installed(tools, out))
     if prepare_title is None:
         stage("finish", "All set")
         say("@@progress", "1")
@@ -1991,7 +2131,7 @@ def copy_renhdrum(out, tools, build_dir):
 
 
 def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, direct=None, builder_sdk=None,
-             ray_reconstruction=None):
+             ray_reconstruction=None, frame_generation=None, fsr_frame_generation=None):
     os.makedirs(out, exist_ok=True)
     build_dir = os.path.join(work, "sa", "build")
     image = os.path.join(work, "sa", "image", "image.bin")
@@ -2025,6 +2165,8 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
         for path in (runtime, os.path.join(sdk, "LICENSE.txt")):
             shutil.copy2(path, folder)
     place_ray_reconstruction(out, ray_reconstruction)
+    place_frame_generation(tools, out, frame_generation)
+    place_fsr_frame_generation(tools, out, fsr_frame_generation)
     # Prefer the Builder's matching library over a stale copy in the compilation workspace.
     copy_renhdrum(out, tools, build_dir)
     # the game's files: read where they are (a junction), or already copied into the folder (files == "copy")
@@ -2074,7 +2216,8 @@ def assemble(out, work, tools, dlc, romfs, exefs, files="link", layered=False, d
         os.makedirs(os.path.join(out, folder), exist_ok=True)
 
 
-def write_stamp(out, tools, files, layered, direct, builder_sdk, fsr4=False, xess=False, ray_reconstruction=False):
+def write_stamp(out, tools, files, layered, direct, builder_sdk, fsr4=False, xess=False, ray_reconstruction=False,
+                frame_generation=False, fsr_frame_generation=False):
     """What the builder app reads to say this folder is Wondershot, which release built it, and which game to build again from.
     Written last, once the whole build went through: a build that stops keeps the release it had (and is offered again)."""
     # One local release identity for the native title and the installed-build marker.
@@ -2093,8 +2236,12 @@ def write_stamp(out, tools, files, layered, direct, builder_sdk, fsr4=False, xes
             f.write("dlss=1\n")
         if ray_reconstruction:
             f.write("dlssd=1\n")
+        if frame_generation:
+            f.write("dlssg=1\n")
         if fsr4:
             f.write("fsr4=1\n")
+        if fsr_frame_generation:
+            f.write("fsrfg=1\n")
         if xess:
             f.write("xess=1\n")
         if layered:
@@ -2527,7 +2674,8 @@ def launcher_archive(out, game, *, play=False):
         raise
 
 
-def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False, xess=False, ray_reconstruction=False):
+def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False, xess=False, ray_reconstruction=False,
+            frame_generation=False, fsr_frame_generation=False):
     """Rebuild from the indexed archive, or the private copy of a folder or legacy dump."""
     from pathlib import Path
 
@@ -2566,8 +2714,21 @@ def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False, xess=False, ra
             if (("dlssd=1" in stamp) != want
                     or want and not os.path.isfile(os.path.join(out, "ngx", ray_reconstruction_name()))):
                 set_ray_reconstruction(tools, out, want)
-            say("progress 1 Already built")
-            return
+            # (AMD's frame generation is one DLL; DLSS's is files too, except that a Windows game without it has to be
+            # compiled with Streamline, so it goes on to the build below once the files are had)
+            want = fsr4 and fsr_frame_generation and not LINUX
+            if ("fsrfg=1" in stamp) != want or want and not fsr_frame_generation_installed(tools, out):
+                set_option(tools, out, "fsrfg=1", want)
+            want = dlss and frame_generation
+            compile_it = want and not LINUX and "dlssg=1" not in stamp and bool(provision_frame_generation(tools))
+            if not compile_it:
+                if ("dlssg=1" in stamp) != want:
+                    if LINUX or not want:
+                        set_option(tools, out, "dlssg=1", want)
+                elif want and not frame_generation_installed(tools, out):
+                    set_option(tools, out, "dlssg=1", True)
+                say("progress 1 Already built")
+                return
     marker.unlink(missing_ok=True)
     files = "copy"
     if game:
@@ -2618,7 +2779,8 @@ def prepare(game, out, work, tools, jobs, dlss=False, fsr4=False, xess=False, ra
         fail("The cached game files are missing. Pick your original dump again.")
     build(str(saved), out, work, tools, jobs, files=files, dlss=dlss, fsr4=fsr4, xess=xess,
           private_copy=files == "copy" and within(saved, work) and unredirected(saved)
-          and dedicated, ray_reconstruction=ray_reconstruction)
+          and dedicated, ray_reconstruction=ray_reconstruction, frame_generation=frame_generation,
+          fsr_frame_generation=fsr_frame_generation)
     for path, value in ((source_file, "direct" if files == "direct" else saved.name), (marker, version)):
         pending = path.with_suffix(".part")
         pending.write_text(value + "\n", encoding="utf-8")
@@ -2696,6 +2858,12 @@ def main():
     ap.add_argument("--accept-nvidia-license", action="store_true", help="Accept the NVIDIA RTX SDK licence and enable DLSS")
     ap.add_argument("--ray-reconstruction", action="store_true",
                     help="With --accept-nvidia-license: install NVIDIA's DLSS Ray Reconstruction too (about 48 MB)")
+    ap.add_argument("--frame-generation", action="store_true",
+                    help="With --accept-nvidia-license: build in NVIDIA's DLSS Frame Generation and install its runtime "
+                         "(Streamline on Windows, about 12 MB)")
+    ap.add_argument("--fsr-frame-generation", action="store_true",
+                    help="With --accept-amd-license (Windows): install AMD's machine-learning frame generation DLL too "
+                         "(about 37 MB; Radeon RX 9000 on Windows 11. Other GPUs have FSR 3.1's without it)")
     mode.add_argument("--ray-reconstruction-only", action="store_true",
                       help="Add (with --ray-reconstruction) or remove Ray Reconstruction in a game built with DLSS; "
                            "nothing is compiled")
@@ -2753,6 +2921,8 @@ def main():
         fail("--enable-linux-fsr4 is for the Linux Builder.")
     fsr4 = a.accept_amd_license or a.enable_linux_fsr4
     rr = a.ray_reconstruction and a.accept_nvidia_license
+    fg = a.frame_generation and a.accept_nvidia_license
+    fsr_fg = a.fsr_frame_generation and a.accept_amd_license and not LINUX
     if a.ray_reconstruction_only:
         if not a.out or not playable(a.out):
             fail("--ray-reconstruction-only needs --out: a folder Wondershot was built into.")
@@ -2773,7 +2943,7 @@ def main():
             fail("--prepare requires --out.")
         prepare(a.game, os.path.abspath(a.out), os.path.abspath(work), os.path.abspath(tools),
                 a.jobs or min(4, os.cpu_count() or 1), dlss=a.accept_nvidia_license, fsr4=fsr4, xess=a.accept_intel_license,
-                ray_reconstruction=rr)
+                ray_reconstruction=rr, frame_generation=fg, fsr_frame_generation=fsr_fg)
         return 0
     if os.environ.get("RECOMPLAUNCHER") == "1" and (a.check_update or a.update_builder or a.update_to):
         fail("RecompLauncher manages updates for this installation.")
@@ -2821,13 +2991,17 @@ def main():
             build_args.append("--accept-nvidia-license")
         if rr:
             build_args.append("--ray-reconstruction")
+        if fg:
+            build_args.append("--frame-generation")
+        if fsr_fg:
+            build_args.append("--fsr-frame-generation")
         if fsr4:
             build_args.append("--enable-linux-fsr4" if LINUX else "--accept-amd-license")
         if a.portable is not None:
             build_args.append("--portable" if a.portable else "--no-portable")
         return hand_off(tools, a.update_to, build_args)
     build(game, out, work, tools, jobs, a.game_files, a.accept_nvidia_license, fsr4, a.accept_intel_license,
-          ray_reconstruction=rr)
+          ray_reconstruction=rr, frame_generation=fg, fsr_frame_generation=fsr_fg)
     keep_alpha62_marker(out, a.portable)
     return 0
 

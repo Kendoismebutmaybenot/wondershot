@@ -18,7 +18,6 @@ python -I -B tests/test_pipeline_share.py [--cxx g++]
 """
 import argparse
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -415,7 +414,10 @@ def check_drawn_only():
     users = [m.start() for m in re.finditer(r"(?<![\w:*])graphics_pipeline\(", draw)]
     users = [u for u in users if draw[max(0, u - 12):u] != "PipeEntry* " and not draw[max(0, u - 11):u].endswith("PipeEntry* ")]
     d = body_of(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
-    assert len(users) == 1 and d.count("graphics_pipeline(") == 1, "graphics_pipeline() is reached from outside draw()"
+    # (and once more in it, for Wonder frame generation's coverage draw of a UI draw, which is kept off the list)
+    assert len(users) == 2 and d.count("graphics_pipeline(") == 2, "graphics_pipeline() is reached from outside draw()"
+    assert re.search(r"fg_mask_lookup = true;\s*PipeEntry\* me = graphics_pipeline\(", d) and \
+        "fg_mask_lookup ? nullptr : color_types" in gp, "the frame generation coverage pipeline is written to the list"
     for fn in ("void precompile_run(", "void state_list_prepare("):
         if fn in draw:
             b = body_of(draw, fn)

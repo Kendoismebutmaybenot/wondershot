@@ -367,6 +367,8 @@ inline uint64_t now_ns() {
 }
 /// (set by vk_replay.cpp: the recorder thread's name and priority, which need windows.h)
 inline void (*g_thread_start_hook)() = nullptr;
+/// (set by vk_replay.cpp: the host's queued log lines written out, before a process that ends here)
+inline void (*g_log_flush)() = nullptr;
 #ifdef RX_REC_TEST_HOOKS
 inline void (*g_test_idle_locked)() = nullptr;   // (tests: called in idle() with sleep_mu held)
 inline void (*g_test_idle_waiting)() = nullptr;   // (tests, RX_VK_RECORDER_IDLE=wait: called in idle() with sleeping set, before the wait)
@@ -376,6 +378,7 @@ inline void (*g_test_producer_waits)() = nullptr;   // (tests: called in wait_id
 /// vk_replay.cpp's replay_fatal does (exit code 3). Never swallowed: a packet not run is a command lost
 [[noreturn]] inline void recorder_fatal(const char* why) {
     ::mkwvk::logf("vk: FATAL: RX_VK_RECORDER=thread: the recorder thread: %s", why);
+    if (g_log_flush) g_log_flush();   // (or the reason is lost with the queue)
     std::fprintf(stderr, "vk: FATAL: RX_VK_RECORDER=thread: the recorder thread: %s\n", why);
     std::fflush(stderr);
     std::_Exit(3);

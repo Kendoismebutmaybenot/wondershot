@@ -203,6 +203,8 @@ sealed class PlayFlow
         if (stamp.GetValueOrDefault("dlssd") == "1") args.Add("--ray-reconstruction");
         if (stamp.GetValueOrDefault("xess") == "1") args.Add("--accept-intel-license");
         if (stamp.GetValueOrDefault("fsr4") == "1") args.Add("--accept-amd-license");
+        if (stamp.GetValueOrDefault("dlssg") == "1") args.Add("--frame-generation");
+        if (stamp.GetValueOrDefault("fsrfg") == "1") args.Add("--fsr-frame-generation");
         var target = Target(tools!, sourceTag);
         if (sourceTag == target && sourceUrl != null) args.AddRange(["--update-to", sourceTag, "--update-url", sourceUrl]);
         Step("Updating your game…");

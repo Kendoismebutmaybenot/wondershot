@@ -28,7 +28,7 @@ sealed class Step : INotifyPropertyChanged
 
 public partial class MainWindow : Window
 {
-    sealed record Settings(string? Game, string? Out, bool Copy = false, bool PortableWorkspace = true, string? Files = null, bool Dlss310916 = false, bool Fsr4Sdk240 = false, bool XessSdk20268 = false, bool Dlssd310916 = false);
+    sealed record Settings(string? Game, string? Out, bool Copy = false, bool PortableWorkspace = true, string? Files = null, bool Dlss310916 = false, bool Fsr4Sdk240 = false, bool XessSdk20268 = false, bool Dlssd310916 = false, bool Dlssg21416 = false, bool FsrFg240 = false);
     string? pickedFiles;   // the game-files card the player clicked; null: the install's own choice, else the .nup in place
 
     const string WorkspaceDirectory = "build-workspace";
@@ -92,7 +92,9 @@ public partial class MainWindow : Window
                 PortableWorkspace.IsChecked = s.PortableWorkspace;
                 Dlss.IsChecked = s.Dlss310916;
                 Dlssd.IsChecked = s.Dlss310916 && s.Dlssd310916;
+                Dlssg.IsChecked = s.Dlss310916 && s.Dlssg21416;
                 Fsr4.IsChecked = s.Fsr4Sdk240;
+                FsrFg.IsChecked = s.Fsr4Sdk240 && s.FsrFg240;
                 Xess.IsChecked = s.XessSdk20268;
 
                 if (!string.IsNullOrWhiteSpace(s.Game) && (Directory.Exists(s.Game) || File.Exists(s.Game))) game = s.Game;
@@ -539,7 +541,8 @@ public partial class MainWindow : Window
         try
         {
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new Settings(
-                game, outDir, FilesCopy.IsChecked == true, PortableWorkspace.IsChecked == true, pickedFiles, Dlss.IsChecked == true, Fsr4.IsChecked == true, Xess.IsChecked == true, Dlssd.IsChecked == true)));
+                game, outDir, FilesCopy.IsChecked == true, PortableWorkspace.IsChecked == true, pickedFiles, Dlss.IsChecked == true, Fsr4.IsChecked == true, Xess.IsChecked == true, Dlssd.IsChecked == true,
+                Dlssg.IsChecked == true, FsrFg.IsChecked == true)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
@@ -647,10 +650,36 @@ public partial class MainWindow : Window
         catch (Win32Exception) { Prompt.Show(this, url); }
     }
 
-    // (Ray Reconstruction needs DLSS: checking it checks DLSS, whose text beside it is the licence accepted)
+    void OpenStreamlineLicense(object sender, RoutedEventArgs e)
+    {
+        const string url = "https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/license.txt";
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Win32Exception) { Prompt.Show(this, url); }
+    }
+
+    // (Ray Reconstruction and Frame Generation need DLSS: checking one checks DLSS, whose text beside it is the licence
+    // accepted; AMD's frame generation DLL goes with FSR 4 the same way, under the same licence)
+    void Dlssg_Click(object sender, RoutedEventArgs e)
+    {
+        if (Dlssg.IsChecked == true) Dlss.IsChecked = true;
+        UpscalerKit_Click(sender, e);
+    }
+
+    void Fsr4_Click(object sender, RoutedEventArgs e)
+    {
+        if (Fsr4.IsChecked != true) FsrFg.IsChecked = false;
+        UpscalerKit_Click(sender, e);
+    }
+
+    void FsrFg_Click(object sender, RoutedEventArgs e)
+    {
+        if (FsrFg.IsChecked == true) Fsr4.IsChecked = true;
+        UpscalerKit_Click(sender, e);
+    }
+
     void Dlss_Click(object sender, RoutedEventArgs e)
     {
-        if (Dlss.IsChecked != true) Dlssd.IsChecked = false;
+        if (Dlss.IsChecked != true) Dlssd.IsChecked = Dlssg.IsChecked = false;
         UpscalerKit_Click(sender, e);
     }
 
@@ -698,6 +727,8 @@ public partial class MainWindow : Window
         if (Dlss.IsChecked == true && Dlssd.IsChecked == true) args.Add("--ray-reconstruction");
         if (Xess.IsChecked == true) args.Add("--accept-intel-license");
         if (Fsr4.IsChecked == true) args.Add("--accept-amd-license");
+        if (Dlss.IsChecked == true && Dlssg.IsChecked == true) args.Add("--frame-generation");
+        if (Fsr4.IsChecked == true && FsrFg.IsChecked == true) args.Add("--fsr-frame-generation");
         args.AddRange(extra);
         Run(args, work);
     }
@@ -951,6 +982,12 @@ public partial class MainWindow : Window
                           || Fsr4.IsChecked == true && (!File.Exists(Path.Combine(outDir, "amd_fidelityfx_loader_vk.dll"))
                               || !File.Exists(Path.Combine(outDir, "amd_fidelityfx_upscaler_vk.dll"))
                               || !File.Exists(Path.Combine(outDir, "LICENSE-AMD-FSR-SDK.md")))
+                          || (stamp.GetValueOrDefault("dlssg") == "1") != (Dlssg.IsChecked == true)
+                          || Dlssg.IsChecked == true && (!File.Exists(Path.Combine(outDir, "ngx", "streamline", "sl.interposer.dll"))
+                              || !File.Exists(Path.Combine(outDir, "ngx", "streamline", "nvngx_dlssg.dll")))
+                          || (stamp.GetValueOrDefault("fsrfg") == "1") != (FsrFg.IsChecked == true)
+                          || FsrFg.IsChecked == true
+                              && !File.Exists(Path.Combine(outDir, "ngx", "fsr", "amd_fidelityfx_framegeneration_vk.dll"))
                           || (stamp.GetValueOrDefault("files") is { Length: > 0 } files && files != FilesChoice())
                           || (gameOk && game != null && StampGame(outDir, stamp) is { } from && !SamePath(from, game)));
         var rrDiffers = stamp != null && !outdated

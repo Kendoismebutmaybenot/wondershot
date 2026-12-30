@@ -38,7 +38,7 @@ def main():
                   "bool framegen_wanted(", "bool framegen_on()"]
     functions = "\n".join(function(source, x) for x in signatures if x in source)
     template = (ROOT / "tests/framegen_resources_test.cpp").read_text(encoding="utf-8")
-    fixture = template.replace("/* ACTUAL_STRUCTS */", structs).replace("/* ACTUAL_FUNCTIONS */", functions)
+    fixture = template.replace("/* ACTUAL_STRUCTS */", "namespace wonder_fg { inline int display_framegen() { return 0; } }\n" + structs).replace("/* ACTUAL_FUNCTIONS */", functions)
     with tempfile.TemporaryDirectory(prefix="framegen-resources-") as temp:
         unit, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         unit.write_text(fixture, encoding="utf-8")

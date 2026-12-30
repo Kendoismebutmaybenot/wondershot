@@ -48,7 +48,25 @@ struct {
     struct { uint32_t width, height; } swap_extent;
     bool hdr = false;
     std::array<VkImageView, 1> swap_views{17};
+    int swap_format = 0, swap_view_format = 0;
 } dev;
+// (Wonder's frame generation and Streamline's swapchain, off here: tests/test_wonder_framegen.py)
+[[maybe_unused]] constexpr int VK_IMAGE_LAYOUT_GENERAL = 2;
+namespace slfg {
+struct Present { const void* frame = nullptr; const void* layers = nullptr; VkImage hudless = 0; VkImageView hudless_view = 0;
+                 int hudless_format = 0; uint32_t width = 0, height = 0; struct { struct { int32_t x, y; } offset;
+                 struct { uint32_t w, h; } extent; } content{}; };
+inline bool routed() { return false; }
+inline void present(int, const Present&) {}
+}
+namespace wonder_fg {
+enum class Use { off, reset, on };
+struct Frame { Use use = Use::off; VkImage hudless = 0; VkImageView hudless_source = 0; };
+struct WindowImages { VkImage before = 0, back = 0, hudless = 0; VkImageView before_view = 0, back_view = 0, hudless_view = 0, hudless_render = 0; };
+struct Layers {};
+inline const Frame& frame() { static const Frame f; return f; }
+inline bool window_images(int, uint32_t, uint32_t, int, int, WindowImages&) { return false; }
+}
 namespace colour_vision { bool enabled(int mode) { return mode != 0; } }
 int menu_colour_vision_mode() { return 0; }
 bool colour_vision_sdr(int, VkImageView, uint32_t, uint32_t, const int*, VkImage, VkImageView,
@@ -91,6 +109,7 @@ void vkCmdClearColorImage(int, VkImage, int, const VkClearColorValue* color, int
 void image_barrier(int, VkImage, int, int) { ++barriers; }
 void full_barrier(int) { ++hdr_barriers; }
 VkImageView framegen_scaled_view() { return 117; }
+bool framegen_holds_pq(VkImage) { return false; }   // (Wonder frame generation in HDR: no sets here)
 struct HdrScene { VkImageView view = 0; bool limit = false; };
 HdrScene hdr_scene_now(uint32_t) { return {5, true}; }
 VkImage framegen_hdr(int, VkImageView view, uint32_t, uint32_t, const int* crop, uint32_t w, uint32_t h, int mode, int colour = 0, HdrScene world = {}) {

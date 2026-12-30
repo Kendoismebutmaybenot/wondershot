@@ -22,6 +22,12 @@ is accepted (its flag, or a typed yes when asked; nothing is downloaded without 
         sdk/ffx in the development folder): amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll and
         LICENSE-AMD-FSR-SDK.md. Windows only: AMD publishes the runtime for Windows alone (Linux takes a Vulkan FSR 4 library
         of its own: the readme)
+    python -I scripts/fetch.py streamline [--accept-nvidia-license] [--game <game folder>] [<folder>]
+        The parts of NVIDIA's Streamline SDK (v2.14.16) that DLSS Frame Generation on Windows takes, into <folder> (default
+        sdk/streamline): the headers (include/, for a build with LONGSHOT_STREAMLINE=<folder>), the runtime (bin/) and the
+        licenses. --game copies the runtime into <game folder>/ngx/streamline
+    python -I scripts/fetch.py fsr-fg [--accept-amd-license] [--game <game folder>] [<folder>]
+        AMD's frame generation runtime (amd_fidelityfx_framegeneration_vk.dll) and license; --game: into <game folder>/ngx/fsr
     python -I scripts/fetch.py xess [--accept-intel-license] [--game <game folder>] [<folder>]
         Intel's XeSS Super Resolution library (libxess.dll 2.0.2.68), for Intel XeSS (gpu/vk/vk_xess.cpp), into <folder>
         (default sdk/xess in the development folder), from the commit third_party/xess's headers come from
@@ -36,10 +42,14 @@ one is asked all the same, as for NVIDIA's: one rule for all three, and nobody g
 nx2/make_game.py loads this file as a module (DLSS, FSR and XESS below); so do the tests.
 """
 import argparse
+import hashlib
 import importlib.util
+import io
 import os
 import shutil
 import sys
+import urllib.request
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
 import helpers  # noqa: E402
@@ -318,9 +328,215 @@ License (saved as LICENSE-INTEL-XESS-SDK.txt beside them):
          "THIRD-PARTY-INTEL-XESS-SDK.txt"),
     ])
 
-SDKS = {"dlss": DLSS, "fsr": FSR, "xess": XESS}
+
+# ---- NVIDIA Streamline: DLSS Frame Generation on Windows, its headers for the build and its runtime for the game ----
+
+STREAMLINE_TAG = "v2.14.16"
+STREAMLINE_URL = ("https://github.com/NVIDIA-RTX/Streamline/releases/download/%s/streamline-sdk-%s.zip"
+                  % (STREAMLINE_TAG, STREAMLINE_TAG))
+STREAMLINE_SIZE = 276016170
+STREAMLINE_SHA256 = "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"
+
+
+class HttpFile(io.RawIOBase):
+    """A file on a server read in ranges, for zipfile: the few members needed of a 276 MB archive"""
+
+    def __init__(self, url, opener):
+        self.opener, self.at = opener, 0
+        with opener(urllib.request.Request(url, method="HEAD", headers={"User-Agent": "longshot"}), timeout=TIMEOUT) as r:
+            self.url, self.size = r.geturl(), int(r.headers["Content-Length"])
+
+    def seekable(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def tell(self):
+        return self.at
+
+    def seek(self, offset, whence=0):
+        self.at = offset + (0 if whence == 0 else self.at if whence == 1 else self.size)
+        return self.at
+
+    def readinto(self, buffer):
+        if self.at >= self.size or not len(buffer):
+            return 0
+        end = min(self.size, self.at + len(buffer)) - 1
+        request = urllib.request.Request(self.url, headers={"User-Agent": "longshot", "Range": "bytes=%d-%d" % (self.at, end)})
+        with self.opener(request, timeout=TIMEOUT) as r:
+            if r.status != 206:
+                raise OSError("the server does not send parts of the file")
+            data = r.read()
+        if not data:
+            raise OSError("the server sent nothing")
+        buffer[:len(data)] = data
+        self.at += len(data)
+        return len(data)
+
+
+class Streamline(Sdk):
+    def __init__(self, files, **kw):
+        Sdk.__init__(self, **kw)
+        self.files = files        # [(member of the release's zip, its SHA-256, path in the SDK folder)]
+
+    def runtime_files(self):
+        """[(SHA-256, name)] of what the game folder's ngx/streamline holds: the libraries and their licenses"""
+        return [(digest, rel.rsplit("/", 1)[-1]) for _, digest, rel in self.files if not rel.startswith("include/")]
+
+    def missing(self, folder):
+        return [(member, digest, rel) for member, digest, rel in self.files
+                if not (os.path.isfile(os.path.join(folder, *rel.split("/")))
+                        and sha256(os.path.join(folder, *rel.split("/"))) == digest)]
+
+    def complete(self, folder):
+        return not self.missing(folder)
+
+    def installed(self, game):
+        """Whether a game folder's ngx/streamline holds every runtime file, each the one expected"""
+        folder = os.path.join(game, "ngx", "streamline")
+        return all(os.path.isfile(os.path.join(folder, n)) and sha256(os.path.join(folder, n)) == d
+                   for d, n in self.runtime_files())
+
+    def _take(self, archive, folder, say):
+        """The missing members of an open zip into folder, each kept only with its SHA-256"""
+        for member, digest, rel in self.missing(folder):
+            data = archive.read(member)
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError("%s: not the file pinned: not used" % member)
+            dst = os.path.join(folder, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst + ".part", "wb") as f:
+                f.write(data)
+            os.replace(dst + ".part", dst)
+            say("%s: %s" % (self.tag, rel))
+
+    def fetch(self, folder, opener=None, say=print):
+        """Every file into folder: only the members needed where the server sends parts of a file, else the whole archive,
+        checked as a whole and removed afterwards"""
+        if self.complete(folder):
+            return
+        opener = opener or urllib.request.urlopen
+        try:
+            with zipfile.ZipFile(io.BufferedReader(HttpFile(STREAMLINE_URL, opener), 1 << 20)) as archive:
+                self._take(archive, folder, say)
+            return
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+            say("%s: getting single files failed (%s): downloading the whole archive (%d MB)"
+                % (self.tag, e, STREAMLINE_SIZE // 1000000))
+        whole = os.path.join(folder, "streamline-sdk.zip")
+        try:
+            helpers.download(STREAMLINE_URL, whole, STREAMLINE_SHA256, size=STREAMLINE_SIZE, timeout=TIMEOUT, tries=TRIES,
+                             opener=lambda url, timeout: opener(
+                                 urllib.request.Request(url, headers={"User-Agent": "longshot"}), timeout=timeout))
+            with zipfile.ZipFile(whole) as archive:
+                self._take(archive, folder, say)
+        finally:
+            if os.path.isfile(whole):
+                os.remove(whole)
+
+    def install(self, folder, game):
+        """The SDK folder's runtime files copied into <game>/ngx/streamline"""
+        target = os.path.join(game, "ngx", "streamline")
+        os.makedirs(target, exist_ok=True)
+        for _, digest, rel in self.files:
+            if not rel.startswith("include/"):
+                copy_if_changed(os.path.join(folder, *rel.split("/")),
+                                os.path.join(target, rel.rsplit("/", 1)[-1]), digest)
+        return target
+
+
+STREAMLINE = Streamline(
+    tag="streamline-sdk", vendor="NVIDIA", flag="--accept-nvidia-license", repo="NVIDIA-RTX/Streamline", commit=STREAMLINE_TAG,
+    license_path="license.txt", default="streamline",
+    notice="""\
+NVIDIA DLSS Frame Generation: this downloads parts of NVIDIA's Streamline SDK (release v2.14.16) from
+github.com/NVIDIA-RTX/Streamline. NVIDIA's files are NVIDIA's, not Longshot's, under Streamline's license, the Reflex and
+DLSS Frame Generation licenses saved beside them:
+  %s
+Using them means accepting them. They stay on this PC. Never share a game folder built with them.""",
+    files=[
+        ("license.txt",
+         "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d", "LICENSE-NVIDIA-STREAMLINE.txt"),
+        ("bin/x64/reflex.license.txt",
+         "ebf83c07fb3b2939908c3795d887afde3161c89a28ba391724efc784ce1bdabe", "LICENSE-NVIDIA-REFLEX.txt"),
+        ("bin/x64/nvngx_dlss.license.txt",
+         "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294", "LICENSE-NVIDIA-DLSS-G.txt"),
+        ("include/sl.h",
+         "e1e81a7428d15b30db37587e9469bd68a56d630d820a4accec0aee3b17e157dd", "include/sl.h"),
+        ("include/sl_appidentity.h",
+         "1337385ac9867d66fa6beb34c750e79aaf25a74a156a47e83f24937299dade87", "include/sl_appidentity.h"),
+        ("include/sl_consts.h",
+         "17de74afda2cb96204ff380464bed926f660d92015fe0304dff4e329509c88b9", "include/sl_consts.h"),
+        ("include/sl_core_api.h",
+         "328dc3a2c1dee579c200ca97e2d5b1ec38c893be4ba2745ef5ad506af7172e81", "include/sl_core_api.h"),
+        ("include/sl_core_types.h",
+         "f420cb052ce14489fc9fa0d933c3ed81a010deb01fa13b1aa8d45da1c5ba3234", "include/sl_core_types.h"),
+        ("include/sl_device_wrappers.h",
+         "af7741305b1a468c3a83efaa2005ecd53d2ffd7aadb8ec6868c9dcb4a8a8e3a1", "include/sl_device_wrappers.h"),
+        ("include/sl_dlss_g.h",
+         "1fc18cbe004e280df1f787276d08a1b28b8a8c4c65856fbaa659f56dff6a915d", "include/sl_dlss_g.h"),
+        ("include/sl_helpers.h",
+         "48629edbf25dfdb6444c91235fc278f0f9a5878243fae83204c5906ce9eacd8a", "include/sl_helpers.h"),
+        ("include/sl_helpers_vk.h",
+         "82604567d239d00ac0ac2270cec744f6f11266e1d9d5187a95d4954f76d8c41c", "include/sl_helpers_vk.h"),
+        ("include/sl_hooks.h",
+         "cfeff70a52e1cc012cf4c955a15cc9d0b290f7e084dcb3c0168a9af06ff8f122", "include/sl_hooks.h"),
+        ("include/sl_matrix_helpers.h",
+         "a65758d85abba1e12845d266d7d5e36aaefa952383cdf093f3143cd6d8653341", "include/sl_matrix_helpers.h"),
+        ("include/sl_pcl.h",
+         "f43c5135fc8d5349ccd345e424f8cf1f61953a9f17e9897204b0741a3ab7b0fb", "include/sl_pcl.h"),
+        ("include/sl_reflex.h",
+         "3b623a1189e04a686384d224a58c4ad9974c4e6e3204077676f6ec529475164c", "include/sl_reflex.h"),
+        ("include/sl_result.h",
+         "2a0f6c12863bdc00b38910a5ec85d1f083c5671ee817a920afe626ac2a9100f7", "include/sl_result.h"),
+        ("include/sl_security.h",
+         "a36b1c20394402bee7ce738089a5a1305ff6e9dd9dd517566154ce834f7c32b4", "include/sl_security.h"),
+        ("include/sl_struct.h",
+         "28deda67ea1a74371dd4f33ff4842b7db03b2db007001da6db06f6982297928d", "include/sl_struct.h"),
+        ("include/sl_template.h",
+         "af2d4a61361f2603872dcb6edc86cc9e18912762a5c03e6a782ff39a8c3b871b", "include/sl_template.h"),
+        ("include/sl_version.h",
+         "2a43f565b45a07d4a4259dc61038ec93a7fb8ce7cb3509ea1fbeeb217f9a1ce8", "include/sl_version.h"),
+        ("bin/x64/NvLowLatencyVk.dll",
+         "2a77dc3e1c724b7eea5755be0ae7423752e79a2459fae72181a9f00e3507e5d6", "bin/NvLowLatencyVk.dll"),
+        ("bin/x64/nvngx_dlssg.dll",
+         "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7", "bin/nvngx_dlssg.dll"),
+        ("bin/x64/sl.common.dll",
+         "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75", "bin/sl.common.dll"),
+        ("bin/x64/sl.dlss_g.dll",
+         "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f", "bin/sl.dlss_g.dll"),
+        ("bin/x64/sl.interposer.dll",
+         "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf", "bin/sl.interposer.dll"),
+        ("bin/x64/sl.pcl.dll",
+         "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770", "bin/sl.pcl.dll"),
+        ("bin/x64/sl.reflex.dll",
+         "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122", "bin/sl.reflex.dll"),
+    ])
+
+
+# ---- AMD's machine-learning frame generation, a runtime the game loads from ngx/fsr (Windows) ----
+
+FSR_FG = Runtime(
+    tag="ffx-sdk", vendor="AMD", flag="--accept-amd-license", repo="GPUOpen-LibrariesAndSDKs/FidelityFX-SDK",
+    commit=FSR_COMMIT, license_path="Kits/FidelityFX/docs/license.md", default="ffx-fg", release="FSR SDK v2.4.0",
+    notice="""\
+AMD FSR Frame Generation: this downloads AMD's frame generation runtime for Vulkan (FSR SDK v2.4.0, 37 MB) from
+github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK. AMD's files are AMD's, not Longshot's, signed by AMD and under AMD's
+FSR SDK license (saved as LICENSE-AMD-FSR-SDK.md beside them):
+  %s""",
+    files=[
+        ("Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_vk.dll",
+         "d002dabff8c5e71eaa715fc99438cd4dc81230262a7897b16bc402efec3498b4", "amd_fidelityfx_framegeneration_vk.dll"),
+        ("Kits/FidelityFX/docs/license.md",
+         "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb", "LICENSE-AMD-FSR-SDK.md"),
+    ])
+
+SDKS = {"dlss": DLSS, "fsr": FSR, "xess": XESS, "streamline": STREAMLINE, "fsr-fg": FSR_FG}
 ABOUT = {"dlss": "NVIDIA's DLSS SDK, for a build with NVIDIA DLSS (LONGSHOT_NGX_SDK)",
-         "fsr": "AMD's FSR 4 runtime for Vulkan (Windows)", "xess": "Intel's XeSS library (Windows)"}
+         "fsr": "AMD's FSR 4 runtime for Vulkan (Windows)", "xess": "Intel's XeSS library (Windows)",
+         "streamline": "NVIDIA's Streamline files, for DLSS Frame Generation (LONGSHOT_STREAMLINE, Windows)",
+         "fsr-fg": "AMD's frame generation runtime for Vulkan (Windows)"}
 
 
 def say(line, err=False):
@@ -367,10 +583,17 @@ def main(argv=None):
             say("ngx-sdk: the DLSS runtime in %s" % sdk.install_runtime(folder, a.platform, target))
             say("ngx-sdk: DLSS Frame Generation's in %s" % os.path.join(target, sdk.runtime_name(a.platform, "framegen")))
         say("ngx-sdk: build with LONGSHOT_NGX_SDK=%s" % folder)
-    else:
-        say("%s: %s's %s in %s" % (sdk.tag, sdk.vendor, "FSR runtime" if sdk is FSR else "XeSS library", folder))
+    elif sdk is STREAMLINE:
+        say("streamline-sdk: NVIDIA's files in %s" % folder)
         if a.game:
-            say("%s: copied into %s" % (sdk.tag, sdk.install(folder, a.game, say=say)))
+            say("streamline-sdk: the runtime in %s" % sdk.install(folder, a.game))
+        say("streamline-sdk: build with LONGSHOT_STREAMLINE=%s" % folder)
+    else:
+        what = "FSR runtime" if sdk is FSR else "frame generation runtime" if sdk is FSR_FG else "XeSS library"
+        say("%s: %s's %s in %s" % (sdk.tag, sdk.vendor, what, folder))
+        if a.game:
+            game = os.path.join(a.game, "ngx", "fsr") if sdk is FSR_FG else a.game
+            say("%s: copied into %s" % (sdk.tag, sdk.install(folder, game, say=say)))
     return 0
 
 

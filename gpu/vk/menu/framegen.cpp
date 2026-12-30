@@ -175,6 +175,7 @@ const char* tx_reflex(int v) {
 const char* hn_reflex(int v, int variant) {
     static const char* const t[] = {"The game as without it.", "The driver paces the frames for less latency.",
                                     "As On, and the GPU's clocks are kept up as well."};
+    if ((variant < 0 || variant == 1) && wonder_fg_reflex_note()) return wonder_fg_reflex_note();
     return variant <= 0 ? t[std::clamp(v, 0, 2)] : nullptr;
 }
 const char* tx_antilag(int v) { return antilag_available() && v ? "On" : "Off"; }

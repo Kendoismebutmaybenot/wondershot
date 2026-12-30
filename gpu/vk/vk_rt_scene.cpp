@@ -429,7 +429,7 @@ BentFrame* bent_now = nullptr;
 
 BentFrame* take_bent() {
     State& s = st();
-    if (!s.bent.buffer && !s.bent.make(kBentRoom + kBentMesh, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) return nullptr;
+    if (!s.bent.buffer && !s.bent.make(kBentRoom + kBentMesh, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) return nullptr;
     const uint64_t done = vk_timeline_completed();
     for (BentFrame& f : bent_frames)
         if (f.value <= done) return f.used = 0, &f;
@@ -467,6 +467,8 @@ void drop_bent() {
     st().bent.drop(), st().bent_frame = 0;
 }
 }   // namespace
+
+VkBuffer bent_buffer() { return st().bent.buffer; }
 
 bool scene_bent(Mesh& m, VkDescriptorSet& set, uint32_t offsets[2]) {
     State& s = st();

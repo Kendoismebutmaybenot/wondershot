@@ -104,6 +104,19 @@
         }
       },
       {
+        "id": "dlssg",
+        "label": "NVIDIA DLSS Frame Generation (RTX 40 or newer)",
+        "note": "NVIDIA's frame generation: on Windows parts of NVIDIA Streamline (about 12 MB). Also installs DLSS, which it needs.",
+        "gpu": "nvidia",
+        "os": ["windows", "linux"],
+        "default": false,
+        "args": ["--accept-nvidia-license", "--frame-generation"],
+        "license": {
+          "name": "NVIDIA Streamline and RTX SDKs licenses",
+          "url": "https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/license.txt"
+        }
+      },
+      {
         "id": "xess",
         "label": "Intel XeSS Super Resolution",
         "note": "Downloads Intel's optional Windows runtime on the first enabled build. Requires a compatible GPU.",
@@ -122,6 +135,18 @@
         "os": ["windows"],
         "default": false,
         "args": ["--accept-amd-license"],
+        "license": {
+          "name": "AMD FSR SDK license",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md"
+        }
+      },
+      {
+        "id": "fsrfg",
+        "label": "AMD ML Frame Generation (Radeon RX 9000, about 37 MB)",
+        "note": "AMD's machine-learning frame generation on Windows 11. Also installs FSR 4. FSR 3.1 Frame Generation is built in without it.",
+        "os": ["windows"],
+        "default": false,
+        "args": ["--accept-amd-license", "--fsr-frame-generation"],
         "license": {
           "name": "AMD FSR SDK license",
           "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md"
