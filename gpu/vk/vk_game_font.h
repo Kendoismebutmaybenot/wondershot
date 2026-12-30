@@ -139,6 +139,16 @@ struct Reader {
             if (load(romfs + "Font2/Scalable/" + name + ext, packed) && unzstd(packed, dict, raw)) return bfotf_font(raw);
         return {};
     }
+    /// One of Mario Wonder's fonts for another script: Font/<pack>.Nin_Ounce_NVN2.bfarc.zs, whatever letters it has; empty
+    /// when the files do not have it
+    std::vector<unsigned char> read_wonder(const char* pack, const char* name) const {
+        std::vector<unsigned char> packed, arc, raw;
+        const bool main = !strcmp(pack, "Font");
+        if (!main && (!load(romfs + "Font/" + pack + ".Nin_Ounce_NVN2.bfarc.zs", packed) || !unzstd(packed, nullptr, arc))) return {};
+        for (const char* ext : {".bfotf", ".bfttf"})
+            if (sarc_file(main ? wonder : arc, (std::string("scft/") + name + ext).c_str(), raw)) return bfotf_font(raw);
+        return {};
+    }
     /// A font by name ("ClarimoUDPE-Regular"); empty when the files do not have it, or it has no Latin letters
     std::vector<unsigned char> read(const char* name) const {
         std::vector<unsigned char> packed, raw;

@@ -673,7 +673,11 @@ HLE(_ZN2nn2fs6CommitEPKc) {
         return;
     }
 #endif
-    if (!strcmp(gstr(ARG(0)), "save")) hos_coop_saved();
+    if (!strcmp(gstr(ARG(0)), "save")) {
+        hos_coop_saved();
+        void hos_ach_play_saved(void);   /* (wonder_achievement_play.c: after the session's progress is in) */
+        hos_ach_play_saved();
+    }
     RET(0);
 }
 HLE(_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE) {}
@@ -693,6 +697,8 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     const char *g = gstr(ARG(1));
     void hos_wonder_scene_open(const char *p);   /* (nn_vi.c: Wonder's load/scene timing hooks) */
     hos_wonder_scene_open(g);
+    void hos_ach_play_open(const char *p);   /* (wonder_achievement_play.c: which course this is) */
+    hos_ach_play_open(g);
     hos_wonder_coop_note("open", g);
     /* (mkw-recomp 16bc3bc: the host's file calls block, so the virtual core goes to another thread meanwhile, as
        Horizon would run another while this one waits for the file system. OoT's ARes loaders held it up to 250 ms.)

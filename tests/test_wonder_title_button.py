@@ -416,6 +416,9 @@ static int pcm_cursor_at, pcm_count, pcm_skip_calls, pcm_skip_wait, pcm_focus_ca
 static char pcm_cursor_key[48];
 static int saves, backs, queued_page = -9;
 static int pcm_is_options(Ctx *c, uint64_t screen) { (void)c, (void)screen; return 1; }
+#define recomp_load64(c, a) ((void)(c), (uint64_t)(a) == 7 ? (uint64_t)PCM_OPTION_VTABLE : 0)
+static int pcm_ach_asked, pcm_ach_direct, guides;
+void pcm_guide_back(Ctx *c) { (void)c; guides++; }
 static void rx_pc_menu_save(void) { saves++; }
 static void pcm_title(Ctx *c, uint64_t screen, int page) { (void)c, (void)screen, (void)page; }
 static void pcm_queue(int page, int pos) { (void)pos; queued_page = page, pcm_page = page; }
@@ -457,6 +460,13 @@ int main(void) {
     CHECK(pcm_page_key(&c, 7, PCM_KEY_B) && backs == 2);   /* (the list reached from the game's: back to the game's) */
     hos_pcm_title_ask(), now += 11000000000LL, open_screen(&c);
     CHECK(queued_page == -9 && !pcm_title_direct);   /* (an ask nothing followed has run out) */
+    pcm_ach_asked = 1, open_screen(&c);   /* (the pause menus' Achievements: its page at once, and B closes the screen) */
+    CHECK(queued_page == MKWVK_PCM_ACH && pcm_ach_direct && !pcm_ach_asked);
+    CHECK(!pcm_page_key(&c, 7, PCM_KEY_B) && backs == 2);
+    guides = 0, hos_pcm_destroy(&c, 7);
+    CHECK(!pcm_ach_direct && guides == 1);   /* (the game's key guide as it was) */
+    open_screen(&c);
+    CHECK(queued_page == -9);
     return 0;
 }
 '''

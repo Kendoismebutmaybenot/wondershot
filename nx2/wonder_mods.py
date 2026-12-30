@@ -84,6 +84,7 @@ def run(a):
             if cmd == "list":
                 store.renumber()
                 store.relabel()
+                store.judge()
                 store.combine()
             result = store.listing()
         mods = result["mods"]

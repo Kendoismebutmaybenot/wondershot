@@ -28,6 +28,7 @@
    Dzerakh; the notice is in restbl.h). */
 #include "hos.h"
 #include "hos_paths.h"
+#include "mod_looks.h"
 #include "mods_list.h"
 #include "options_path.h"
 #include "restbl.h"
@@ -44,7 +45,7 @@ uint64_t hos_zs_content_size(const char *path);
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 extern const char *hos_romfs_dir;   /* nn_fs.c */
 
-typedef struct { char *key; char *host; char *rel; uint64_t size; int is_dir, logged, mod, looks; } Entry;   /* key: romfs path, lower case, '/' */
+typedef struct { char *key; char *host; char *rel; uint64_t size; int is_dir, logged, mod, looks; } Entry;   /* key: romfs path, lower case, '/'; looks: 1 only that, -1 not, 0 not asked yet */
 static Entry *table;
 static size_t table_cap, table_n;
 
@@ -1157,14 +1158,50 @@ static void mod_text(Mod *m) {
 
 int hos_mods_count(void) { return nmods; }
 
+/* A whole file, a mod's or the game's, unpacked when it is a .zs */
+static uint8_t *whole_file(const char *path, size_t *n) {
+    char at[MAX_PATH];
+    const char *why;
+    snprintf(at, sizeof at, "%s", path);
+    for (char *p = at; *p; p++) if (*p == '\\') *p = '/';
+    if (ends_ci(at, ".zs")) return hos_zs_read(at, n, 1u << 30);
+    return hos_romfs_indexed(at) ? hos_romfs_read(at, n, 1u << 30) : (uint8_t *)read_bytes(at, 1 << 30, n, &why);
+}
+/* A file no list names, of a mod put here by hand (or put together from such mods): it is compared with the game's own, once
+   (mod_looks.h). In a folder where only the same file again would do, two that differ in size are not read */
+static int looks_by_content(const Entry *e) {
+    static const char *const folders[] = {"layout/", "model/", "effect/", "env/"};
+    char own[MAX_PATH];
+    const int have = game_file(e->rel, own, sizeof own);
+    int maybe = 0;
+    for (size_t i = 0; i < sizeof folders / sizeof *folders; i++) maybe |= !strncmp(e->key, folders[i], strlen(folders[i]));
+    if (!maybe) {
+        if (!have) return 0;
+        uint64_t size = 0;
+        if (ends_ci(own, ".zs")) {
+            char mine[MAX_PATH];
+            snprintf(mine, sizeof mine, "%s", e->host);
+            for (char *p = mine; *p; p++) if (*p == '\\') *p = '/';
+            if (hos_zs_content_size(mine) != hos_zs_content_size(own)) return 0;
+        } else if (hos_romfs_indexed(own) && (hos_romfs_stat(own, &size) != 1 || size != e->size)) return 0;
+    }
+    size_t mod_n = 0, own_n = 0;
+    uint8_t *mod = whole_file(e->host, &mod_n), *game = mod && have ? whole_file(own, &own_n) : NULL;
+    const int looks = (!have || game) && mod_looks(e->key, mod, mod_n, game, own_n);
+    free(mod), free(game);
+    return looks;
+}
+static SRWLOCK play_once = SRWLOCK_INIT;   /* (looks is found once, and may be asked for by two threads) */
+
 /* What of the mods changes how the game plays, as one number: the contents of their files, not of those that only look or read
    different, and the patches built into the game. MODS_KEY_NONE without any. Two PCs that play together need the same
    (wonder_coop_room.c, nn_wonder_ldn.c). Names, order and switches do not count by themselves */
-static int only_looks(const Entry *e) {
+static int only_looks(Entry *e) {   /* (play_once held) */
     static const char *const folders[] = {"ui/", "mals/", "voice/", "font/"};
     for (size_t i = 0; i < sizeof folders / sizeof *folders; i++)
         if (!strncmp(e->key, folders[i], strlen(folders[i]))) return 1;
-    return e->looks;
+    if (!e->looks) e->looks = looks_by_content(e) ? 1 : -1;
+    return e->looks > 0;
 }
 static uint64_t hash_bytes(uint64_t h, const uint8_t *b, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
@@ -1172,13 +1209,12 @@ static uint64_t hash_bytes(uint64_t h, const uint8_t *b, size_t n) {
 }
 uint64_t hos_mods_stamp(void) {
     static uint64_t stamp;
-    static SRWLOCK once = SRWLOCK_INIT;
-    AcquireSRWLockExclusive(&once);
+    AcquireSRWLockExclusive(&play_once);
     if (!stamp) {
         uint64_t sum = 0;
         int files = 0;
         for (size_t i = 0; i < table_cap; i++) {
-            const Entry *e = &table[i];
+            Entry *e = &table[i];
             if (!e->key || e->is_dir || only_looks(e)) continue;
             char host[MAX_PATH];
             snprintf(host, sizeof host, "%s", e->host);
@@ -1196,8 +1232,22 @@ uint64_t hos_mods_stamp(void) {
         if (!stamp) stamp = 1;
         hos_log("mods: %d files change how the game plays (%016llx)", files, (unsigned long long)stamp);
     }
-    ReleaseSRWLockExclusive(&once);
+    ReleaseSRWLockExclusive(&play_once);
     return stamp;
+}
+/* (Wondershot, achievements) the same question, answered at the first such file or patch. A mod's size table goes with
+   whatever files it has, looks or not */
+int hos_mods_change_play(void) {
+    const char *file = NULL;
+    AcquireSRWLockExclusive(&play_once);
+    for (size_t i = 0; i < table_cap && !file; i++) {
+        Entry *e = &table[i];
+        if (e->key && !e->is_dir && strncmp(e->key, "system/resource/", 16) && !only_looks(e)) file = e->rel;
+    }
+    for (int i = 0; i < nmods && !file; i++) if (mods[i].exefs_hash) file = "a patch to the program";
+    ReleaseSRWLockExclusive(&play_once);
+    if (file) hos_log("mods: the game plays differently: %s", file);
+    return file != NULL;
 }
 int hos_mods_play_alike(void) { return hos_mods_stamp() == MODS_KEY_NONE; }   /* 1: the mods change nothing the other PCs would notice */
 const char *hos_mods_dir(void) { return root_dir; }

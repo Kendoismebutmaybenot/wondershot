@@ -1,17 +1,22 @@
-"""The Quit Game button of Wonder's own pause menus, made from the player's own files (issue #76).
+"""The Achievements and Quit Game buttons of Wonder's own pause menus (issue #76), and the achievements' rows, made from the
+player's own files.
 
 The course's pause menu (layout Pause) and the world map's Main Menu (layout MainMenu) make their buttons from a table in
-Pack/Bootup: a pane of the layout, and what a press writes. Here each gets one more, last in its table, so every button of
-the game's keeps its place, its pane and its action:
+Pack/Bootup: a pane of the layout, and what a press writes. Here each gets two more, last in its table, so every button of
+the game's keeps its pane and its action:
 
-- the layout: a copy of the button above it (Exit Course, Return to Title) one step under it, and the panes around moved
-  by a few units to make room. The moves are of whole panes that no animation of the menu writes up or down;
-- the table: an entry for it whose press writes a result the game does not have (host/wonder_quit_button.c takes it, asks
-  with the game's own question and closes the game).
+- the layout: copies of the game's own buttons (Exit Course and Settings' icon, Return to Title), and the panes around moved
+  to make room. The moves are of whole panes that no animation of the menu writes up or down;
+- the table: an entry for each whose press writes a result the game does not have (host/wonder_quit_button.c takes it: Quit
+  Game asks with the game's own question and closes the game, Achievements opens the game's Options screen on their page).
+
+The Options screen's row (layout LOptionParts) gets one more pane, N_Ach, hidden until a row shows an achievement
+(host/wonder_pc_menu.c): its icon, title, description and state, each a copy of one of the row's own panes, so they have the
+game's fonts, colours and pill.
 
 They are written to <game folder>/quit_ui: Pack/, the same for every shape, and <shape>/ (16x9 and wonder_wide_ui.py's) with
-the two layouts and the size table; sizes.txt what its entries grew by. The host reads them in place of the game's, under any
-mod's; without them the menus are the game's. Nothing here holds game data.
+the three layouts and the size table; sizes.txt what its entries grew by. The host reads them in place of the game's, under
+any mod's; without them the menus are the game's. Nothing here holds game data.
 
     python nx2/wonder_quit_button.py --game <game folder>     (after wonder_wide_ui.py: its layouts are the base)
 """
@@ -29,18 +34,52 @@ from wonder_wide_ui import (PANE_TAGS, SUFFIX, VARIANTS, children_end, compress,
 FOLDER = "quit_ui"
 STAMP = "version.txt"
 SIZES = "sizes.txt"   # (what each file's entry in the size table grows by: host/mods.c, for a table merged with mods')
-VERSION = "1"
+VERSION = "2"
 PACK = "Pack/Bootup.Nin_Ounce_NVN2.pack.zs"
 PARAM = "Gyml/UIExtraScreenParam/%s.game__UIExtraScreenParam.bgyml"
-PANE, BUTTON = "L_QuitBtn", "QuitBtn"
-RESULTS = {"Pause": "QuitGameOut", "MainMenu": "QuitGameTitle"}   # (host/wonder_quit_button.c reads them)
-# layout: (the button above the new one, how far under it, {pane: its move up}). Canvas units: the screen is 1080 high.
-# The steps are the game's own (130 and 128)
+# the new buttons, in the order they come last in each table: (pane, name, {menu: result}) (host/wonder_quit_button.c reads
+# the results)
+BUTTONS = (
+    ("L_AchBtn", "AchBtn", {"Pause": "Achievements", "MainMenu": "Achievements"}),
+    ("L_QuitBtn", "QuitBtn", {"Pause": "QuitGameOut", "MainMenu": "QuitGameTitle"}),
+)
+# layout: ({pane: how far it moves right and up}, {new pane: (the button it is a copy of, how far right and up of that button once
+# moved)}, {pane: its size as a part of the game's}). Canvas units: the screen is 1080 high. The steps are the game's own (130
+# and 128)
+SMALL = 0.9   # (the course menu's icons: five of them in the row that has room for four)
+ICONS = ("L_PlayerChangeBtn", "L_OptionBtn", "L_HelpBtn", "L_AmiiboBtn")
 MENUS = {
-    "Pause": ("BtnExit", 130.0, {"L_BtnContinue": 30.0, "L_RetryBtn": 50.0, "L_BtnExit": 50.0, "L_PlayerChangeBtn": -15.0,
-                                 "L_OptionBtn": -15.0, "L_HelpBtn": -15.0, "L_AmiiboBtn": -15.0}),
-    "MainMenu": ("TitleBtn", 128.0, {"A_Btn": 54.0, "L_SaveBtn": 77.0, "L_TitleBtn": 77.0, "N_BtnB": -32.0}),
+    # (one column: Continue, Restart, Exit, Quit, then the row of icons, Achievements last in it)
+    "Pause": ({"L_BtnContinue": (0.0, 30.0), "L_RetryBtn": (0.0, 50.0), "L_BtnExit": (0.0, 50.0), **{p: (0.0, -15.0) for p in ICONS}},
+              {"L_AchBtn": ("OptionBtn", 0.0, 0.0), "L_QuitBtn": ("BtnExit", 0.0, -130.0)},
+              {**{p: SMALL for p in ICONS}, "L_AchBtn": SMALL}),
+    # (two rows of two: Save and Achievements, Return to Title and Quit Game)
+    "MainMenu": ({"L_SaveBtn": (-235.0, 0.0), "L_TitleBtn": (-235.0, 0.0)},
+                 {"L_AchBtn": ("TitleBtn", 470.0, 128.0), "L_QuitBtn": ("TitleBtn", 470.0, 0.0)}, {}),
 }
+# The course menu's icons are placed by an animation with a frame for each set of them that shows: without amiibo, Player Options
+# alone, all of them. {pane: its place across in each}, the new button last in every set
+STATE = "StateBtnS"
+PLACES = {"L_PlayerChangeBtn": (-200.0, -65.0, -239.0), "L_OptionBtn": (-71.0, 0.0, -123.0), "L_HelpBtn": (58.0, 58.0, -7.0),
+          "L_AmiiboBtn": (109.0, 109.0, 109.0), "L_AchBtn": (187.0, 65.0, 225.0)}
+LABEL_ROOM = 128   # (bytes of UTF-16 in an icon's name)
+ROW = "LOptionParts"
+ROW_PANE = "N_Ach"
+# N_Ach's panes: (name, the row's own pane it is a copy of, x, y, width, height, {what else}). The row is 1550 wide, 94 high, its
+# middle 0. "white": a colour of its own (in a material of its own), "size": the text's size as a part of the font's, "room": bytes of
+# UTF-16 its text has room for (the game's own are made with a word's and grow), "centre": in the middle, not from the left.
+# Two of each text: on a row, and on the row the cursor is on
+ROW_PARTS = (
+    ("P_AchIcon", "P_Icon", -714.0, 0.0, 80.0, 80.0, {"white": 0xFFFFFFFF}),
+    ("T_AchTitle", "T_Subject", -141.0, 18.0, 1020.0, 46.0, {"size": 0.76, "room": 160}),
+    ("T_AchTitleSel", "T_SubjectSelect", -141.0, 18.0, 1020.0, 46.0, {"size": 0.76, "room": 160}),
+    ("T_AchText", "T_Subject", -141.0, -21.0, 1020.0, 36.0, {"size": 0.56, "room": 512}),
+    ("T_AchTextSel", "T_SubjectSelect", -141.0, -21.0, 1020.0, 36.0, {"size": 0.56, "room": 512}),
+    ("P_AchPill", "P_SelectionBG", 560.0, 0.0, 310.0, 60.0, {}),
+    ("P_AchPillDone", "P_SelectionBG", 560.0, 0.0, 310.0, 60.0, {"white": 0x096457FF}),
+    ("T_AchValue", "T_Selection", 560.0, 1.0, 280.0, 50.0, {"size": 0.74, "room": 80}),
+    ("T_AchValueDone", "T_Subject", 560.0, 1.0, 280.0, 50.0, {"size": 0.74, "room": 80, "centre": 1}),
+)
 
 
 # ---- BYML: the game's parameter files. Every value keeps its type, so a file read and written again says the same
@@ -156,49 +195,187 @@ def byml_save(version, root):
 
 
 def add_entry(name, param):
-    """The menu's table with the new button last: the entry of the button above it, with its own pane, name and result"""
-    above = MENUS[name][0]
+    """The menu's table with the new buttons last: each the entry of the button it is a copy of, with its own pane, name and
+    result"""
     version, root = byml_load(param)
     buttons = root[1]["ButtonInfoGenerateTable"][1]
     named = {b[1]["UniqueName"][1]: b[1] for b in buttons}
-    if BUTTON in named:
-        raise ValueError("%s: a %s is there already" % (name, BUTTON))
-    if above not in named:
-        raise ValueError("%s: no %s" % (name, above))
-    entry = dict(named[above])
-    decide = dict(entry["DecideInfoGenerateTable"][1])
-    decide["EnumValue"] = STRING, RESULTS[name]
-    entry.update(PaneName=(STRING, PANE), UniqueName=(STRING, BUTTON), DecideInfoGenerateTable=(DICT, decide))
-    buttons.append((DICT, entry))
+    for pane, button, results in BUTTONS:
+        source = MENUS[name][1][pane][0]
+        if source not in named:
+            raise ValueError("%s: no %s" % (name, source))
+        if button in named:
+            raise ValueError("%s: a %s is there already" % (name, button))
+        entry = dict(named[source])
+        decide = dict(entry["DecideInfoGenerateTable"][1])
+        decide["EnumValue"] = STRING, results[name]
+        entry.update(PaneName=(STRING, pane), UniqueName=(STRING, button), DecideInfoGenerateTable=(DICT, decide))
+        buttons.append((DICT, entry))
     return byml_save(version, root)
 
 
+def move(data, at, right, up):
+    x, y = struct.unpack_from("<ff", data, at + 0x2C)
+    struct.pack_into("<ff", data, at + 0x2C, x + right, y + up)
+
+
+def panes_of(name, layout, wanted, new):
+    """(sections, {pane name: its place in them}); every pane wanted is there and none of the new"""
+    table = list(sections(layout))
+    panes = {pane_name(layout, at): i for i, (at, tag, _) in enumerate(table) if tag in PANE_TAGS}
+    lacking = [p for p in wanted if p not in panes]
+    if lacking:
+        raise ValueError("%s: no pane %s" % (name, ", ".join(lacking)))
+    if any(p in panes for p in new):
+        raise ValueError("%s: it has the new panes already" % name)
+    return table, panes
+
+
 def add_pane(name, layout, param):
-    """The menu's layout with the panes moved and the new button's pane right after the one it copies"""
-    above, step, moves = MENUS[name]
-    source = next(b[1]["PaneName"][1] for b in byml_load(param)[1][1]["ButtonInfoGenerateTable"][1]
-                  if b[1]["UniqueName"][1] == above)
+    """The menu's layout with the panes moved and each new button's pane right after the one it copies"""
+    moves, places, scales = MENUS[name]
+    named = {b[1]["UniqueName"][1]: b[1]["PaneName"][1] for b in byml_load(param)[1][1]["ButtonInfoGenerateTable"][1]}
     out = bytearray(layout)
-    table = list(sections(out))
-    panes = {pane_name(out, at): i for i, (at, tag, _) in enumerate(table) if tag in PANE_TAGS}
-    lacking = [p for p in (source, *moves) if p not in panes]
-    if lacking or PANE in panes:
-        raise ValueError("%s: %s" % (name, "no pane " + ", ".join(lacking) if lacking else PANE + " is there already"))
-    for pane, up in moves.items():
-        at = table[panes[pane]][0]
-        struct.pack_into("<f", out, at + 0x30, struct.unpack_from("<f", out, at + 0x30)[0] + up)
-    i = panes[source]
-    start, tag, _ = table[i]
-    if tag != b"prt1":
-        raise ValueError("%s: %s is no part" % (name, source))
-    j = children_end(table, i)[1]
-    end = table[j][0]
-    copy = bytearray(out[start:end])
-    copy[0xC:0x24] = PANE.encode().ljust(24, b"\0")
-    struct.pack_into("<f", copy, 0x30, struct.unpack_from("<f", copy, 0x30)[0] - step)
-    out[end:end] = copy
+    table, panes = panes_of(name, out, (*(named[button] for button, _, _ in places.values()), *moves), places)
+    for pane, (right, up) in moves.items():
+        move(out, table[panes[pane]][0], right, up)
+    for pane, (button, right, up) in reversed(places.items()):
+        table = list(sections(out))
+        i = next(k for k, (at, tag, _) in enumerate(table) if tag in PANE_TAGS and pane_name(out, at) == named[button])
+        start, tag, size = table[i]
+        if tag != b"prt1":
+            raise ValueError("%s: %s is no part" % (name, named[button]))
+        j = children_end(table, i)[1]
+        end = table[j][0]
+        copy = bytearray(out[start:end])
+        copy[0xC:0x24] = pane.encode().ljust(24, b"\0")
+        move(copy, 0, right, up)
+        text = copy.find(b"txt1", 0, size)
+        if text >= 0:   # (a text of its own, an icon's name: made with a word's room)
+            struct.pack_into("<H", copy, text + 0x54, LABEL_ROOM)
+        out[end:end] = copy
+        struct.pack_into("<H", out, 0x10, struct.unpack_from("<H", out, 0x10)[0] + j - i)
+    for at, tag, _ in sections(out):
+        if tag in PANE_TAGS and pane_name(out, at) in scales:
+            x, y = struct.unpack_from("<ff", out, at + 0x44)
+            struct.pack_into("<ff", out, at + 0x44, x * scales[pane_name(out, at)], y * scales[pane_name(out, at)])
+    for at, tag, size in list(sections(out)):   # (the group of the panes the icons' animation has)
+        if name == "Pause" and tag == b"grp1" and out[at + 8:at + 42].split(b"\0")[0] == STATE.encode():
+            count = struct.unpack_from("<H", out, at + 42)[0]
+            out[at + size:at + size] = b"L_AchBtn".ljust(24, b"\0")
+            struct.pack_into("<I", out, at + 4, size + 24)
+            struct.pack_into("<H", out, at + 42, count + 1)
+            break
     struct.pack_into("<I", out, 0xC, len(out))
-    struct.pack_into("<H", out, 0x10, struct.unpack_from("<H", out, 0x10)[0] + j - i)
+    return bytes(out)
+
+
+def place_icons(animation):
+    """The course menu's icons' animation with their places of PLACES, and the new one's entry last"""
+    pai = animation.index(b"pai1")
+    size = struct.unpack_from("<I", animation, pai + 4)[0]
+    count, table = struct.unpack_from("<HI", animation, pai + 14)
+    starts = list(struct.unpack_from("<%dI" % count, animation, pai + table))
+
+    def curve(kind, target, form, keys):
+        return kind + struct.pack("<IIBBBxHxxI", 1, 12, 0, target, form, len(keys), 12) + b"".join(keys)
+
+    entries, seen = [], {}
+    for start, end in zip(starts, starts[1:] + [size]):
+        entry = animation[pai + start:pai + end]
+        name = entry[:28].split(b"\0")[0].decode()
+        tags = [entry[a:b] for a, b in zip(*(lambda o: (o, o[1:] + [len(entry)]))(list(
+            struct.unpack_from("<%dI" % entry[28], entry, 32))))]
+        seen[name] = {t[:4]: t for t in tags}
+        if set(seen[name]) != {b"FLPA", b"FLVI"}:
+            raise ValueError("%s: %s has other curves" % (STATE, name))
+        entries.append(name)
+    if sorted(entries + ["L_AchBtn"]) != sorted(PLACES):
+        raise ValueError("%s: other panes: %s" % (STATE, ", ".join(entries)))
+    seen["L_AchBtn"] = {b"FLVI": curve(b"FLVI", 0, 1, [struct.pack("<fI", 0.0, 1)])}   # (always there)
+    blobs = []
+    for name in entries + ["L_AchBtn"]:
+        a, b, c = PLACES[name]
+        # (a frame's own place holds from it to the next: two keys at each step, as the game's)
+        keys = [struct.pack("<fff", frame, x, 0.0) for frame, x in ((0, a), (1, a), (1, b), (2, b), (2, c))]
+        place, shown = curve(b"FLPA", 0, 2, keys), seen[name][b"FLVI"]
+        blobs.append(name.encode().ljust(28, b"\0") + struct.pack("<BBxxII", 2, 0, 40, 40 + len(place)) + place + shown)
+    head = bytearray(animation[pai:pai + table])
+    at = table + 4 * len(blobs)
+    offsets = []
+    for blob in blobs:
+        offsets.append(at)
+        at += len(blob)
+    struct.pack_into("<I", head, 4, at)
+    struct.pack_into("<H", head, 14, len(blobs))
+    out = bytearray(animation[:pai]) + head + struct.pack("<%dI" % len(offsets), *offsets) + b"".join(blobs) + animation[pai + size:]
+    struct.pack_into("<I", out, 0xC, len(out))
+    return bytes(out)
+
+
+def add_material(out, source, name, white):
+    """A copy of material number source at the end of the layout's materials, with its own name and white colour: its number"""
+    at, _, size = next(s for s in sections(out) if s[1] == b"mat1")
+    n = struct.unpack_from("<H", out, at + 8)[0]
+    offsets = list(struct.unpack_from("<%dI" % n, out, at + 12))
+    start = offsets[source]
+    copy = bytearray(out[at + start:at + min([o for o in offsets if o > start] or [size])])
+    copy[0:28] = name.encode().ljust(28, b"\0")
+    struct.pack_into(">I", copy, 0x28, white)   # (28 the name, flags, unknown, black, white: R G B A)
+    body = bytes(out[at + 12 + 4 * n:at + size])
+    head = struct.pack("<%dI" % (n + 1), *(o + 4 for o in offsets), size + 4)
+    new = bytearray(out[at:at + 12]) + head + body + copy
+    struct.pack_into("<I", new, 4, len(new))
+    struct.pack_into("<H", new, 8, n + 1)
+    out[at:at + size] = new
+    return n
+
+
+def add_row_panes(layout):
+    """The Options row's layout with N_Ach last under N_All"""
+    out = bytearray(layout)
+    names = [p[0] for p in ROW_PARTS]
+    table, panes = panes_of(ROW, out, ["N_All", "N_Subject", "T_SubjectHD"] + [p[1] for p in ROW_PARTS], [ROW_PANE] + names)
+
+    def material_at(at, tag):
+        return at + (0x64 if tag == b"pic1" else 0x58)
+
+    numbers = {}
+    for name, source, _, _, _, _, more in ROW_PARTS:
+        if "white" in more:
+            at, tag, _ = table[panes[source]]
+            numbers[name] = add_material(out, struct.unpack_from("<H", out, material_at(at, tag))[0], name, more["white"])
+            table = list(sections(out))   # (each pane keeps its place among them)
+    def user_data(pane):
+        at, tag, size = table[panes[pane] + 1]
+        return bytes(out[at:at + size]) if tag == b"usd1" else b""
+
+    parts, count = b"", 0
+    for name, source, x, y, width, height, more in ROW_PARTS:
+        at, tag, size = table[panes[source]]
+        # (its user data: a pill's round shape, and how far a text too long for its pane shrinks, as T_SubjectHD's does)
+        data = user_data("T_SubjectHD" if tag == b"txt1" else source)
+        pane = bytearray(out[at:at + size])
+        pane[0xC:0x24] = name.encode().ljust(24, b"\0")
+        struct.pack_into("<ff", pane, 0x2C, x, y)
+        struct.pack_into("<ff", pane, 0x4C, width, height)
+        pane[8] = pane[8] & ~1   # (hidden: the host shows what a row has)
+        if name in numbers:
+            struct.pack_into("<H", pane, material_at(0, tag), numbers[name])
+        if tag == b"txt1":
+            struct.pack_into("<H", pane, 0x54, more["room"])
+            struct.pack_into("<ff", pane, 0x70, more["size"], more["size"])
+            if more.get("centre"):
+                pane[0x5C] = 0
+        parts += pane + data
+        count += 2 if data else 1
+    group = bytearray(out[table[panes["N_Subject"]][0]:][:table[panes["N_Subject"]][2]])
+    group[0xC:0x24] = ROW_PANE.encode().ljust(24, b"\0")
+    group[8] &= ~1
+    end = table[children_end(table, panes["N_All"])[1] - 1][0]   # (N_All's own pae1: last under it, over its other panes)
+    out[end:end] = bytes(group) + b"pas1" + struct.pack("<I", 8) + parts + b"pae1" + struct.pack("<I", 8)
+    struct.pack_into("<I", out, 0xC, len(out))
+    struct.pack_into("<H", out, 0x10, struct.unpack_from("<H", out, 0x10)[0] + count + 3)
     return bytes(out)
 
 
@@ -239,9 +416,14 @@ def generate(files, read_pack, wide, out, say=print):
                 return f.read()
 
         growth = dict(pack_growth)   # (of the shape's own files)
-        for name in MENUS:
+        for name in (*MENUS, ROW):
             archive, entry = decompress(base("Layout", name + SUFFIX, layouts)), "blyt/%s.bflyt" % name
-            grown = sarc_replace(archive, {entry: add_pane(name, one(archive, entry), params[name])})
+            made_of = one(archive, entry)
+            new = {entry: add_row_panes(made_of) if name == ROW else add_pane(name, made_of, params[name])}
+            if name == "Pause":
+                icons = "anim/Pause_%s.bflan" % STATE
+                new[icons] = place_icons(one(archive, icons))
+            grown = sarc_replace(archive, new)
             growth["Layout/" + (name + SUFFIX)[:-3]] = len(grown) - len(archive) + 0x2000
             write(os.path.join(out, shape, "Layout", name + SUFFIX), compress(grown))
         for name in tables:
@@ -251,7 +433,7 @@ def generate(files, read_pack, wide, out, say=print):
             write(os.path.join(out, SIZES), "".join("%d %s\n" % (n, name) for name, n in growth.items()).encode())
     # (last: the host takes the folder only with it, so a run that stopped half way is not read)
     write(os.path.join(out, STAMP), (VERSION + "\n").encode())
-    say("the pause menus' Quit Game button: made")
+    say("the pause menus' Achievements and Quit Game buttons: made")
 
 
 def main(argv=None):

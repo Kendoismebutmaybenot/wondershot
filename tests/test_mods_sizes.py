@@ -12,7 +12,8 @@ RomFS with a synthetic RESTBL table and synthetic .zs files: no game data) and m
   at once, the next start's order and switches read from it (a
   mod switched off serves nothing), "changed since the start" is 0 when moved back;
 - ExeFS patch files against the build's exefs_patches.txt: built in, or waiting for the next build;
-- what counts for playing together (hos_mods_stamp): contents, not names, looks or texts;
+- what counts for playing together (hos_mods_stamp) and for achievements (hos_mods_change_play): contents, not names, looks
+  or texts, also of a mod put in by hand, which has no list of its looks (tests/test_mod_looks.py has the rules);
 - files the Builder put together from several mods (mods/.combined) serve only for the order nx2/mod_store.py made them for;
 - with no mods folder nothing is served and nothing is written.
 
@@ -79,6 +80,7 @@ int main(int argc, char **argv) {
     const char *mode = argv[2];
     hos_mods_init(NULL);
     char out[1024];
+    if (!strcmp(mode, "plays")) return printf("%d %d\n", hos_mods_change_play(), hos_mods_play_alike()) < 0;
     if (!strcmp(mode, "show")) {
         const int served = hos_mods_romfs("Model/A.bfres.zs", out, sizeof out);
         printf("%016llx %016llx %d %s\n", (unsigned long long)start_key, (unsigned long long)hos_mods_stamp(), hos_mods_play_alike(),
@@ -192,6 +194,7 @@ def main():
 #define ZSTD_STATIC_LINKING_ONLY
 #include "zstd.h"
 #include "restbl.h"
+#include "mod_looks.h"
 #include "mods_list.h"
 #include "romfs.h"
 static DWORD last_error;
@@ -285,6 +288,24 @@ int hos_title_ui_romfs(const char *rel, char *out, size_t cap) { (void)rel; (voi
         one, two = show(pair("one", "a", "b")), show(pair("two", "x", "c"))
         check(one[1] == two[1] and not one[2], "the same gameplay files under other names, with other pictures, are the same mods")
         check(show(pair("looks", "a", "b", "Model/A.bfres.zs\r\n"))[2], "a model the converter found to be cosmetic does not count")
+        def plays(name, files):   # (what the achievements ask, what playing together asks: they agree)
+            root = tmp / name
+            put(root / "romfs" / TABLE, raw_frame(restbl({"Stage/A.byml": 1300})))
+            put(root / "romfs/Stage/A.byml.zs", raw_frame(b"the course"))
+            put(root / "romfs/Stage/B.bin", b"plain")
+            for rel, data in files.items():
+                put(root / "mods/by hand/romfs" / rel, raw_frame(data) if rel.endswith(".zs") else data)
+            change, alike = subprocess.run([str(exe), str(root), "plays"], capture_output=True, text=True, timeout=60, check=True).stdout.split()
+            check(change != alike, name + ": the two answers differ")
+            return change == "1"
+        picture = b"BNTX" + bytes(60)
+        hand = {"Model/T.bntx.zs": picture, "Effect/E.byml.zs": b"sparks", "UI/U.bin": b"u", TABLE: restbl({"Model/T.bntx": 900}),
+                "Stage/A.byml.zs": b"the course", "Stage/B.bin": b"plain"}
+        check(not plays("hand looks", hand), "pictures, effects and the game's own files put in by hand, without a list, count as looks")
+        check(plays("hand course", {**hand, "Stage/A.byml.zs": b"the curse!"}), "a changed course of the same size counts")
+        check(plays("hand plain", {**hand, "Stage/B.bin": b"plaim"}), "a changed file that is no .zs counts")
+        check(plays("hand new", {**hand, "Stage/C.byml.zs": b"new"}), "a new course counts")
+        check(plays("hand model", {**hand, "Model/A.bfres.zs": b"a model the game has not"}), "an unknown model counts")
         check(not show(pair("other", "a", "b", "UI/Icon.bntx.zs\n"))[2], "a list that names another file changes nothing")
 
         root = pair("both", "a", "b")

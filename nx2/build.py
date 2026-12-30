@@ -64,6 +64,31 @@ OPUS = os.path.join(kit.HERE, "..", "third_party", "opus")
 ZSTD = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "zstd", "lib"))
 ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "oot_heart_containers.c", "wonder_palette.c")   # (the host files that use it: a mod's size table; the game's
 # stream decode; the mods' packs; the boss heart containers' ids, read from the map files for the Discord status)
+RECOMP_ACH = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "recomp-achievements"))
+# Recomp Achievements (third_party/recomp-achievements): the events part of the SDK and the rcheevos sources rl_achievements.c
+# links to. Built with the host into the game's executable (not in nx2/third_party_objects.py's prebuilt set); host/*.c can
+# include rl_achievements.h.
+RECOMP_ACH_SOURCES = (
+    "sdk/src/rl_achievements.c",
+    "sdk/src/rl_ra.c",
+    "sdk/third_party/cjson/cJSON.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_alloc.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_condition.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_condset.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_format.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_lboard.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_memref.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_operand.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_richpresence.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_runtime.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_trigger.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_typed_value.c",
+    "sdk/third_party/rcheevos/src/runtime/rc_value.c",
+    "sdk/third_party/rcheevos/src/util/md5.c",
+    "sdk/third_party/rcheevos/src/util/rc_util.c",
+)
+RECOMP_ACH_INCLUDES = ("sdk/include", "sdk/src", "sdk/third_party/cjson",
+                       "sdk/third_party/rcheevos/include", "sdk/third_party/rcheevos/src")
 OBJ_CACHE = os.path.join(kit.WORK, "objcache")
 # (LONGSHOT_OBJ_STORE: one store of objects for every work folder, nx2/object_store.py. Its folder for this work folder's compiler
 # and headers, or None)
@@ -471,7 +496,7 @@ def HOT_ORDER():
 
 HOST_LIBS = ["-lpthread", "-ldl", "-lm"] if LINUX else \
     ["-lwinhttp", "-luser32", "-lwinmm", "-ladvapi32", "-lole32", "-lshell32", "-lgdi32", "-ldbghelp",
-     "-lsetupapi", "-lwinusb", "-lhid"]   # (the last three: host/pad_switch2.c, the Switch 2 Pro Controller over USB)
+     "-lsetupapi", "-lwinusb", "-lhid", "-lws2_32"]   # (setupapi/winusb/hid: host/pad_switch2.c; ws2_32: Recomp Achievements and Tracy)
 GPU = os.path.join(kit.HERE, "..", "gpu")
 # FFmpeg (libavcodec's VP8/VP9 decoders, swscale) for nn::codec's video decoders (host/nn_video.c): the static build
 # in the Eglantine clone's package cache
@@ -706,6 +731,15 @@ def zstd_jobs(cc, flags, obj_dir, prefix, extra=b""):
             for f in ("common/debug.c", "common/entropy_common.c", "common/error_private.c", "common/fse_decompress.c",
                       "common/xxhash.c", "common/zstd_common.c", "decompress/huf_decompress.c", "decompress/zstd_ddict.c",
                       "decompress/zstd_decompress.c", "decompress/zstd_decompress_block.c")]
+
+
+def recomp_achievements_jobs(cc, obj_dir):
+    """Recomp Achievements (third_party/recomp-achievements) as compile jobs of the executable's C sources."""
+    flags = target() + CPU + ["-O2", "-g0", "-Wno-everything", "-DRC_DISABLE_LUA"] + \
+        (["-D_GNU_SOURCE"] if LINUX else []) + ["-I" + os.path.join(RECOMP_ACH, d) for d in RECOMP_ACH_INCLUDES]
+    deps = tree_headers(RECOMP_ACH)
+    return [(cc, os.path.join(RECOMP_ACH, rel), os.path.join(obj_dir, "recomp_" + os.path.basename(rel)[:-2] + ".o"), flags, deps)
+            for rel in RECOMP_ACH_SOURCES]
 
 
 def cpm_dirs(work=None):
@@ -1938,12 +1972,14 @@ def main():
     # as the three gpu headers the blob named before, so an edit to one of those kept their old objects.) What a file reads
     # from elsewhere (FFmpeg, dav1d, the system's) is in extras, as before
     host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
-        ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-DA64_POLLING"] + CX16 + WRITE_TRACK + \
+        ["-I" + HOST, "-I" + rt64, "-I" + gen, "-I" + os.path.join(RECOMP_ACH, "sdk", "include"),
+         "-Wno-everything", "-O2", "-g0", "-DA64_POLLING"] + CX16 + WRITE_TRACK + \
         (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
     if with_online:
         host_fl += ["-DWONDER_WITH_ONLINE"]
-    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD)
-    host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party"))
+    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD, os.path.join(RECOMP_ACH, "sdk", "include"))
+    host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party")) + \
+        tree_headers(os.path.join(RECOMP_ACH, "sdk", "include"))
     host_extras = ffmpeg_version_key()
     dav1d = dav1d_windows() if host_srcs else None
     dav1d_fl = ["-DLONGSHOT_DAV1D", "-I" + os.path.join(dav1d, "include")] if dav1d else []
@@ -2017,6 +2053,9 @@ def main():
                      os.path.join(obj_dir, "host_tracy_client.o"),
                      target() + CPU + ["-std=c++17", "-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + TRACY_FLAGS + ["-DTRACY_EXPORTS"],
                      tracy_tree()))
+    # Recomp Achievements (third_party/recomp-achievements): the SDK's events part in the game's executable
+    if host_srcs:
+        jobs += recomp_achievements_jobs(cc, obj_dir)
     # libopus 1.5.2 (third_party/opus, from TOTKPort): nn::codec's hardware Opus decoder (host/nn_codec.c)
     # (longshot: built for the same CPU target as the rest (CPU), so its float code can be vectorized where the target has
     # AVX2: the vendored copy has no x86 intrinsics files of its own)

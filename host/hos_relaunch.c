@@ -189,6 +189,8 @@ void hos_close_finish(void) {
     hos_coop_bye();   /* (Wondershot, wonder_coop_room.c) the other players go on at once */
     void hos_fs_wait_writes(void);   /* (nn_fs.c: a file the game is writing, up to 3 s) */
     hos_fs_wait_writes();
+    void hos_ach_stop(void);   /* (Wondershot, wonder_achievements.c: written out before a restart's new process) */
+    hos_ach_stop();
     hos_log("stop: close work done (a file the game was writing waited for, at most 3 s)");
     hos_ab_end();   /* (longshot) HOS_AB: the sides' sums in the log (host/hos_ab.c) */
     void hos_vi_present_trace_end(void);   /* (nn_vi.c, HOS_PRESENT_TRACE: its last rows; ExitProcess runs no atexit) */

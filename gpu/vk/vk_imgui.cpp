@@ -225,6 +225,49 @@ void name_fonts() {
     }
 }
 
+// ---- the game's own lettering, for a text of Wondershot's among the game's (the achievements' notice) ----
+// The game's menus draw Latin, Greek and Cyrillic with DIN and each other script with a font of its own, as its composite font
+// (fcpx/MsgFont.bfcpx) puts them together. Thai is ours: the game's lacks the places of the tone marks thai_shape.h picks
+ImFont* native_ = nullptr;
+std::string native_want, native_made;
+void make_native_font() {
+    if (native_want.empty() || native_want == native_made || !fonts_.strong) return;
+    native_made = native_want;
+    static const struct { const char *lang, *pack, *name; } scripts[] = {
+        {"ja", "Font", "VDL-GigaJr-Ultra"}, {"zh-Hans", "Font_CNzh", "FZRuiZHK_Cu"}, {"zh-Hant", "Font_TWzh", "FZLTZCHB"},
+        {"ko", "Font_KRko", "AsiaKSWGI4-R"}};
+    ImFont* made = game_font("ninP-DIN2014-ADD4-XB");
+    if (!made) return;
+    const auto add = [&](std::vector<unsigned char> bytes, const char* name) {
+        if (bytes.empty()) return;
+        void* data = IM_ALLOC(bytes.size());   // (the atlas owns it)
+        memcpy(data, bytes.data(), bytes.size());
+        ImFontConfig cfg;
+        cfg.MergeMode = true, cfg.DstFont = made;
+        snprintf(cfg.Name, sizeof cfg.Name, "%s", name);
+        ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data, (int)bytes.size(), 18.0f, &cfg);
+    };
+    ImFontConfig thai;
+    thai.MergeMode = true, thai.DstFont = made, thai.FontDataOwnedByAtlas = false;
+    ImGui::GetIO().Fonts->AddFontFromMemoryTTF((void*)wondershot_font_thai_strong, (int)wondershot_font_thai_strong_size, 18.0f, &thai);
+    for (const auto& f : scripts) {
+        if (native_want != f.lang) continue;
+        game_font::Reader reader;
+        reader.host_file = host_game_file;
+        if (reader.open(romfs_dir())) add(reader.read_wonder(f.pack, f.name), f.name);
+    }
+    for (const auto& f : kScriptFonts) {   // (a letter those lack)
+        if (native_want != f.lang) continue;
+        for (const char* sp : f.system) {
+            std::vector<unsigned char> b;
+            if (!sp || !game_font::read_file(expand(sp), b)) continue;
+            add(std::move(b), sp);
+            break;
+        }
+    }
+    native_ = made;
+}
+
 // ---- textures: made and updated on the present's command buffer, let go some frames later ----
 struct Tex {
     VkImage image = VK_NULL_HANDLE;
@@ -523,6 +566,7 @@ bool begin(uint32_t w, uint32_t h) {
     last = now;
     script_fonts(i18n::lang_code());   // (the menu's language's letters: merged in once, before the frame)
     name_fonts();   // (and those of the languages' names last frame's Language rows showed: the frame after, ? until then)
+    make_native_font();
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     bake_some();
@@ -539,6 +583,15 @@ void prebake(const float* px, int n) {
         for (ImFont* f : {fonts_.body, fonts_.strong, fonts_.heading}) to_bake.push_back({f, px[i]}), kept.push_back({f, px[i]});
     }
 }
+void native_font_for(const char* lang) { native_want = lang; }
+ImTextureData* new_picture(int n) {
+    ImTextureData* t = IM_NEW(ImTextureData)();
+    t->Create(ImTextureFormat_RGBA32, n, n);
+    t->UseColors = true;
+    ImGui::RegisterUserTexture(t);
+    return t;
+}
+ImFont* native_font() { return native_ ? native_ : fonts_.strong; }
 ImTextureData* logo(float* aspect) {
     *aspect = logo_aspect;
     return logo_;

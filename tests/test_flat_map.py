@@ -96,6 +96,9 @@ enum { MKWVK_SECOND_TEXTURE = 0x80000, MKWVK_SECOND_TEXTURE_IDS = 0x20000, MKWVK
 bool texture_has_second(const Texture*) { return false; }
 Texture* texture_get_second(const nvn_tex*, const Texture*, int) { return nullptr; }
 constexpr int kPcIcons = 15;
+// (the achievements' pictures, out of the random handles' reach here as the PC Settings ones are)
+enum { MKWVK_ACH_TEXTURE = 0xFFFF0 + kPcIcons };
+namespace ach_icon { constexpr int kCount = 1; }
 VkImageView pc_icon_view(int which) { note("pc_icon", (uint64_t)which); return VK_NULL_HANDLE; }
 '''
 

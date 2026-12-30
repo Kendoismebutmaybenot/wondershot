@@ -340,6 +340,7 @@ static int hos_vi_wanted(void) { return cap; }
 static int wcn_on(void) { return 0; }
 static uint32_t wcn_look(uint32_t *s, int waits) { (void)s, (void)waits; return WC_NEVER; }
 static void hos_audio_coop_confirm(uint32_t sure) { (void)sure; }
+static void hos_ach_play_confirm(uint32_t sure) { (void)sure; }
 static int hos_wonder_coop_on(void) { return 1; }
 '''
 

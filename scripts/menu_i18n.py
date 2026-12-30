@@ -26,6 +26,8 @@ def overlay_files(root=ROOT):
                          "pc_settings_layout.h")]
     out += sorted((vk / "menu").glob("*.cpp"))
     out += [root / "host" / "wonder_online" / name for name in ("menu.inc", "coop_menu.inc")]
+    # (the achievements' screen and notice, and every achievement's title and description: a new one needs all the languages)
+    out += [vk / "menu_achievements.inc", vk / "menu_ach_notice.inc", root / "host" / "wonder_achievement_list.h"]
     return out
 
 
@@ -203,6 +205,8 @@ def check(root=ROOT):
             if key[: len(key) - len(key.lstrip(" "))] != text[: len(text) - len(text.lstrip(" "))] or \
                key[len(key.rstrip(" ")):] != text[len(text.rstrip(" ")):]:
                 problems.append('%s: the outer spaces of "%s"' % (code, key))
+            if re.search("[\u0e00-\u0e7f]\\u200b?[0-9]", text):   # (Thai has a space before a number; a place to break shows none)
+                problems.append('%s: no space before the number in "%s"' % (code, key))
             if text == key and not not_a_text(key) and key not in term and key not in allow.get("same " + code, set()):
                 problems.append('%s: "%s" is left in English (translate it, or allow it)' % (code, key))
     excused = term | allow.get("hidden", set()) | allow.get("english", set()) | allow.get("internal", set())

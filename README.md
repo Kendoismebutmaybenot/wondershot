@@ -17,6 +17,7 @@
 - **Upscaling and anti-aliasing** with [NVIDIA DLSS and DLAA](#optional-nvidia-dlss), [AMD FSR](#amd-fsr-upscaling) or [Intel XeSS](#intel-xess-super-resolution-on-windows), on supported GPUs. FSR 3.1 is built in on Windows and Linux; DLSS, FSR 4 and XeSS (on Windows) are optional extras you tick before building.
 - **[NVIDIA DLSS Ray Reconstruction](#optional-nvidia-dlss)** (optional, off by default) on supported GeForce RTX GPUs: NVIDIA's AI denoiser for the ray-traced lighting, shadows and reflections, with Presets F and E. Needs ray tracing on and DLSS or DLAA as the upscaler. Turn it on under **Graphics → Upscaling**.
 - **PC Settings in the game's own Options menu**: display, graphics, performance, audio, controls, system and cheats, drawn in Wonder's style, from the world map's menu or the pause menu. Changes apply and save at once, and settings that need a restart ask for one when you leave.
+- **Achievements**: 48 of Wondershot's own, for the story, collecting, Bellabel Park, challenges, coins and co-op. Open them with the Achievements button on the world map's Main Menu or the trophy in a course's pause menu. They are kept for each user, work offline, and are sent to RecompLauncher when it started the game. The unlock notice can be turned off.
 - **Quit Game in the game's own pause menus**: under Exit Course in a course and under Return to Title on the world map. It asks first, then closes the game.
 - **PC settings on the title screen**: a cogwheel where the Switch 2 Edition has "Launch Nintendo Switch edition". It opens the game's own Options menu on PC Settings, and B goes back to the title.
 - **F1 / Insert or start and select** opens recomp settings in game.
@@ -143,6 +144,7 @@ If minigames repeatedly show connection warnings above 60 FPS, try a 60 FPS cap.
 - **[Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot)** by MagicBeanDev: the foundation for Wondershot's recompiler, runtime, and renderer. See the [original Longshot README](docs/LONGSHOT_README.md) and [third-party directory](third_party/) for the projects Longshot builds on.
 - **[RenoDX](https://github.com/clshortfuse/renodx):** inspiration for the HDR approach.
 - **[RenHDrum](https://github.com/trzz1214/RenHDrum)** by trzz1214: wired DualSense HD haptics.
+- **[Recomp Achievements](https://github.com/elripalda/RecompAchievements)** by Ripalda: the achievements SDK in the game executable.
 - **[Mario Kart World Recomp](https://github.com/adriadam10/mkw-recomp)** by adriadam10: the model for the mod manager's design.
 - **[Wonder RSTB Upgrader](https://github.com/Vadenimo/Wonder-RSTB-Upgrader)** by Vadenimo: a reference for the game's resource size tables.
 - **[7-Zip](https://www.7-zip.org/)** by Igor Pavlov: unpacks mod archives. It is under the GNU LGPL with the unRAR restriction, and its licence comes with the Builder.

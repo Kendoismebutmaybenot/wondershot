@@ -298,6 +298,7 @@ void hos_threads_aside_home(void);
 int hos_audio_tick_frame(uint32_t tick, int rescue);
 void hos_audio_coop_begin(uint32_t tick), hos_audio_coop_end(uint32_t tick);
 void hos_audio_coop_back(uint32_t wrong), hos_audio_coop_confirm(uint32_t sure);
+void hos_ach_play_confirm(uint32_t sure);   /* (wonder_achievement_play.c) */
 /* A timed-out worker has not handed its state back. Give it another chance before ending the session. */
 static int64_t wait_workers(int (*which)(const char *), int64_t limit) {
     const char *busy = NULL;
@@ -484,6 +485,7 @@ static uint32_t sure;                    /* every tick below ran with what was r
 static uint32_t look_for(int waits) {
     const uint32_t wrong = wcn_on() && !over ? wcn_look(&sure, waits) : (sure = WC_NEVER);
     if (!over) hos_audio_coop_confirm(wrong < sure ? wrong : sure);
+    hos_ach_play_confirm(wrong < sure ? wrong : sure);
     return wrong;
 }
 static uint32_t look(void) { return look_for(0); }

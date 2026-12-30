@@ -232,6 +232,7 @@ class Store:
         self.tx = self.root / ".wondershot-transaction"
         self.both = self.root / ".combined"
         self.created = self.root / ".wondershot-created-list"
+        self.judged = self.root / ".wondershot-looks.json"
         self.state = Path(host.list_file(self.install))
         check(self.state.name == "mods.json", "The settings path does not point to mods.json.")
 
@@ -270,7 +271,7 @@ class Store:
         self.order = [mid for mid in self.by_id if mid in self.paths]
 
     def listing(self):
-        mods, owners, done = [], self.owners(), self.combined()
+        mods, owners, done, judged = [], self.owners(), self.combined(), self.by_hand()
         for i, mid in enumerate(self.order):
             path = self.paths[mid]
             files = {k: v[0] for k, v in files_of(path).items() if k.split("/")[0].lower() in ROOTS}
@@ -281,6 +282,8 @@ class Store:
             if (path / META).is_file():
                 data = json.loads((path / META).read_bytes())
                 m.update({k: data[k] for k in (*m, "gb_date", "file_date") if k in data})
+            elif mid in judged:
+                m["online"] = judged[mid]["online"]
             m.update(id=mid, folder=mid[6:], enabled=self.by_id[mid].get("enabled", True),
                      order=i, size=sum(files.values()), files=len(files), update=None)
             mods.append(m)
@@ -415,6 +418,32 @@ class Store:
             data.update(online=online, looks_rules=mod_convert.LOOKS_RULES)
             atomic(path / META, json.dumps(data, ensure_ascii=False).encode())
             (self.both / "key.txt").unlink(missing_ok=True)   # (its own list is made of theirs)
+
+    def by_hand(self):
+        """{mod: what judge() found} of the mods put into the folder by hand"""
+        try:
+            return {k: v for k, v in json.loads(self.judged.read_bytes()).items() if v["online"] in ("cosmetic", "gameplay") and v["of"]}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+
+    def judge(self):
+        """Look at the mods put into the folder by hand, again when their files or the game's changed: do they only change looks?"""
+        import game_names
+        import mod_convert
+        mods = [mid for mid in self.order if not (self.paths[mid] / META).is_file()]
+        have = self.by_hand()
+        if not mods and not have:
+            return
+        version = game_names.of(self.install).sizes if mods else ""
+        of = {mid: digest(json.dumps([mod_convert.LOOKS_RULES, version, sorted((n, size, p.stat().st_mtime_ns) for n, (size, p) in files_of(self.paths[mid]).items())]).encode())
+              for mid in mods}
+        now = {mid: have[mid] for mid in mods if mid in have and have[mid]["of"] == of[mid]}
+        todo = {self.paths[mid]: mid for mid in mods if mid not in now}
+        with contextlib.suppress(OSError, ValueError, mod_convert.Unsupported):
+            if todo:
+                now |= {todo[path]: dict(online=online, of=of[todo[path]]) for path, online in mod_convert.by_hand(todo, self.install).items()}
+        if now != have:
+            atomic(self.judged, json.dumps(now, ensure_ascii=False).encode())
 
     def looks(self, mid):
         import mod_convert

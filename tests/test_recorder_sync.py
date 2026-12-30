@@ -221,6 +221,7 @@ def check_sources():
             if path.name == "vk_menu.cpp":
                 # The online UI fragment is implementation included in the menu's namespace.
                 later = later.replace('#include "../../host/wonder_online/menu.inc"', '').replace('#include "../../host/wonder_online/coop_menu.inc"', '')
+                later = later.replace('#include "menu_achievements.inc"', '').replace('#include "menu_ach_notice.inc"', '')
             if "#include" in later:
                 problems.append("%s: vk_work.h is not its last header include" % path.name)
         else:

@@ -2248,10 +2248,10 @@ def dump_hdr_programs(out, dumps):
 
 def make_wide_ui(out):
     """wide_ui/ for 21:9, 32:9, 4:3 and 16:10 screens, from the folder's own layouts; a failure leaves the 16:9 UI in the
-    middle. Then quit_ui/ and title_ui/, the pause menus' Quit Game button and the title screen's PC settings button over those
+    middle. Then quit_ui/ and title_ui/, the pause menus' Achievements and Quit Game buttons and the title screen's PC settings button over those
     and the 16:9 ones; a failure leaves the menus the game's. And thai/, Thai for a copy whose add-on content has none"""
     for script, folder, what in (("wonder_wide_ui.py", "wide_ui", "The wide/tall UI"),
-                                 ("wonder_quit_button.py", "quit_ui", "The pause menus' Quit Game button"),
+                                 ("wonder_quit_button.py", "quit_ui", "The pause menus' Achievements and Quit Game buttons"),
                                  ("wonder_title_button.py", "title_ui", "The title screen's PC settings button"),
                                  ("wonder_thai.py", "thai", "Thai from the game's own texts")):
         r = subprocess.run(PY + [os.path.join(HERE, script), "--game", out], cwd=ROOT, capture_output=True,

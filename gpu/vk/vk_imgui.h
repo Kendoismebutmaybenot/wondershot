@@ -15,6 +15,12 @@ namespace mkwvk::ui {
 /// cannot draw here (no views of the window's images: the surface does not allow drawing into them)
 bool begin(uint32_t w, uint32_t h);
 const Fonts& fonts();
+/// The font Mario Wonder writes its menus' buttons in, with that language's letters from the game's files too (and the system's
+/// for one they lack), or fonts().strong when the files have none. Asked for before a frame's begin (native_font_for), made there
+void native_font_for(const char* lang);
+ImFont* native_font();
+/// An n x n RGBA picture of the caller's, drawn like the logo: its pixels written before the frame ends
+ImTextureData* new_picture(int n);
 /// The start-up screen's logo (assets/longshot.png), or null; its width over its height in *aspect
 ImTextureData* logo(float* aspect);
 /// The frame's drawing over the window's image `index` (TRANSFER_DST_OPTIMAL before and after): new glyphs and textures

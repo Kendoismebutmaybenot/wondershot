@@ -4,6 +4,8 @@
 #include <sys/wait.h>
 int hos_rewind_on;   /* (no online co-op session) */
 #include "../host/nn_fs.c"
+void hos_ach_play_open(const char *p) { (void)p; }
+void hos_ach_play_saved(void) {}
 
 void hos_log(const char *fmt, ...) { (void)fmt; }
 

@@ -435,6 +435,8 @@ void a64_svc(Ctx *c, uint32_t imm) {
         void hos_vi_present_trace_end(void);
         hos_vi_present_trace_end();   /* (HOS_PRESENT_TRACE's rows still held: ExitProcess runs no atexit) */
         hos_log_flush();
+        void hos_ach_stop(void);   /* (Wondershot, wonder_achievements.c) */
+        hos_ach_stop();
         void hos_crash_clean_end(void);
         hos_crash_clean_end();
         ExitProcess(0);

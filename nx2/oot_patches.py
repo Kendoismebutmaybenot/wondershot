@@ -2177,6 +2177,57 @@ def patch_wonder_quit(s):
     return s, done
 
 
+# (Wondershot) The achievements (host/wonder_achievement_play.c): (function, its text the call goes after (None: the
+# function's start), the call). f_801db9b0 the game's frame. f_802065f0 the course's coin manager's frame, f_81092420 the
+# course context's end, f_810927f0 the course starting over (w1: 1 the whole course), f_81092990 its end (the result is
+# filled by L_810929e0). f_8108b4b0 adds delayed yellow coins (w1 the player, w3 how many); f_8108b860 takes a coin (x1 its
+# type, x2 the coin) and writes yellow ones after L_8108b948. f_80434490 and f_80d244f0: the damage cheat's two places, its
+# tick (x0 the component) and the hit about to be applied (x19), this call before the cheats' own.
+WONDER_ACH_SITES = (
+    (0x801db9b0, None, "hos_ach_play_frame(c, g_module_base);"),
+    (0x802065f0, None, "hos_ach_play_course(c, g_module_base);"),
+    (0x81092420, None, "hos_ach_play_gone(c);"),
+    (0x810927f0, None, "hos_ach_play_reload(c, g_module_base);"),
+    (0x81092990, "\nL_810929e0:;\n", "hos_ach_play_end(c, g_module_base);"),
+    (0x8108b4b0, None, "hos_ach_play_coin(c, (uint32_t)c->x[1], (uint32_t)c->x[3], g_module_base);"),
+    (0x8108b860, None, "hos_ach_play_flower(c, g_module_base);"),
+    (0x8108b860, "\nL_8108b948:;\n", "hos_ach_play_coin(c, (uint32_t)c->x[19], (uint32_t)c->x[21], g_module_base);"),
+    (0x80434490, None, "hos_ach_play_player(c, g_module_base);"),
+    (0x80434490, "\nL_80435918:;\n", "hos_ach_play_hit(c, g_module_base);"),
+    (0x80d244f0, "\nL_80d246b0:;\n", "hos_ach_play_hit(c, g_module_base);"),
+)
+WONDER_ACH_DECL = ("extern void hos_ach_play_frame(Ctx *, uint64_t);\n"
+                   "extern void hos_ach_play_course(Ctx *, uint64_t);\n"
+                   "extern void hos_ach_play_gone(Ctx *);\n"
+                   "extern void hos_ach_play_reload(Ctx *, uint64_t);\n"
+                   "extern void hos_ach_play_end(Ctx *, uint64_t);\n"
+                   "extern void hos_ach_play_coin(Ctx *, uint32_t, uint32_t, uint64_t);\n"
+                   "extern void hos_ach_play_flower(Ctx *, uint64_t);\n"
+                   "extern void hos_ach_play_player(Ctx *, uint64_t);\n"
+                   "extern void hos_ach_play_hit(Ctx *, uint64_t);\n")
+
+
+def patch_wonder_achievements(s):
+    """(s, the places with their call): each WONDER_ACH_SITES place calls the host, once"""
+    done = 0
+    for addr, place, call in WONDER_ACH_SITES:
+        span = _function_span(s, addr)
+        if span is None:
+            continue
+        at, _, end = span
+        body = s[at:end]
+        head = "void f_%x(Ctx *__restrict A64_NOESC c) {\n" % addr
+        anchor = place or head
+        if body.count(anchor) != 1:
+            continue
+        done += 1
+        if call not in body:
+            s = s[:at] + body.replace(anchor, anchor + "    " + call + "   /* (nx2/oot_patches.py: Achievements) */\n") + s[end:]
+    if done and WONDER_ACH_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WONDER_ACH_DECL, 1)
+    return s, done
+
+
 def patch_wonder_float(s):
     include = '#include "a64.h"\n'
     start = s.find(WONDER_FLOAT_HEAD)
@@ -3496,6 +3547,11 @@ def patch_file(s, name, protect_hearts=False):
     if quit_button != out:
         lines.append("oot_patches: Wonder Quit Game in the pause menus in " + name)
         out = quit_button
+    achievements, ach_done = patch_wonder_achievements(out)
+    counts["achievement places"] += ach_done
+    if achievements != out:
+        lines.append("oot_patches: Wonder achievements in " + name)
+        out = achievements
     before_row = out
     out, row_done, row_differ = patch_wonder_pc_row(out)
     counts["pc row functions"] += len(row_done)
@@ -3723,6 +3779,9 @@ def report(paths, counts, protect_hearts=False):
     if (pc_row or total["quit button places"]) and total["quit button places"] != len(WONDER_QUIT_SITES):
         print("oot_patches: WARNING: the pause menus' Quit Game was found in %d places of %d: its button may not work"
               % (total["quit button places"], len(WONDER_QUIT_SITES)))
+    if (pc_row or total["achievement places"]) and total["achievement places"] != len(WONDER_ACH_SITES):
+        print("oot_patches: WARNING: the achievements were found in %d places of %d: some will not be counted"
+              % (total["achievement places"], len(WONDER_ACH_SITES)))
     speed_hooks = total["speed hooks"]   # (SPEED_PLACES', in one file or several)
     camera_speed = total["camera speed"]   # (the turn-speed functions that scale by hos_camera_scale: patch_camera_speed)
     heap_sites = [total["heap GPU sites"], total["heap CPU sites"]]   # (patch_heap_retry, the supported build only)

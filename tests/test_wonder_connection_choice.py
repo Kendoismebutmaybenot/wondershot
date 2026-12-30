@@ -47,8 +47,11 @@ int hos_wonder_coop_pressed(int button) { (void)button; return 1; }
 void hos_title_ui_name(Ctx *c, uint64_t screen, uint64_t buf) { (void)c, (void)screen, (void)buf; }
 int hos_pcm_ptr_ok(uint64_t p) { return p >= 0x1000 && p < 0x10000 && !(p & 7); }
 void hos_pcm_box_text(Ctx *c, uint64_t box, const char *t) { (void)c, (void)box, (void)t; }
+void hos_pcm_box_fit(Ctx *c, uint64_t box, const char *t) { hos_pcm_box_text(c, box, t); }
+void hos_pcm_guide_text(Ctx *c, uint64_t box) { (void)c, (void)box; }
 uint64_t hos_pcm_pane(Ctx *c, uint64_t from, const char *name) { (void)c, (void)from, (void)name; return 0; }
 void hos_pcm_coop_ask(void) { asked++; }
+void hos_pcm_ach_ask(void) {}
 void hos_coop_opened(void) { opened++; }
 void hos_hid_tap(const char *presses) { (void)presses, taps++; }
 int wonder_online_node(void) { return -1; }
@@ -230,7 +233,8 @@ class Choice(unittest.TestCase):
             (Path(tmp) / "gpu/vk").mkdir(parents=True)
             (host / "hos.h").write_text(HOS)
             api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-            (Path(tmp) / "gpu/vk/vk_api.h").write_text(re.search(r"enum \{ MKWVK_QUIT_LABEL[^;]*;", api).group(0) + "\n")
+            (Path(tmp) / "gpu/vk/vk_api.h").write_text("".join(
+                re.search(p, api).group(0) + "\n" for p in (r"enum \{ MKWVK_QUIT_LABEL[^;]*;", r"enum \{ MKWVK_ACH_TEXTURE[^;]*;")))
             for name in files:
                 (host / name).write_bytes((ROOT / "host" / name).read_bytes())
             (host / "main.c").write_text(main)

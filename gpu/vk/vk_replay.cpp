@@ -6824,6 +6824,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         static bool warned;
         if (!warned) warned = true, logf("vk: colour vision correction unavailable for this presentation route");
     }
+    menu_game_rect((float)rect.x, (float)rect.y, (float)rect.w, (float)rect.h);
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height, applied_colour ? colour : 0);   // (longshot) Dear ImGui's overlays, over all of it
     menu_rumble_tick();   // (longshot: the Rumble strength row's own rumble, vk_menu.cpp)
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);

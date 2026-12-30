@@ -88,10 +88,13 @@ static char pcm_cursor_key[48];
 static int pcm_cursor_at = -1;
 
 /* (not in an Online Campaign session: every PC's Options follow the same presses there, and one player would set all the others'
-   PCs. The Insert menu is each PC's own) */
+   PCs. The Insert menu is each PC's own. But the achievements' pages are there: they have the same rows on every PC, and
+   nothing on them is set in a session) */
 int hos_coop_session(void);
+static int pcm_ach_asked, pcm_ach_direct;   /* (the Achievements button pressed; 1 while the screen it opened is open) */
+void hos_pcm_ach_ask(void) { pcm_ach_asked = 1; }   /* (wonder_quit_button.c) */
 static int pcm_is_options(Ctx *c, uint64_t screen) {
-    return screen && !hos_coop_session() && recomp_load64(c, screen) == PCM_OPTION_VTABLE;
+    return screen && (!hos_coop_session() || pcm_ach_direct) && recomp_load64(c, screen) == PCM_OPTION_VTABLE;
 }
 
 /* A function of the game's, called from here: x0..x4, its w0/x0 back. The caller's registers are kept */
@@ -326,6 +329,33 @@ void hos_pcm_box_text(Ctx *c, uint64_t box, const char *utf8) {
     uint16_t u[512];
     pcm_box_text16(c, box, u, pcm_utf16(utf8, u, 512));
 }
+/* the same, and the windows beside it the layout fits to a text (AdjustToTextOn: an icon's bubble) are fitted to this one, as
+   f_80044ae0 does when the layout is made: the text's size is the box's virtual +0x190 (s0 wide, s1 high), and f_801148c0 gives
+   a window that size with its margins. Only for the box that shows: a layout has one for each kind of letters */
+#define PCM_F_USER_DATA 0x801106c0ull   /* (x0 a pane, x1 a name) that user data of the pane's, or 0 */
+#define PCM_F_FIT_WINDOW 0x801148c0ull   /* (x0 a window, s0 and s1 the text's size) */
+#define PCM_S_ADJUST 0x82c57469ull   /* "AdjustToTextOn" */
+void hos_pcm_box_fit(Ctx *c, uint64_t box, const char *utf8) {
+    hos_pcm_box_text(c, box, utf8);
+    const uint64_t vt = recomp_load64(c, box), parent = recomp_load64(c, box + 0x18);
+    A64Fn size = vt ? a64_lookup(recomp_load64(c, vt + 0x190)) : 0;
+    A64Fn data = a64_lookup(PCM_F_USER_DATA), fit = a64_lookup(PCM_F_FIT_WINDOW);
+    if (!(recomp_load8(c, box + 0x58) & 1) || !size || !data || !fit || !pcm_ptr_ok(parent)) return;
+    const Ctx saved = *c;
+    c->x[0] = box, c->x[30] = 0;
+    size(c);
+    const uint64_t wide = (uint32_t)c->vreg[0][0], high = (uint32_t)c->vreg[1][0];
+    int guard = 0;
+    for (uint64_t link = recomp_load64(c, parent + 0x28); pcm_ptr_ok(link) && link != parent + 0x20 && guard < 64; link = recomp_load64(c, link + 8), guard++) {
+        c->x[0] = link - 8, c->x[1] = PCM_S_ADJUST, c->x[30] = 0;
+        data(c);
+        if (!c->x[0]) continue;
+        c->x[0] = link - 8, c->x[30] = 0;
+        c->vreg[0][0] = wide, c->vreg[1][0] = high, c->vreg[0][1] = c->vreg[1][1] = 0;
+        fit(c);
+    }
+    *c = saved;
+}
 static void pcm_set_text(Ctx *c, uint64_t part, const char *name, const char *utf8) {
     const uint64_t box = pcm_part_pane(c, part, name);
     if (!box) return;
@@ -378,7 +408,8 @@ static void pcm_title(Ctx *c, uint64_t screen, int page) {
    shows them), and shown again when a stock row or a row with a value is bound into the part */
 enum { PCM_MODE_NONE, PCM_MODE_ROW, PCM_MODE_VALUE, PCM_MODE_PLAIN };
 enum { PCM_PARTS = 16 };
-static struct { uint64_t part; int mode; uint32_t tex; volatile uint64_t mat[2]; } pcm_parts[PCM_PARTS];
+/* (ach, ach_mat, ach_tex, done: a row of the achievements' pages, pcm_ach_fill) */
+static struct { uint64_t part; int mode; uint32_t tex; volatile uint64_t mat[2]; int ach, done, pill; uint32_t ach_tex; volatile uint64_t ach_mat; } pcm_parts[PCM_PARTS];
 static uint64_t pcm_icon_slot_buf;
 static const char *const pcm_value_panes[] = {"N_SelectionBG", "P_SelectionBG", "N_Arrow", "N_ArrowL", "N_ArrowR", "N_ArrowHD"};
 static const char *const pcm_label_panes[] = {"T_Subject", "T_SubjectSelect", "T_SubjectHD", "T_SubjectHDSelect"};
@@ -387,17 +418,23 @@ static const char *const pcm_value_texts[] = {"T_Selection", "T_SelectionSelect"
 
 /* (f_821fc110, a picture's first texture bound) The texture slot to bind: the PC icon's (or the blank one) for the host's rows'
    icon pictures (a copy of the slot with its texture id changed; its sampler stays), else the picture's own */
+uint32_t hos_quit_ui_texture(Ctx *c, uint64_t material);   /* (wonder_quit_button.c: Achievements' picture in the course's menu, else 0) */
+static uint64_t pcm_slot_of(Ctx *c, uint64_t slot, uint32_t texture) {
+    if (!pcm_icon_slot_buf) pcm_icon_slot_buf = hos_sys_alloc(16, 16);
+    if (!pcm_icon_slot_buf) return slot;
+    recomp_store64(c, pcm_icon_slot_buf, recomp_load64(c, slot));
+    recomp_store64(c, pcm_icon_slot_buf + 8, recomp_load64(c, slot + 8));
+    recomp_store32(c, pcm_icon_slot_buf, texture);
+    return pcm_icon_slot_buf;
+}
 uint64_t hos_pcm_icon_slot(Ctx *c, uint64_t material, uint64_t slot) {
+    const uint32_t button = material && slot ? hos_quit_ui_texture(c, material) : 0;
+    if (button) return pcm_slot_of(c, slot, button);
     if ((!hos_pcm_top && !hos_pcm_custom) || !material || !slot) return slot;
     for (int i = 0; i < PCM_PARTS; i++)
-        if (pcm_parts[i].mode != PCM_MODE_NONE && (pcm_parts[i].mat[0] == material || pcm_parts[i].mat[1] == material)) {
-            if (!pcm_icon_slot_buf) pcm_icon_slot_buf = hos_sys_alloc(16, 16);
-            if (!pcm_icon_slot_buf) return slot;
-            recomp_store64(c, pcm_icon_slot_buf, recomp_load64(c, slot));
-            recomp_store64(c, pcm_icon_slot_buf + 8, recomp_load64(c, slot + 8));
-            recomp_store32(c, pcm_icon_slot_buf, pcm_parts[i].tex);
-            return pcm_icon_slot_buf;
-        }
+        if (pcm_parts[i].mode != PCM_MODE_NONE && (pcm_parts[i].mat[0] == material || pcm_parts[i].mat[1] == material ||
+                                                   (pcm_parts[i].ach && pcm_parts[i].ach_mat == material)))
+            return pcm_slot_of(c, slot, pcm_parts[i].ach && pcm_parts[i].ach_mat == material ? pcm_parts[i].ach_tex : pcm_parts[i].tex);
     return slot;
 }
 
@@ -431,6 +468,29 @@ static void pcm_label_colour(Ctx *c, uint64_t part, int heading) {
         recomp_store32(c, box + 0xec, heading ? PCM_HEADING_RGBA : pcm_box_colours[k].bottom);
     }
 }
+/* An achievements' page's row: drawn by the panes nx2/wonder_quit_button.py adds to a row (N_Ach: a picture in its own colours,
+   two lines, a value in its pill), the row's own label and value left empty; one with no second line keeps its own label, and
+   the notices' switch its value too. 0: the layout has none (a mod's), a plain row */
+static int pcm_ach_fill(Ctx *c, uint64_t part, const MkwVkPcItem *it) {
+    static const char *const texts[] = {"T_AchTitle", "T_AchTitleSel", "T_AchText", "T_AchTextSel", "T_AchValue", "T_AchValueDone"};
+    if (!(it->flags & MKWVK_PCM_ACHIEVEMENT) || !pcm_part_pane(c, part, "N_Ach")) return 0;
+    const int two = it->note[0] != 0, pill = it->kind != MKWVK_PCM_TOGGLE;
+    for (int i = 0; i < 6; i++) pcm_set_text(c, part, texts[i], i < 4 && !two ? "" : i < 2 ? it->label : i < 4 ? it->note : pill ? it->value : "");
+    return 1;
+}
+/* (each time the screen runs) Its panes as the row is now: under the cursor (the game's own label for that shows) dark on the
+   yellow plate, else light on the page; the value in its pill, green once unlocked */
+static void pcm_ach_panes(Ctx *c, uint64_t part, int done, int pill) {
+    const uint64_t label = pcm_part_pane(c, part, "T_SubjectSelect");
+    const int selected = label && (recomp_load8(c, label + 0x58) & 1);
+    pcm_show(c, part, "T_AchTitle", !selected), pcm_show(c, part, "T_AchText", !selected);
+    pcm_show(c, part, "T_AchTitleSel", selected), pcm_show(c, part, "T_AchTextSel", selected);
+    pcm_show(c, part, "P_AchPill", pill && !done && !selected), pcm_show(c, part, "P_AchPillDone", pill && done);
+    pcm_show(c, part, "P_AchIcon", 1);
+    pcm_show(c, part, "T_AchValue", !done), pcm_show(c, part, "T_AchValueDone", done);
+}
+static MkwVkPcItem pcm_filled;   /* (the last row pcm_fill filled) */
+static int pcm_filled_ach;       /* (... and whether it is drawn as an achievement) */
 /* A page's row's texts in a part: its label, its value (none: PCM_MODE_PLAIN), greyed when it cannot be changed now */
 static int pcm_fill(Ctx *c, uint64_t part, int index) {
     MkwVkPcItem it;
@@ -439,14 +499,16 @@ static int pcm_fill(Ctx *c, uint64_t part, int index) {
     pcm_fill_tex = pcm_row_tex(&it);
     const int has_value = (it.kind == MKWVK_PCM_CHOICE || it.kind == MKWVK_PCM_TOGGLE || it.kind == MKWVK_PCM_SLIDER ||
                            it.kind == MKWVK_PCM_TEXT || it.kind == MKWVK_PCM_BIND || it.kind == MKWVK_PCM_LINE ||
-                           it.kind == MKWVK_PCM_ACTION) && it.value[0];
+                           it.kind == MKWVK_PCM_ACTION || (it.flags & MKWVK_PCM_ACHIEVEMENT)) && it.value[0];
+    pcm_filled = it, pcm_filled_ach = pcm_ach_fill(c, part, &it);
+    const int own_value = pcm_filled_ach && it.kind != MKWVK_PCM_TOGGLE;
     pcm_label_colour(c, part, it.kind == MKWVK_PCM_HEADING);
-    for (size_t i = 0; i < sizeof pcm_label_panes / sizeof *pcm_label_panes; i++) pcm_set_text(c, part, pcm_label_panes[i], it.label);
+    for (size_t i = 0; i < sizeof pcm_label_panes / sizeof *pcm_label_panes; i++) pcm_set_text(c, part, pcm_label_panes[i], pcm_filled_ach && it.note[0] ? "" : it.label);
     for (size_t i = 0; i < sizeof pcm_value_texts / sizeof *pcm_value_texts; i++)
-        pcm_set_text(c, part, pcm_value_texts[i], has_value ? it.value : "");
+        pcm_set_text(c, part, pcm_value_texts[i], has_value && !own_value ? it.value : "");
     pcm_set_text(c, part, "T_SubjectHDSub", "");
     pcm_call(c, PCM_F_INVALID, part, (it.flags & MKWVK_PCM_GREY) ? 0 : 1, 0, 0, 0);
-    return has_value ? PCM_MODE_VALUE : PCM_MODE_PLAIN;
+    return has_value && !own_value ? PCM_MODE_VALUE : PCM_MODE_PLAIN;
 }
 
 /* (f_8144f100, the row bound: before f_8144f670) The PC Settings row's own label, or a page's row's texts; no value, arrows or
@@ -466,6 +528,8 @@ void hos_pcm_bound(Ctx *c, uint64_t screen, uint64_t part) {
         if (slot >= 0) {
             if (was == PCM_MODE_ROW || was == PCM_MODE_PLAIN)
                 for (size_t i = 0; i < sizeof pcm_value_panes / sizeof *pcm_value_panes; i++) pcm_show(c, part, pcm_value_panes[i], 1);
+            if (pcm_parts[slot].ach) pcm_show(c, part, "N_Ach", 0);
+            pcm_parts[slot].ach = 0;
             pcm_parts[slot].mat[0] = pcm_parts[slot].mat[1] = 0;
             pcm_parts[slot].mode = PCM_MODE_NONE;
             pcm_parts[slot].part = 0;
@@ -502,6 +566,17 @@ void hos_pcm_bound(Ctx *c, uint64_t screen, uint64_t part) {
                                 ? (uint32_t)(MKWVK_PCM_CATEGORY_TEXTURE + line) : pcm_fill_tex;
         pcm_parts[slot].mat[0] = icon ? recomp_load64(c, icon + 0xd8) : 0;
         pcm_parts[slot].mat[1] = icon_select ? recomp_load64(c, icon_select + 0xd8) : 0;
+        const int ach = hos_pcm_custom && pcm_filled_ach;
+        if (ach || pcm_parts[slot].ach) pcm_show(c, part, "N_Ach", ach);
+        if (ach) {
+            const uint64_t picture = pcm_part_pane(c, part, "P_AchIcon");
+            pcm_parts[slot].ach_mat = picture ? recomp_load64(c, picture + 0xd8) : 0;
+            pcm_parts[slot].ach_tex = (uint32_t)pcm_filled.raw;
+            pcm_parts[slot].done = (pcm_filled.flags & MKWVK_PCM_DONE) != 0;
+            pcm_parts[slot].pill = pcm_filled.kind != MKWVK_PCM_TOGGLE;
+            pcm_ach_panes(c, part, pcm_parts[slot].done, pcm_parts[slot].pill);
+        }
+        pcm_parts[slot].ach = ach;
     }
 }
 
@@ -829,6 +904,8 @@ static int64_t pcm_title_until;
 static int pcm_title_direct;
 void hos_pcm_title_ask(void) { pcm_title_until = hos_now_ns() + 10000000000LL; }
 void hos_pcm_open(Ctx *c, uint64_t screen) {
+    if (!screen || recomp_load64(c, screen) != PCM_OPTION_VTABLE) return;
+    pcm_ach_direct = pcm_ach_asked, pcm_ach_asked = 0;
     if (!pcm_is_options(c, screen)) return;
     pcm_screen = screen;
     pcm_queued = 0, pcm_focus_want = -1, pcm_skip_dir = 0, pcm_listening = 0, pcm_input_quiet = 0, pcm_quiet = 0;
@@ -840,14 +917,17 @@ void hos_pcm_open(Ctx *c, uint64_t screen) {
     }
     pcm_coop_direct = pcm_coop_asked, pcm_coop_asked = 0;
     pcm_title_direct = pcm_title_until && hos_now_ns() < pcm_title_until, pcm_title_until = 0;
-    if (pcm_coop_direct) pcm_queue(MKWVK_PCM_COOP, 0);
+    if (pcm_ach_direct) pcm_queue(MKWVK_PCM_ACH, 0);
+    else if (pcm_coop_direct) pcm_queue(MKWVK_PCM_COOP, 0);
     else if (pcm_title_direct) pcm_queue(MKWVK_PCM_LIST, 0);
 }
 void hos_pcm_destroy(Ctx *c, uint64_t screen) {
-    (void)c;
+    void pcm_guide_back(Ctx *c);
     if (screen != pcm_screen) return;
+    pcm_guide_back(c);
     pcm_screen = 0;
     pcm_title_direct = 0;
+    pcm_ach_direct = 0;
 }
 /* (f_814510e0, f_81451300: Left and Right on the focused row) 1: the PC Settings row or a page of PC Settings, whose values are
    the host's */
@@ -860,8 +940,8 @@ int hos_pcm_no_value(Ctx *c, uint64_t screen) {
 static int pcm_page_key(Ctx *c, uint64_t screen, uint32_t key) {
     const int option = pcm_focused_option(c, screen);
     const int at = option >= PCM_ID ? option - PCM_ID : -1;
-    /* (opened by Online Campaign, or by the title's cogwheel: back to the Main Menu, or the title) */
-    if (key == PCM_KEY_B && !pcm_depth && (pcm_page == MKWVK_PCM_COOP || (pcm_title_direct && pcm_page == MKWVK_PCM_LIST))) {
+    /* (opened by Online Campaign, by Achievements, or by the title's cogwheel: back to the menu it was opened from) */
+    if (key == PCM_KEY_B && !pcm_depth && (pcm_page == MKWVK_PCM_COOP || pcm_page == MKWVK_PCM_ACH || (pcm_title_direct && pcm_page == MKWVK_PCM_LIST))) {
         rx_pc_menu_save();
         return 0;
     }
@@ -1009,6 +1089,8 @@ static void pcm_hide_row_values(Ctx *c, uint64_t screen) {
         if (pcm_parts[i].part && (pcm_parts[i].mode == PCM_MODE_ROW || pcm_parts[i].mode == PCM_MODE_PLAIN))
             for (size_t k = 0; k < sizeof pcm_value_panes / sizeof *pcm_value_panes; k++)
                 pcm_show(c, pcm_parts[i].part, pcm_value_panes[k], 0);
+    for (int i = 0; i < PCM_PARTS; i++)
+        if (pcm_parts[i].part && pcm_parts[i].ach) pcm_ach_panes(c, pcm_parts[i].part, pcm_parts[i].done, pcm_parts[i].pill);
 }
 /* (f_8144fed0) The screen's update each frame */
 /* (a slider or a list of a PC Settings page, Left or Right held: the step again, as the Insert menu's sliders do, quicker the longer it
@@ -1035,8 +1117,46 @@ static void pcm_slider_repeat(Ctx *c, uint64_t screen) {
     pcm_page_key(c, screen, dir < 0 ? PCM_KEY_LEFT : PCM_KEY_RIGHT);
     if (pcm_queued) pcm_held_stop = 1;   /* (the step showed or hid rows, HDR: one step a hold, not on and off over and over) */
 }
+/* The key guide's Switch and Default Settings (the parts L_KeyGuide00 and 01, left of Back) have nothing to do on the achievements'
+   pages: hidden while one is shown. The guide is a layout every screen shares, so each part is known by the text the game sets in
+   it (hos_pcm_guide_text, which also shows it again: the next screen's text), and looked at before it is written */
+static struct { uint64_t pane; int hidden; } pcm_guide[2];
+static void pcm_guide_show(Ctx *c, int i, int shown) {
+    const uint64_t pane = pcm_guide[i].pane;
+    static const char name[] = "L_KeyGuide0";
+    /* (hidden is looked at again each frame: the game can show a part after its text is set) */
+    if (!pcm_ptr_ok(pane) || (shown && !pcm_guide[i].hidden)) return;
+    for (unsigned k = 0; k < sizeof name - 1; k++)
+        if (recomp_load8(c, pane + 0xb0 + k) != (uint8_t)name[k]) { pcm_guide[i].pane = 0, pcm_guide[i].hidden = 0; return; }
+    const uint32_t flags = (uint32_t)recomp_load8(c, pane + 0x58);
+    if (!shown && !(flags & 1)) return;   /* (the game's own hiding is not ours to undo) */
+    recomp_store8(c, pane + 0x58, shown ? flags | 1u : flags & ~1u);
+    pcm_guide[i].hidden = !shown;
+}
+void hos_pcm_guide_text(Ctx *c, uint64_t box) {   /* (wonder_quit_button.c: the text of a T_Function box was set) */
+    uint64_t pane = box;
+    for (int up = 0; up < 5; up++) {
+        pane = recomp_load64(c, pane + 0x18);
+        if (!pcm_ptr_ok(pane)) return;
+        char n[13];
+        for (unsigned k = 0; k < 13; k++) n[k] = (char)recomp_load8(c, pane + 0xb0 + k);
+        if (n[12] || strncmp(n, "L_KeyGuide0", 11) || (n[11] != '0' && n[11] != '1')) continue;
+        const uint64_t parent = recomp_load64(c, pane + 0x18);
+        if (!pcm_ptr_ok(parent) || recomp_load32(c, parent + 0xb0) != 0x42525f41u /* A_RB */) return;
+        const int i = n[11] - '0';
+        pcm_guide_show(c, i, 1);
+        pcm_guide[i].pane = pane, pcm_guide[i].hidden = 0;
+        return;
+    }
+}
+void pcm_guide_back(Ctx *c) { pcm_guide_show(c, 0, 1), pcm_guide_show(c, 1, 1); }
+static void pcm_ach_guide(Ctx *c) {
+    const int shown = !hos_pcm_custom || pcm_page < MKWVK_PCM_ACH;
+    pcm_guide_show(c, 0, shown), pcm_guide_show(c, 1, shown);
+}
 void hos_pcm_frame(Ctx *c, uint64_t screen) {
     if (!pcm_is_options(c, screen)) return;
+    pcm_ach_guide(c);
     if (pcm_queued) {
         pcm_queued = 0;
         pcm_switch(c, screen);

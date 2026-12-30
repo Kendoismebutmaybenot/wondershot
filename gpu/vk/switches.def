@@ -6,6 +6,7 @@
 // The rows were first written on 2026-11-16 from a reading of each switch's code: where a row and the code disagree, the
 // code is right and the row wants correcting.
 SW(HOS_AB, diag, string, "off: no A/B", "<switch>=<value>[,<seconds>[,<warm-up s>]]: after the warm-up (20 s) the switch alternates every period (3 s) between its normal value and <value>, an A/B within one run; the frame trace gets ab_side (scripts/perf.py ab).")
+SW(HOS_ACH_DIAG, diag, bool, "off", "=1 logs each event of a course the achievements judge (a hit, a death, a restart) and what it earned.")
 SW(HOS_ARENA_SORTED, kill, bool, "on: the scene arena's live textures are kept in order and their union is one pass", "=0 sorts them anew for every union, as before; the union and its peak (only logged) are the same.")
 SW(HOS_ASPECT, player, float, "the menu's Aspect ratio row (ultrawide=)", "Sets the picture's aspect ratio (e.g. 2.3889) over the options file's Aspect ratio.")
 SW(HOS_AUDIO, kill, bool, "sound device opened", "=0 opens no sound device; the mixer still runs.")

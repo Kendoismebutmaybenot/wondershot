@@ -174,6 +174,7 @@ def check_sources():
             # The online menu is an implementation fragment, not a header.
             if path.name == "vk_menu.cpp":
                 later = later.replace('#include "../../host/wonder_online/menu.inc"', '').replace('#include "../../host/wonder_online/coop_menu.inc"', '')
+                later = later.replace('#include "menu_achievements.inc"', '').replace('#include "menu_ach_notice.inc"', '')
             if "#include" in later:
                 bad.append("%s: vk_work.h is not its last header include" % path.name)
         elif used:

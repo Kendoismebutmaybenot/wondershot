@@ -219,13 +219,16 @@ enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 /* (Wondershot, version 49) one line of a PC Settings page (MkwVkRenderer pc_menu_item): its kind, its texts in the menu's
    language as UTF-8 (label; value, the value's text; note, why it is greyed, that it waits for a restart, or its help) and
    what the game's page shows of it (flags) */
-enum { MKWVK_PCM_LIST = -1, MKWVK_PCM_SUBPAGE = 100, MKWVK_PCM_COOP = 102 /* the Online button's page */ };
+enum { MKWVK_PCM_LIST = -1, MKWVK_PCM_SUBPAGE = 100, MKWVK_PCM_COOP = 102 /* the Online button's page */,
+       MKWVK_PCM_ACH = 110 /* the Achievements button's; + 1 and up, a category of them (menu_achievements.inc) */ };
 /* (Wondershot) The texture ids the PC Settings row's icon picture (and, blank, the icon pictures of the rows of PC Settings'
    own pages; MKWVK_PCM_CATEGORY_TEXTURE + n, the n-th category's row's on the category list; MKWVK_PCM_SWATCH_TEXTURE + v,
    the v-th Yoshi's colour row's, a square of its colour as it is now) are drawn with
    (host/wonder_pc_menu.c): the renderer's own images, never textures of the game's pool (its ids are far below) */
 enum { MKWVK_PCM_ICON_TEXTURE = 0xFFFE0, MKWVK_PCM_BLANK_TEXTURE = 0xFFFE1, MKWVK_PCM_CATEGORY_TEXTURE = 0xFFFE2,
        MKWVK_PCM_CATEGORY_TEXTURES = 9, MKWVK_PCM_SWATCH_TEXTURE = MKWVK_PCM_CATEGORY_TEXTURE + MKWVK_PCM_CATEGORY_TEXTURES /* + a Yoshi (0..3), Blue or Yellow Toad (4, 5), the Custom skins' picker (6): its colour now */ };
+/* + n, the n-th picture of achievement_icons.h (RGBA, 96 x 96) */
+enum { MKWVK_ACH_TEXTURE = 0xF0000, MKWVK_ACH_TEXTURES = 0x100, MKWVK_ACH_BUTTON_TEXTURE = MKWVK_ACH_TEXTURE + 64 /* the course menu's button */ };
 /* (Wonder) A texture id below MKWVK_SECOND_TEXTURE_IDS, plus this, plus 0, 1 or 2 times that: the same texture as the second,
    third or fourth local player of one character wears it (host/wonder_second.c, gpu/vk/outfit_colour.h duplicate_look). Below
    the pictures' ids above */
@@ -239,14 +242,17 @@ enum {
     MKWVK_PCM_PENDING = 4,       /* ... and its value is not the one the game started with: "After restart" */
     MKWVK_PCM_CONFIRM = 8,       /* an action waiting for its second press (Restart, Quit) */
     MKWVK_PCM_RESETTABLE = 16,   /* Reset (the menu's reset button) gives it its default */
-    MKWVK_PCM_DEFAULT = 32       /* its value is its default */
+    MKWVK_PCM_DEFAULT = 32,      /* its value is its default */
+    MKWVK_PCM_ACHIEVEMENT = 64,  /* drawn as an achievement: raw its picture's texture id, note its second line */
+    MKWVK_PCM_DONE = 128         /* ... unlocked: its value in the green pill */
 };
 enum { MKWVK_PCM_LEFT, MKWVK_PCM_RIGHT, MKWVK_PCM_ACTIVATE, MKWVK_PCM_RESET };
 enum { MKWVK_PCM_DID_CHANGE = 1, MKWVK_PCM_DID_OPEN = 2, MKWVK_PCM_DID_ASK = 4, MKWVK_PCM_DID_REFUSE = 8, MKWVK_PCM_DID_ACT = 16,
        MKWVK_PCM_DID_LISTEN = 32   /* waiting for a control's new input: pc_menu_listen each frame until it gives 0 */ };
 /* (Wondershot, version 54) The texts of the pause menus' Quit Game button: its label, its question and what the question warns of */
 enum { MKWVK_QUIT_LABEL, MKWVK_QUIT_ASK, MKWVK_QUIT_WARN, MKWVK_CAMPAIGN_LABEL, MKWVK_CAMPAIGN_HELP, MKWVK_CAMPAIGN_OFF,
-       MKWVK_ROOMS_RELAY, MKWVK_ROOMS_RELAY_BEST, MKWVK_ROOMS_RELAY_HELP, MKWVK_ROOMS_DIRECT, MKWVK_ROOMS_DIRECT_BEST, MKWVK_ROOMS_DIRECT_HELP };
+       MKWVK_ROOMS_RELAY, MKWVK_ROOMS_RELAY_BEST, MKWVK_ROOMS_RELAY_HELP, MKWVK_ROOMS_DIRECT, MKWVK_ROOMS_DIRECT_BEST, MKWVK_ROOMS_DIRECT_HELP,
+       MKWVK_ACH_LABEL };
 typedef struct MkwVkPcItem {
     char key[48], label[256], value[256], note[1536];   /* (UTF-8: a Thai or Japanese letter is three bytes) */
     int kind, flags, raw, lo, hi;

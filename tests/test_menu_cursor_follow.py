@@ -139,6 +139,13 @@ static std::mutex menu_mu;
 static void bridge_probe_first() {}
 static std::vector<PcsLine> fake_lines;
 static std::vector<PcsLine> pcs_lines(int) { return fake_lines; }
+struct MkwVkPcItem { const char* key; };
+static bool ach_page(int page) { return page == 110; }   // (the achievements' pages have their own lines)
+static int ach_rows(int) { return 2; }
+static bool ach_line(int, int i, MkwVkPcItem* out) {
+    if (i < 2) out->key = i ? "ach_story" : "ach_summary";
+    return i < 2;
+}
 static const char* pcs_key(const RowStub& r) { return r.key; }
 @@LOCATE@@
 int main() {
@@ -157,6 +164,8 @@ int main() {
     CHECK(pc_menu_locate(-1, "upscaling", &index) == 4 && index == -1);
     CHECK(pc_menu_locate(-1, "", &index) == 4 && index == -1);
     CHECK(pc_menu_locate(-1, nullptr, &index) == 4 && index == -1);
+    CHECK(pc_menu_locate(110, "ach_story", &index) == 2 && index == 1);
+    CHECK(pc_menu_locate(110, "hdr", &index) == 2 && index == -1);
     std::puts("PASS: pc_menu_locate reports the current line count and a row key's index");
     return 0;
 }

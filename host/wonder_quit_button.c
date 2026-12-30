@@ -1,11 +1,13 @@
-/* (Wondershot) The Quit Game button of the game's own pause menus: the course's (under Exit Course) and the world map's Main
-   Menu (under Return to Title). https://github.com/Kendoismebutmaybenot/wondershot/issues/76
+/* (Wondershot) The Achievements and Quit Game buttons of the game's own pause menus: the course's (an icon, and under Exit Course) and the
+   world map's Main Menu (beside Save and Return to Title). https://github.com/Kendoismebutmaybenot/wondershot/issues/76
 
-   The button is the game's: nx2/wonder_quit_button.py gives each menu one more pane of the button's kind and one more entry
+   The buttons are the game's: nx2/wonder_quit_button.py gives each menu two more panes of the button's kind and two more entries
    in its table of buttons, made on the player's PC from the game's files (<game folder>/quit_ui). Its look, focus, sounds and
    press are therefore the game's. Here: which files are served, its label, and what a press does. A press writes a result the
    game does not have; it is made the one of the button above, so the game asks with its own dialog. The dialog's text is made
-   Quit Game's question, and its OK closes the game (rx_quit_game, PC Settings' Quit Game) in place of leaving the course. */
+   Quit Game's question, and its OK closes the game (rx_quit_game, PC Settings' Quit Game) in place of leaving the course.
+   Achievements' result is made Settings': the game opens its Options screen, which shows the achievements' pages
+   (wonder_pc_menu.c) and goes back to the menu it came from. */
 #include "hos.h"
 #include "../gpu/vk/vk_api.h"
 #include <windows.h>
@@ -34,7 +36,7 @@ void hos_quit_ui_init(const char *image_path, const char *shape) {
     FILE *f = fopen(path, "rb");
     int version = 0;
     if (f) version = fgetc(f), fclose(f);
-    if (version != '1') {
+    if (version != '2') {
         hos_log("boot: no Quit Game button in the pause menus (%s)", version ? "another version's files" : "no files");
         return;
     }
@@ -71,16 +73,18 @@ void rx_quit_game(void);
 int hos_wonder_coop_pressed(int button);   /* (wonder_coop.c) */
 void hos_title_ui_name(Ctx *c, uint64_t screen, uint64_t buf);   /* (wonder_title_button.c) */
 /* (wonder_pc_menu.c) */
-void hos_pcm_coop_ask(void);
+void hos_pcm_coop_ask(void), hos_pcm_ach_ask(void);
 uint64_t hos_pcm_pane(Ctx *c, uint64_t pane, const char *name);
 int hos_pcm_ptr_ok(uint64_t p);
-void hos_pcm_box_text(Ctx *c, uint64_t box, const char *utf8);
+void hos_pcm_box_text(Ctx *c, uint64_t box, const char *utf8), hos_pcm_box_fit(Ctx *c, uint64_t box, const char *utf8), hos_pcm_guide_text(Ctx *c, uint64_t box);
 
 /* The menu whose Quit Game was pressed, until it is asked or the menu takes a key again (0: none); and 1 while the dialog
    that shows is Quit Game's. OK goes by what the dialog shows, never by what was pressed before it */
 static uint64_t quit_menu;
 static int quit_asking, quit_renamed;
 static uint64_t quit_from;   /* (the Main Menu whose last button pressed was Quit Game, until it is shown again) */
+static uint64_t ach_from;    /* (the same of Achievements) */
+static uint64_t ach_material, ach_picture;   /* (the course's menu's icon of it: its picture's material, and the picture) */
 
 static void guest_string(Ctx *c, uint64_t at, char *out, size_t cap) {
     size_t n = 0;
@@ -212,6 +216,13 @@ void hos_quit_ui_name(Ctx *c, uint64_t screen, uint64_t buf) {
     if (!quit_ui_dir[0]) return;
     guest_string(c, buf, name, sizeof name);
     if (screen == quit_from) quit_from = 0;
+    if (screen == ach_from) ach_from = 0;
+    if (!strcmp(name, "Achievements")) {
+        guest_string_set(c, buf, "Option");
+        hos_pcm_ach_ask();
+        ach_from = screen;
+        return;
+    }
     for (size_t i = 0; i < sizeof results / sizeof *results; i++)
         if (!strcmp(name, results[i][0])) {
             if (i == 1) quit_from = screen;
@@ -257,6 +268,7 @@ void hos_quit_ui_text(Ctx *c, uint64_t box) {
     if (campaign_text(c, box, name)) return;
 #endif
     if (!quit_ui_dir[0]) return;
+    if (!strcmp(name, "T_Function")) hos_pcm_guide_text(c, box);
     if (!strcmp(name, "T_Text")) {
         quit_asking = quit_menu != 0;
         if (!quit_asking) return;
@@ -272,13 +284,35 @@ void hos_quit_ui_text(Ctx *c, uint64_t box) {
         if (!hos_pcm_ptr_ok(parent)) break;
         root = parent;
     }
-    const uint64_t quit = hos_pcm_pane(c, root, "L_QuitBtn");
-    if (!quit) return;
-    static const char *const boxes[] = {"T_BtnName", "T_BtnNameLoop"};   /* (at rest, and selected) */
-    for (size_t i = 0; i < sizeof boxes / sizeof *boxes; i++) {
-        const uint64_t label = hos_pcm_pane(c, quit, boxes[i]);
-        if (label) hos_pcm_box_text(c, label, rx_quit_text(MKWVK_QUIT_LABEL));
+    static const struct { const char *button; int text; } added[] = {{"L_AchBtn", MKWVK_ACH_LABEL}, {"L_QuitBtn", MKWVK_QUIT_LABEL}};
+    /* (a button's at rest and selected; an icon's, one for each kind of letters) */
+    static const char *const boxes[] = {"T_BtnName", "T_BtnNameLoop", "T_BtnName_CN", "T_BtnName_TW", "T_BtnName_USEU"};
+    for (size_t b = 0; b < sizeof added / sizeof *added; b++) {
+        const uint64_t button = hos_pcm_pane(c, root, added[b].button);
+        for (size_t i = 0; button && i < sizeof boxes / sizeof *boxes; i++) {
+            const uint64_t label = hos_pcm_pane(c, button, boxes[i]);
+            if (label) hos_pcm_box_fit(c, label, rx_quit_text(added[b].text));
+        }
+        if (!b && button) {   /* (the course's menu: an icon, whose picture is the renderer's) */
+            const uint64_t icon = hos_pcm_pane(c, button, "P_Icon");
+            ach_material = icon ? recomp_load64(c, icon + 0xd8) : 0, ach_picture = icon;
+        }
     }
+}
+
+/* (f_821fc110, a picture's first texture bound: hos_pcm_icon_slot) The texture Achievements' icon is drawn with, 0 for any other
+   picture. The menu goes with its panes: the picture must still be the one under that button */
+uint32_t hos_quit_ui_texture(Ctx *c, uint64_t material) {
+    if (material != ach_material || !hos_pcm_ptr_ok(ach_picture) || recomp_load64(c, ach_picture + 0xd8) != material) return 0;
+    uint64_t at = ach_picture;
+    char name[25];
+    for (int up = 0; up < 8; up++) {
+        at = recomp_load64(c, at + 0x18);
+        if (!hos_pcm_ptr_ok(at)) return 0;
+        guest_string(c, at + 0xb0, name, sizeof name);
+        if (!strcmp(name, "L_AchBtn")) return MKWVK_ACH_BUTTON_TEXTURE;
+    }
+    return 0;
 }
 
 /* The name of a button's part (its pane's), "" without one */
@@ -290,13 +324,16 @@ static const char *part_name(Ctx *c, uint64_t part, char *name, size_t cap) {
 }
 
 /* (f_80570780, before it picks where a direction leads: f_8056fdb0) A menu's buttons can name their neighbours, and the one named
-   is taken before any search by place. The Main Menu's do: Return to Title's Down is the bottom row, whose Up is Return to
-   Title, so Quit Game between them was passed over. It is put between them here, each time (the menu may set its own again).
+   is taken before any search by place. The Main Menu's do, so the two added, on the right of Save and of Return to Title, are
+   given theirs here, each time (the menu may set its own again): right and left between the two columns, up and down in the
+   right one, and out of it to where the left one goes. A button left the way it came is not remembered: the left column's.
    cursor +0x58: the button it is on; a button: +0x18 its part (name at +0x18), +0x20 the screen, +0x28 its neighbours, up down
    left right; the screen's buttons: a ring at +0x80, linked 8 into each button */
 void hos_quit_ui_links(Ctx *c, uint64_t cursor) {
     enum { UP = 0x28, DOWN = 0x30, LEFT = 0x38, RIGHT = 0x40 };
-    uint64_t items[64], title = 0, quit = 0;
+    enum { SAVE, TITLE, ACH, QUIT, BUTTONS };
+    static const char *const names[BUTTONS] = {"L_SaveBtn", "L_TitleBtn", "L_AchBtn", "L_QuitBtn"};
+    uint64_t b[BUTTONS] = {0};
     int n = 0;
 #ifdef WONDER_WITH_ONLINE
     last_cursor = cursor;
@@ -306,40 +343,39 @@ void hos_quit_ui_links(Ctx *c, uint64_t cursor) {
     const uint64_t screen = hos_pcm_ptr_ok(at) ? recomp_load64(c, at + 0x20) : 0;
     if (!hos_pcm_ptr_ok(screen)) return;
     for (uint64_t node = recomp_load64(c, screen + 0x88); hos_pcm_ptr_ok(node) && node != screen + 0x80 && n < 64;
-         node = recomp_load64(c, node + 8)) {
+         node = recomp_load64(c, node + 8), n++) {
         char name[16];
-        const uint64_t item = node - 8;
-        items[n++] = item;
-        part_name(c, recomp_load64(c, item + 0x18), name, sizeof name);
-        if (!strcmp(name, "L_TitleBtn")) title = item;
-        else if (!strcmp(name, "L_QuitBtn")) quit = item;
+        part_name(c, recomp_load64(c, node - 8 + 0x18), name, sizeof name);
+        for (int i = 0; i < BUTTONS; i++)
+            if (!strcmp(name, names[i])) b[i] = node - 8;
     }
-    if (!title || !quit) return;   /* (the course's menu: its buttons are found by place) */
-    const uint64_t below = recomp_load64(c, title + DOWN);
-    if (below != quit) {
-        recomp_store64(c, quit + DOWN, below);
-        recomp_store64(c, title + DOWN, quit);
-    }
-    recomp_store64(c, quit + UP, title);
-    recomp_store64(c, quit + LEFT, recomp_load64(c, title + LEFT));
-    recomp_store64(c, quit + RIGHT, recomp_load64(c, title + RIGHT));
-    for (int i = 0; i < n; i++)
-        if (items[i] != quit && recomp_load64(c, items[i] + UP) == title) recomp_store64(c, items[i] + UP, quit);
+    for (int i = 0; i < BUTTONS; i++)
+        if (!b[i]) return;   /* (the course's menu: its buttons are found by place) */
+    recomp_store64(c, b[SAVE] + RIGHT, b[ACH]);
+    recomp_store64(c, b[TITLE] + RIGHT, b[QUIT]);
+    recomp_store64(c, b[ACH] + LEFT, b[SAVE]);
+    recomp_store64(c, b[QUIT] + LEFT, b[TITLE]);
+    recomp_store64(c, b[ACH] + DOWN, b[QUIT]);
+    recomp_store64(c, b[QUIT] + UP, b[ACH]);
+    recomp_store64(c, b[ACH] + UP, recomp_load64(c, b[SAVE] + UP));
+    recomp_store64(c, b[QUIT] + DOWN, recomp_load64(c, b[TITLE] + DOWN));
 }
 
 /* (f_8056f3a0, the Main Menu shown) It puts the cursor on the button of the last result: back from Quit Game's dialog that is
-   Return to Title, whose result Quit Game borrowed. x0: the button about to have the cursor, of the screen's (+0x2b0, +0x2a8 of
-   them; each: +8 its part) */
+   Return to Title, whose result Quit Game borrowed. After Settings, whose result Achievements borrows, it is Save. x0: the button about to have the
+   cursor, of the screen's (+0x2b0, +0x2a8 of them; each: +8 its part) */
 void hos_quit_ui_focus(Ctx *c, uint64_t screen) {
     char name[16];
-    if (!quit_from || screen != quit_from) return;
-    quit_from = 0;
-    if (!hos_pcm_ptr_ok(c->x[0]) || strcmp(part_name(c, recomp_load64(c, c->x[0] + 8), name, sizeof name), "L_TitleBtn")) return;
+    const int quit = quit_from && screen == quit_from, ach = !quit && ach_from && screen == ach_from;
+    if (!quit && !ach) return;
+    quit_from = ach_from = 0;
+    if (quit && (!hos_pcm_ptr_ok(c->x[0]) ||
+                 strcmp(part_name(c, recomp_load64(c, c->x[0] + 8), name, sizeof name), "L_TitleBtn"))) return;
     const uint64_t buttons = recomp_load64(c, screen + 0x2b0);
     const uint32_t n = (uint32_t)recomp_load32(c, screen + 0x2a8);
     for (uint32_t i = 0; hos_pcm_ptr_ok(buttons) && i < n && i < 64; i++) {
         const uint64_t button = recomp_load64(c, buttons + 8 * i);
-        if (!hos_pcm_ptr_ok(button) || strcmp(part_name(c, recomp_load64(c, button + 8), name, sizeof name), "L_QuitBtn")) continue;
+        if (!hos_pcm_ptr_ok(button) || strcmp(part_name(c, recomp_load64(c, button + 8), name, sizeof name), quit ? "L_QuitBtn" : "L_AchBtn")) continue;
         c->x[0] = button;
         return;
     }

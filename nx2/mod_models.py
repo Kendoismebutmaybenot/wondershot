@@ -383,7 +383,7 @@ def only_looks(mod, new):
     """Whether a Switch 2 model file moves like the game's: the same bones and movements. Shapes, textures, materials, their
     animations and which parts show (FBVS) are looks, as long as no animation lasts longer or shorter"""
     m, n = Bfres(mod), Bfres(new)
-    if not same_bones(m, n):
+    if any(u64(f.d, p) > len(f.d) for f in (m, n) for p, s in f.pointers.items() if s == 0) or not same_bones(m, n):
         return False
     for kind, (_, _, _, size) in ANIMATIONS.items():
         a, b, ma, mb = m.animations(kind), n.animations(kind), {}, {}

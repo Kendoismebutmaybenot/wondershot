@@ -334,7 +334,7 @@ class Whole(unittest.TestCase):
             d = bytearray(0x100)
             struct.pack_into("<I", d, at["FBVS"] + models.FRAMES["FBVS"], frames)
             data = {at["FSKA"]: move, at["FBVS"]: shown}
-            return SimpleNamespace(d=bytes(d), models=lambda: {"Hero": 0}, bones=lambda _: {"Hand": ("Arm", (place,))},
+            return SimpleNamespace(pointers={}, d=bytes(d), models=lambda: {"Hero": 0}, bones=lambda _: {"Hand": ("Arm", (place,))},
                                    animations=lambda kind: dict.fromkeys(names, at[kind]), content=lambda place, *_: data[place])
 
         def same(**changed):

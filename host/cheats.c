@@ -466,6 +466,13 @@ void hos_cheats_frame(void) {
         if (g_cheats[i].on && (g_cheats[i].kind == CHEAT_DATA || g_cheats[i].kind == CHEAT_MASTER)) run(&g_cheats[i], keys);
 }
 
+/* (Wondershot, achievements) a mod's cheat is switched on */
+int hos_cheats_on(void) {
+    for (int i = 0; i < g_n; i++)
+        if (g_cheats[i].on && g_cheats[i].kind == CHEAT_DATA) return 1;
+    return 0;
+}
+
 /* the Mods tab: cheat i, its kind and switch; 0 past the end */
 int hos_cheat_info(int i, const char **name, const char **mod, const char **note, int *kind, int *on) {
     if (i < 0 || i >= g_n) return 0;

@@ -2823,8 +2823,8 @@ static int game_main(int argc, char **argv) {
                 (unsigned long long)(hos_image_end - IMAGE_BASE));
         return 1;
     }
-    void hos_rewind_begin(void), hos_vi_rewind_state(void), hos_crypto_rewind_state(void), hos_wonder_time_rewind_state(void), hos_wt_player_rewind_state(void);
-    if (hos_coop_session() || getenv("HOS_COOP_LAB")) hos_rewind_begin(), hos_vi_rewind_state(), hos_crypto_rewind_state(), hos_wonder_time_rewind_state(), hos_wt_player_rewind_state();   /* (wonder_rewind.c) */
+    void hos_rewind_begin(void), hos_vi_rewind_state(void), hos_crypto_rewind_state(void), hos_wonder_time_rewind_state(void), hos_wt_player_rewind_state(void), hos_ach_play_rewind_state(void);
+    if (hos_coop_session() || getenv("HOS_COOP_LAB")) hos_rewind_begin(), hos_vi_rewind_state(), hos_crypto_rewind_state(), hos_wonder_time_rewind_state(), hos_wt_player_rewind_state(), hos_ach_play_rewind_state();   /* (wonder_rewind.c) */
     hos_mem_init(hos_image_end);
     uint32_t hos_output_size(int height);
     if (!strcmp(hos_main_build_id, "ec47e6f8846d2a7b6892e2682845c7255f7117ae")) {
@@ -2905,6 +2905,8 @@ static int game_main(int argc, char **argv) {
     hos_title_ui_init(image, wonder_wide_ui_folder(wonder_wide_ui_active));   /* (wonder_title_button.c: the same) */
     void hos_cheats_init(void);
     hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
+    void hos_ach_play_begin(void);
+    hos_ach_play_begin();   /* (Wondershot) the achievements: wonder_achievement_play.c, after the profile and the mods */
 
     Ctx *c = hos_boot_main_thread(hos_main_stack_size);
     uint64_t sp = c->x[31];
@@ -2945,6 +2947,8 @@ static int game_main(int argc, char **argv) {
     void hos_sdl_vibration_shutdown(void);
     hos_sdl_vibration_shutdown();
     hos_log("nnMain returned");
+    void hos_ach_stop(void);
+    hos_ach_stop();
     void hos_crash_clean_end(void);
     hos_crash_clean_end();
     return 0;

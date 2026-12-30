@@ -340,6 +340,7 @@
 "Natural"
 
 [same fr]
+"Collection"
 "Orange"
 # words and button names this language writes as English does (read one by one)
 " (native)"

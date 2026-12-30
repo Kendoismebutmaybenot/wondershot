@@ -42,6 +42,7 @@
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
 #include "pc_settings_icon.h"   // (Wondershot: the PC Settings row's icon)
+#include "achievement_icons.h"  // (Wondershot: the achievements' pictures)
 #include "menu/yoshi.h"         // (Wondershot: the PC Settings Yoshi and Toad colour rows' swatches)
 #include "vk_rt.h"
 #include "vk_draw.h"
@@ -3909,20 +3910,22 @@ bool log_img_wanted(uint64_t key) {   // (longshot) RX_VK_LOG_IMG=<key prefix,..
 // recording that first draws it after the colour changes)
 constexpr int kPcSwatch = 2 + pcs_icon::kCategoryCount;
 constexpr int kPcIcons = kPcSwatch + kColourPickers;
+constexpr int kOwnPictures = kPcIcons + ach_icon::kCount;   // (then the achievements' own, MKWVK_ACH_TEXTURE + n: achievement_icons.h)
 static_assert(pcs_icon::kCategoryCount == MKWVK_PCM_CATEGORY_TEXTURES, "a category icon for each category texture id");
 static_assert(MKWVK_PCM_ICON_TEXTURE + kPcSwatch == MKWVK_PCM_SWATCH_TEXTURE, "the swatches' ids follow the categories'");
 VkImageView pc_icon_view(int which) {
-    static VkImage imgs[kPcIcons] = {};
-    static VmaAllocation mems[kPcIcons] = {};
-    static VkImageView views[kPcIcons] = {};
-    static VkBuffer bufs[kPcIcons] = {};
-    static VmaAllocation buf_mems[kPcIcons] = {};
-    static void* maps[kPcIcons] = {};
-    static bool tried_[kPcIcons] = {};
-    static uint32_t made_rgb[kPcIcons] = {};
-    if (which < 0 || which >= kPcIcons || !rec_cmd) return which >= 0 && which < kPcIcons ? views[which] : VK_NULL_HANDLE;
-    const uint32_t n = pcs_icon::kSize;
-    const int yoshi = which >= kPcSwatch ? which - kPcSwatch : -1;
+    static VkImage imgs[kOwnPictures] = {};
+    static VmaAllocation mems[kOwnPictures] = {};
+    static VkImageView views[kOwnPictures] = {};
+    static VkBuffer bufs[kOwnPictures] = {};
+    static VmaAllocation buf_mems[kOwnPictures] = {};
+    static void* maps[kOwnPictures] = {};
+    static bool tried_[kOwnPictures] = {};
+    static uint32_t made_rgb[kOwnPictures] = {};
+    if (which < 0 || which >= kOwnPictures || !rec_cmd) return which >= 0 && which < kOwnPictures ? views[which] : VK_NULL_HANDLE;
+    const int achievement = which >= kPcIcons ? which - kPcIcons : -1;
+    const uint32_t n = achievement >= 0 ? ach_icon::kHalf : pcs_icon::kSize;
+    const int yoshi = which >= kPcSwatch && which < kPcIcons ? which - kPcSwatch : -1;
     uint32_t rgb = 0;
     if (yoshi >= 0) {
         const int own = picker_colour(yoshi);
@@ -3948,6 +3951,12 @@ VkImageView pc_icon_view(int which) {
                 uint8_t* q = px + 4 * (y * n + x);
                 q[0] = (uint8_t)(rgb >> 16), q[1] = (uint8_t)(rgb >> 8), q[2] = (uint8_t)rgb, q[3] = (uint8_t)(a * 255.0f + 0.5f);
             }
+    } else if (achievement >= 0) {
+        static uint8_t whole[ach_icon::kSize * ach_icon::kSize * 4];
+        ach_icon::decode(achievement, whole), ach_icon::half(whole);
+        memcpy(px, whole, (size_t)n * n * 4);
+        if (achievement == ach_icon::kButton)   // (its coverage in all four channels, as the PC icon's: the game's shader colours it)
+            for (uint32_t i = 0; i < n * n; i++) px[4 * i] = px[4 * i + 1] = px[4 * i + 2] = px[4 * i + 3];
     } else {
         const uint8_t* cov = which == 0 ? pcs_icon::kCoverage : which >= 2 ? pcs_icon::kCategoryCoverage[which - 2] : nullptr;
         for (uint32_t i = 0; i < n * n; i++) px[4 * i] = px[4 * i + 1] = px[4 * i + 2] = px[4 * i + 3] = cov ? cov[i] : 0;
@@ -3996,11 +4005,16 @@ VkImageView pc_icon_view(int which) {
 
 VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, VkFormat storage_as = VK_FORMAT_UNDEFINED,
                             Texture** tex_out = nullptr, uint32_t* level_out = nullptr) {
-    if ((handle & 0xFFFFF) >= MKWVK_PCM_ICON_TEXTURE && (handle & 0xFFFFF) < MKWVK_PCM_ICON_TEXTURE + (uint32_t)kPcIcons) {
+    const uint32_t picture = handle & 0xFFFFF;
+    const int own = picture >= MKWVK_PCM_ICON_TEXTURE && picture < MKWVK_PCM_ICON_TEXTURE + (uint32_t)kPcIcons
+                        ? (int)(picture - MKWVK_PCM_ICON_TEXTURE)
+                    : picture >= MKWVK_ACH_TEXTURE && picture < MKWVK_ACH_TEXTURE + (uint32_t)ach_icon::kCount
+                        ? kPcIcons + (int)(picture - MKWVK_ACH_TEXTURE) : -1;
+    if (own >= 0) {
         if (want == VK_IMAGE_VIEW_TYPE_2D && use == ViewUse::Sample) {
             if (tex_out) *tex_out = nullptr;
             if (level_out) *level_out = 0;
-            return pc_icon_view((int)((handle & 0xFFFFF) - MKWVK_PCM_ICON_TEXTURE));
+            return pc_icon_view(own);
         }
         return VK_NULL_HANDLE;   // (another view of it: not drawn)
     }

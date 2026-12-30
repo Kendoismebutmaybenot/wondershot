@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cerrno>
 #include <utility>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -68,6 +69,7 @@
 #include "vk_fsr4.h"
 #include "vk_xess.h"
 #include "vk_temporal.h"
+#include "achievement_icons.h"   // (the achievements' pictures: which is which)
 #include "upscale_route.h"   // (the FPS counter footer's record of the gameplay upscale as drawn)
 #include "vk_reflex.h"
 #include "vk_antilag.h"
@@ -5258,10 +5260,12 @@ void pcs_fill(const PcsLine& l, MkwVkPcItem* out) {
         if (const char* h = r.hint(r.value ? *r.value : 0, -1)) note += (note.empty() ? "" : "\n") + std::string(i18n::tr(h));
     pcs_copy(out->note, sizeof out->note, note);
 }
+#include "menu_achievements.inc"
 } // namespace
 int pc_menu_item(int page, int index, MkwVkPcItem* out) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
+    if (ach_page(page)) return ach_line(page, index, out);
     restart_init();
     if (index == 0 && page >= 0 && page < pcs::kCategoryCount && !strcmp(pcs::kCategories[page].id, "system")) refresh_nfc(false), refresh_users(true);
     const std::vector<PcsLine> lines = pcs_lines(page);
@@ -5272,6 +5276,13 @@ int pc_menu_item(int page, int index, MkwVkPcItem* out) {
 int pc_menu_locate(int page, const char* key, int* index) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
+    if (ach_page(page)) {
+        MkwVkPcItem it;
+        if (index) *index = -1;
+        for (int i = 0; index && *index < 0 && key && *key && ach_line(page, i, &it); i++)
+            if (!strcmp(it.key, key)) *index = i;
+        return ach_rows(page);
+    }
     const std::vector<PcsLine> lines = pcs_lines(page);
     if (index) {
         *index = -1;
@@ -5287,6 +5298,7 @@ int pc_menu_locate(int page, const char* key, int* index) {
 int pc_menu_input(int page, int index, int input, int* open) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
+    if (ach_page(page)) return ach_input(page, index, input, open);
     restart_init();
     const std::vector<PcsLine> lines = pcs_lines(page);
     if (index < 0 || index >= (int)lines.size()) return 0;
@@ -5385,6 +5397,7 @@ int pc_menu_input(int page, int index, int input, int* open) {
     return did;
 }
 const char* pc_menu_title(int page) {
+    if (ach_page(page)) return ach_title(page);
     if (page >= 0 && page < pcs::kCategoryCount) return pcs_native_text(i18n::tr(pcs::kCategories[page].label));
     if (page == PCS_FPS_DETAILS) return pcs_native_text(i18n::tr("FPS counter details"));
     if (page == PCS_BINDINGS) return pcs_native_text(i18n::tr("Buttons and Keys"));
@@ -5397,6 +5410,7 @@ void pc_menu_save() {
     menu_refresh = true;
 }
 const char* quit_text(int which) {
+    if (which == MKWVK_ACH_LABEL) return pcs_native_text(i18n::tr_game("Achievements"));
     if (which == MKWVK_CAMPAIGN_LABEL) return pcs_native_text(i18n::tr_game("Online Campaign"));
     if (which == MKWVK_CAMPAIGN_HELP) return pcs_native_help(i18n::tr_game("Play the campaign together with one shared camera."));
     if (which == MKWVK_ROOMS_RELAY) return pcs_native_text(i18n::tr_game("Private relay"));
@@ -6364,12 +6378,14 @@ static void draw_console_panel(ui::Ctx& c, bool menu_open) {
     }
     c.d->PopClipRect();
 }
+#include "menu_ach_notice.inc"
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool panel = console_panel_on();   // (Debug > Show console on a platform with no console of its own)
-    if (!start && !fps && !open && !panel) {   // (nothing shows: no ImGui frame, no render pass)
+    const bool notice = ach_notice::wanted(start || open || panel);
+    if (!start && !fps && !open && !panel && !notice) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -6392,6 +6408,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
+    if (notice) ach_notice::draw(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     if (panel) console_panel_pull(), draw_console_panel(c, open);
@@ -6403,9 +6420,11 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
     const bool panel = console_panel_on();
-    if (!open && !fps && !panel) return;
+    const bool notice = ach_notice::wanted(open || panel);
+    if (!open && !fps && !panel && !notice) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
+    if (notice) ach_notice::draw(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     if (panel) console_panel_pull(), draw_console_panel(c, open);

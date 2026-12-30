@@ -29,6 +29,7 @@ struct {
 } dev;
 std::atomic<bool> present_native_pq{false};
 int menu_hdr_running() { return 0; }
+void menu_game_rect(float, float, float, float) {}
 #ifdef TEST_WONDER_HDR
 std::atomic<bool> present_wonder_hdr{false};
 bool presented_float = false;

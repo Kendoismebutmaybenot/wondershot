@@ -36,6 +36,7 @@ what is on this page.
 | `nx2/game_names.py` | Which numbered files the copy opens (`.Product.110`, `.121`...): from the game's own address table. Never write a number into code; add-on 1.2.1 also renames panes (`RENAMED` in `nx2/wonder_wide_ui.py`) |
 | `nx2/wonder_thai.py` | Thai for a copy whose add-on content has none: made in `thai/` on the player's PC from the game's own Thai |
 | `nx2/oot_patches.py` | Patches applied to the lifted game (frame step, event hold). Keyed to the Switch 2 Edition's main module |
+| `host/wonder_achievement_list.h` | The achievements: one list the game, the menus and RecompLauncher's JSON are made from. Event IDs are permanent; after a change run `scripts/achievements.py` and add the 15 translations (`docs/dev/reference/wonder-achievements.md`) |
 | `host/`, `gpu/vk/` | The Horizon OS side and the Vulkan renderer. `gpu/vk/menu_model.cpp` lists the menu rows hidden in Wonder |
 
 ## Building and testing a change

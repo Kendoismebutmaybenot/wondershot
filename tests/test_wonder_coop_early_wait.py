@@ -20,6 +20,7 @@ HOST = r'''
 #endif
 #endif
 #define hos_audio_coop_confirm(sure) (void)(sure)
+#define hos_ach_play_confirm(sure) (void)(sure)
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

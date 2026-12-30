@@ -858,6 +858,37 @@ def relabel(path, install):
     return sorted(looks), "gameplay" if code or any(n not in looks and not n.startswith(LOOKS) for n in names) else "cosmetic"
 
 
+def by_hand(paths, install):
+    """{mod: "cosmetic" or "gameplay"} of mods put into the folder by hand, by the game's own rules (host/mod_looks.h)"""
+    out = {}
+    with Game(install) as game:
+        c = Converter(game, None)
+        for path in paths:
+            out[path] = "cosmetic"
+            for p in sorted(p for d in path.iterdir() if d.name.lower() in ("romfs", "exefs", "cheats") for p in d.rglob("*") if p.is_file()):
+                top, _, name = p.relative_to(path).as_posix().partition("/")
+                if top.lower() == "romfs" and (name.lower().startswith(tuple(n.lower() for n in LOOKS)) or SIZE_TABLE.search(name)):
+                    continue
+                if top.lower() != "romfs" or not looks_only(c, p, name):
+                    out[path] = "gameplay"
+                    break
+    return out
+
+
+def looks_only(c, path, name):
+    """Whether a file made for the Switch 2 Edition changes only how the game looks, or nothing"""
+    own = c.game.lower.get(name.lower())
+    maybe = next((n for n in MAYBE_LOOKS if name.lower().startswith(n.lower())), None)
+    if not maybe and not own:
+        return False
+    try:
+        c.looks = True
+        how = c.native(formats.unpack(path.read_bytes()), formats.unpack(c.game.read(own)) if own else None, place((maybe or "") + name[len(maybe or ""):]))[1]
+    except (*DAMAGED, OSError):
+        return False
+    return how == "same" or bool(maybe and c.looks)
+
+
 def convert(src, dst, install, progress=lambda *a: None, reference=None):
     """Convert the mod in src (romfs, exefs, cheats) into the empty folder dst. The report nx2/wonder_mods.py shows"""
     src, dst = Path(src), Path(dst)

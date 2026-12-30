@@ -160,6 +160,7 @@ static void log_write_file(const char *line, size_t n) { (void)line; (void)n; }
 /* HOS_FATAL */
 void rx_close_asked(void) {}
 void hos_fs_wait_writes(void) {}
+void hos_ach_stop(void) {}
 /* CLOSE_FINISH */
 /* CONTROL_QUIT */
 static int relaunch_asked = 1;

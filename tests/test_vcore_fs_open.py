@@ -65,6 +65,7 @@ static int ReadFile(HANDLE, void*, DWORD, DWORD*, OVERLAPPED*) { abort(); }
 #define R_PATH_NOT_FOUND 0x202
 static int hos_trace;
 void hos_wonder_scene_open(const char *) {}
+void hos_ach_play_open(const char *) {}
 static int fs_trace(void) { return 0; }
 static void hos_log(const char *f, ...) { (void)f; }
 static const char *gstr(uint64_t a) { return (const char *)(uintptr_t)a; }

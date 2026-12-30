@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -400,6 +401,29 @@ with store.Store(game).session() as db:
             self.assertEqual((online(), online()), ("cosmetic", "cosmetic"))
             self.assertEqual(looked.call_count, 1)
         self.assertEqual((mod/mod_convert.LOOKS_LIST).read_text("utf-8"), name+"\n")
+
+    def test_judge(self):
+        """A mod put into the folder by hand is looked at once, again when a file of it changes, and forgotten when it is gone"""
+        self.install("Skin")
+        file = self.game/"mods/By hand/romfs/Model/A.bntx.zs"
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"one")
+
+        def online():
+            with store.Store(self.game).session() as db:
+                db.judge()
+                return {m["id"]: m["online"] for m in db.listing()["mods"]}.get("local/By hand")
+        with patch("mod_convert.by_hand", side_effect=lambda paths, install: dict.fromkeys(paths, "cosmetic")) as looked, \
+                patch("game_names.of", return_value=SimpleNamespace(sizes="table")):
+            self.assertEqual((online(), online()), ("cosmetic", "cosmetic"))
+            self.assertEqual([p.name for p in looked.call_args[0][0]], ["By hand"])
+            self.assertEqual(looked.call_count, 1)
+            file.write_bytes(b"other")
+            looked.side_effect = lambda paths, install: dict.fromkeys(paths, "gameplay")
+            self.assertEqual((online(), looked.call_count), ("gameplay", 2))
+            shutil.rmtree(self.game/"mods/By hand")
+            self.assertIsNone(online())
+        self.assertEqual(json.loads((self.game/"mods/.wondershot-looks.json").read_bytes()), {})
 
     def test_game_busy(self):
         cc = shutil.which("clang") or shutil.which("gcc")
