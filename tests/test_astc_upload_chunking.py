@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r"""
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
