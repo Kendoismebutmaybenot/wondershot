@@ -311,5 +311,15 @@ class Code(unittest.TestCase):
                    .replace('@JUDGE@', function(c, 'static void judge(')))
 
 
+    def test_casual_cheats(self):
+        """The Cheats tab's rows that help make a session Casual. Yoshi & Nabbit damage only makes the game harder"""
+        code = (ROOT / 'host/wonder_achievement_play.c').read_text(encoding='utf-8')
+        table = code[code.index('cheats[] = {'):]
+        table = table[:table.index('};')]
+        for option in ('LIVES', 'INVINCIBLE', 'MOON_JUMP', 'DOUBLE_SPEED'):
+            self.assertIn('{HOS_OPT_WONDER_' + option + ',', table)
+        self.assertNotIn('PLAYER_DAMAGE', table)
+
+
 if __name__ == '__main__':
     unittest.main()

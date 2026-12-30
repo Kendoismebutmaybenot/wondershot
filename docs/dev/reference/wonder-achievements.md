@@ -38,7 +38,8 @@ takes, icon. The game's side, the menus and the launcher's JSON are all made fro
   death flag stays up after a player's first death, so a death is a hit that takes the health left. A reaction with no cost is
   damage only when a power-up goes with it (`ap_hurts`): bumps come as reactions too. The players are signed off up to a
   second before the course's end is told, so their number is remembered (`ap_players`).
-- **A cheat, a mod that changes play or a control bridge that writes** makes the session Casual. The picture's settings, the frame
+- **A cheat, a mod that changes play or a control bridge that writes** makes the session Casual. Yoshi & Nabbit damage does
+  not: it only makes the game harder. The picture's settings, the frame
   rate and languages do not. A mod only changes looks when all its files do: those the Builder's converter listed
   (`wondershot_cosmetic.txt`), and, for a mod put into the folder by hand, those the game finds to by comparing them with its own
   (`host/mod_looks.h`: textures, layouts, effects, and models that move like the game's). Online Campaign asks the same question.

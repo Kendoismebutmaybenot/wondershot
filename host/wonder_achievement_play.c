@@ -91,12 +91,13 @@ void hos_ach_play_saved(void) {   /* (host/nn_fs.c: the game committed its save)
 }
 
 /* ---- casual ---------------------------------------------------------------------------------------------------- */
-/* A gameplay cheat of the Cheats tab, or of a mod. Duplicate characters and the colours only look. Online the Cheats tab's
+/* A gameplay cheat of the Cheats tab, or of a mod. Duplicate characters and the colours only look, and
+   Yoshi & Nabbit damage makes the game harder, not easier: they do not count. Online the Cheats tab's
    are locked whatever it holds (wonder_damage.c) */
 static void casual_look(void) {
     int hos_cheats_on(void);   /* (cheats.c) */
     static const struct { int option; const char *name; } cheats[] = {
-        {HOS_OPT_WONDER_PLAYER_DAMAGE, "Yoshi & Nabbit damage"}, {HOS_OPT_WONDER_LIVES, "99 lives"},
+        {HOS_OPT_WONDER_LIVES, "99 lives"},
         {HOS_OPT_WONDER_INVINCIBLE, "invincibility"}, {HOS_OPT_WONDER_MOON_JUMP, "moon jump"},
         {HOS_OPT_WONDER_DOUBLE_SPEED, "speed cheat"}};
     if (!hos_wonder_online_now())
