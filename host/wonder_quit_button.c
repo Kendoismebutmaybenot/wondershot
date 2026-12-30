@@ -323,16 +323,33 @@ static const char *part_name(Ctx *c, uint64_t part, char *name, size_t cap) {
     return name;
 }
 
+/* Whether a button can be chosen now, as the game asks it (f_80157fa0; of its picture f_80158130). Read only: the registers of the
+   function this is called from still hold the direction */
+static int button_shown(Ctx *c, uint64_t button) {
+    const uint64_t part = recomp_load64(c, button + 0x18);
+    if (!hos_pcm_ptr_ok(part) || !(recomp_load8(c, part + 0x40) & 0x10)) return 0;
+    uint64_t pane = recomp_load64(c, part + 0x58);
+    for (int up = 0, seen = 1; hos_pcm_ptr_ok(pane) && up < 32; up++) {
+        const unsigned flags = (unsigned)recomp_load8(c, pane + 0x58);
+        if (!(flags & 1) || (seen && !recomp_load8(c, pane + 0x59))) return 0;
+        pane = recomp_load64(c, pane + 0x18);
+        seen = hos_pcm_ptr_ok(pane) && (recomp_load8(c, pane + 0x58) & 2);   /* (how clear it is counts for what is in it) */
+    }
+    return 1;
+}
+
 /* (f_80570780, before it picks where a direction leads: f_8056fdb0) A menu's buttons can name their neighbours, and the one named
-   is taken before any search by place. The Main Menu's do, so the two added, on the right of Save and of Return to Title, are
-   given theirs here, each time (the menu may set its own again): right and left between the two columns, up and down in the
-   right one, and out of it to where the left one goes. A button left the way it came is not remembered: the left column's.
+   is taken before any search by place; one named that cannot be chosen now is a dead end. The Main Menu's do, so the two added,
+   on the right of Save and of Return to Title, are given theirs here, each time (the menu may set its own again): right and left
+   between the two columns, up and down in the right one, and out of it to where the left one goes: right of Quit Game is what was
+   right of Return to Title, Assist Mode, which nothing else leads to. Assist Mode is under Quit Game, and right of the online
+   button (by place that would be Quit Game). A button left the way it came is not remembered: the left column's.
    cursor +0x58: the button it is on; a button: +0x18 its part (name at +0x18), +0x20 the screen, +0x28 its neighbours, up down
    left right; the screen's buttons: a ring at +0x80, linked 8 into each button */
 void hos_quit_ui_links(Ctx *c, uint64_t cursor) {
     enum { UP = 0x28, DOWN = 0x30, LEFT = 0x38, RIGHT = 0x40 };
-    enum { SAVE, TITLE, ACH, QUIT, BUTTONS };
-    static const char *const names[BUTTONS] = {"L_SaveBtn", "L_TitleBtn", "L_AchBtn", "L_QuitBtn"};
+    enum { SAVE, TITLE, ACH, QUIT, ASSIST, ONLINE, BUTTONS };
+    static const char *const names[BUTTONS] = {"L_SaveBtn", "L_TitleBtn", "L_AchBtn", "L_QuitBtn", "L_HelpModeBtn", "L_NetworkSettingBtn"};
     uint64_t b[BUTTONS] = {0};
     int n = 0;
 #ifdef WONDER_WITH_ONLINE
@@ -344,21 +361,27 @@ void hos_quit_ui_links(Ctx *c, uint64_t cursor) {
     if (!hos_pcm_ptr_ok(screen)) return;
     for (uint64_t node = recomp_load64(c, screen + 0x88); hos_pcm_ptr_ok(node) && node != screen + 0x80 && n < 64;
          node = recomp_load64(c, node + 8), n++) {
-        char name[16];
+        char name[24];
         part_name(c, recomp_load64(c, node - 8 + 0x18), name, sizeof name);
         for (int i = 0; i < BUTTONS; i++)
             if (!strcmp(name, names[i])) b[i] = node - 8;
     }
-    for (int i = 0; i < BUTTONS; i++)
+    for (int i = SAVE; i <= QUIT; i++)
         if (!b[i]) return;   /* (the course's menu: its buttons are found by place) */
-    recomp_store64(c, b[SAVE] + RIGHT, b[ACH]);
-    recomp_store64(c, b[TITLE] + RIGHT, b[QUIT]);
+    for (int row = SAVE; row <= TITLE; row++) {   /* (the game's own neighbour, once: after that it is the button added) */
+        const uint64_t added = b[row + ACH], was = recomp_load64(c, b[row] + RIGHT);
+        if (was != added) recomp_store64(c, added + RIGHT, was), recomp_store64(c, b[row] + RIGHT, added);
+    }
     recomp_store64(c, b[ACH] + LEFT, b[SAVE]);
     recomp_store64(c, b[QUIT] + LEFT, b[TITLE]);
     recomp_store64(c, b[ACH] + DOWN, b[QUIT]);
     recomp_store64(c, b[QUIT] + UP, b[ACH]);
     recomp_store64(c, b[ACH] + UP, recomp_load64(c, b[SAVE] + UP));
-    recomp_store64(c, b[QUIT] + DOWN, recomp_load64(c, b[TITLE] + DOWN));
+    const int assist = b[ASSIST] && button_shown(c, b[ASSIST]);
+    recomp_store64(c, b[QUIT] + DOWN, assist ? b[ASSIST] : recomp_load64(c, b[TITLE] + DOWN));
+    if (assist) recomp_store64(c, b[ASSIST] + UP, b[QUIT]);
+    const uint64_t beside = b[ASSIST] && b[ONLINE] ? recomp_load64(c, b[ONLINE] + RIGHT) : 1;
+    if (!beside || beside == b[ASSIST]) recomp_store64(c, b[ONLINE] + RIGHT, assist ? b[ASSIST] : 0);
 }
 
 /* (f_8056f3a0, the Main Menu shown) It puts the cursor on the button of the last result: back from Quit Game's dialog that is

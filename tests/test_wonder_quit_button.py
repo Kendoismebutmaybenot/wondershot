@@ -397,14 +397,15 @@ static int link_of(int i, int way) {
     return to ? (int)((to - ITEMS) / 0x200) : NONE;
 }
 static void menu_made(const char *last) {
-    static const char *const names[] = {"L_SaveBtn", "L_TitleBtn", "L_OptionBtn", "L_OnlineBtn", "L_HelpModeBtn", "L_AchBtn"};
-    static const int links[][4] = {{NONE, RETURN, NONE, NONE}, {SAVE, ONLINE, SETTINGS, ASSIST}, {RETURN, NONE, NONE, ONLINE},
-                                   {RETURN, NONE, SETTINGS, ASSIST}, {RETURN, NONE, ONLINE, NONE}, {NONE, NONE, NONE, NONE}, {NONE, NONE, NONE, NONE}};
+    static const char *const names[] = {"L_SaveBtn", "L_TitleBtn", "L_OptionBtn", "L_NetworkSettingBtn", "L_HelpModeBtn", "L_AchBtn"};
+    static const int links[][4] = {{NONE, RETURN, NONE, SETTINGS}, {SAVE, ONLINE, SETTINGS, ASSIST}, {RETURN, NONE, NONE, ONLINE},
+                                   {RETURN, NONE, SETTINGS, NONE}, {RETURN, NONE, ONLINE, NONE}, {NONE, NONE, NONE, NONE}, {NONE, NONE, NONE, NONE}};
     uint64_t node = SCREEN + 0x80;
     for (int i = 0; i <= LAST; i++) {
         const uint64_t b = button_at(i);
         wr(node + 8, b + 8), node = b + 8;
         wr(b + 0x18, b + 0x100), wr(b + 0x20, SCREEN), wr(b + 0x118, b + 0x180);
+        mem[b + 0x140] = 0x10, wr(b + 0x158, b + 0x198), wr(b + 0x198 + 0x18, 0), mem[b + 0x198 + 0x58] = 1, mem[b + 0x198 + 0x59] = 255;   /* (shown) */
         strcpy((char *)mem + b + 0x180, i < LAST ? names[i] : last);
         for (int way = 0; way < 4; way++) wr(b + 0x28 + 8 * (unsigned)way, button_at(links[i][way]));
     }
@@ -505,17 +506,27 @@ int main(int argc, char **argv) {
     for (int again = 0; again < 3; again++) {
         hos_quit_ui_links(0, CURSOR);
         CHECK(link_of(SAVE, RIGHT) == ACH && link_of(ACH, LEFT) == SAVE && link_of(RETURN, RIGHT) == LAST && link_of(LAST, LEFT) == RETURN);
-        CHECK(link_of(ACH, DOWN) == LAST && link_of(LAST, UP) == ACH && link_of(ACH, UP) == NONE && link_of(LAST, DOWN) == ONLINE);
-        CHECK(link_of(ACH, RIGHT) == NONE && link_of(LAST, RIGHT) == NONE);
+        CHECK(link_of(ACH, DOWN) == LAST && link_of(LAST, UP) == ACH && link_of(ACH, UP) == NONE && link_of(LAST, DOWN) == ASSIST);
+        /* what was right of the two is right of the two added: only Return to Title led to Assist Mode */
+        CHECK(link_of(ACH, RIGHT) == SETTINGS && link_of(LAST, RIGHT) == ASSIST && link_of(ONLINE, RIGHT) == ASSIST);
         CHECK(link_of(SAVE, DOWN) == RETURN && link_of(RETURN, UP) == SAVE && link_of(SAVE, UP) == NONE && link_of(RETURN, DOWN) == ONLINE);
-        CHECK(link_of(SETTINGS, UP) == RETURN && link_of(ONLINE, UP) == RETURN && link_of(ASSIST, UP) == RETURN);
+        CHECK(link_of(SETTINGS, UP) == RETURN && link_of(ONLINE, UP) == RETURN && link_of(ASSIST, UP) == LAST);
         CHECK(link_of(RETURN, LEFT) == SETTINGS && link_of(ONLINE, LEFT) == SETTINGS && link_of(ONLINE, DOWN) == NONE);
         if (again == 1) wr(button_at(RETURN) + 0x40, button_at(ASSIST));   /* (the menu sets its own again) */
+    }
+    /* Assist Mode not to be chosen (its picture hidden, clear, or the button off): never a dead end from the ones it is beside */
+    for (int how = 0; how < 3; how++) {
+        const uint64_t off = button_at(ASSIST) + (how == 2 ? 0x140 : 0x198 + 0x58 + (unsigned)how);
+        const unsigned char was = mem[off];
+        mem[off] = 0, hos_quit_ui_links(0, CURSOR);
+        CHECK(link_of(LAST, DOWN) == ONLINE && link_of(ONLINE, RIGHT) == NONE);
+        mem[off] = was, hos_quit_ui_links(0, CURSOR);
+        CHECK(link_of(LAST, DOWN) == ASSIST && link_of(ONLINE, RIGHT) == ASSIST);
     }
     /* a menu without the button, and no menu at all: untouched */
     menu_made("L_OtherBtn");
     hos_quit_ui_links(0, CURSOR);
-    CHECK(link_of(RETURN, RIGHT) == ASSIST && link_of(SAVE, RIGHT) == NONE && link_of(LAST, UP) == NONE);
+    CHECK(link_of(RETURN, RIGHT) == ASSIST && link_of(SAVE, RIGHT) == SETTINGS && link_of(LAST, UP) == NONE);
     wr(CURSOR + 0x58, 0);
     hos_quit_ui_links(0, CURSOR);
 
