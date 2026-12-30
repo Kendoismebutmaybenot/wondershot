@@ -1162,7 +1162,7 @@ void pcache_init() {
 struct Targets {
     Texture* color[8]{};
     VkImageView color_view[8]{};
-    VkImage block_image[8]{};
+    VkImage proxy_image[8]{};
     VkFormat color_format[8]{};
     int color_view_nvn[8]{};   // (longshot) the NVN format each is drawn in (view_nvn_format): the pipeline state list's
     uint32_t color_level[8]{}, color_layer[8]{}, depth_level = 0, depth_layer = 0;   // (the levels and layers viewed)
@@ -1170,7 +1170,7 @@ struct Targets {
     VkImageView depth_view = VK_NULL_HANDLE;
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
     int n = 0;
-    bool has_block_images = false;
+    bool has_proxy_images = false;
     uint32_t width = 0, height = 0;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
 };
@@ -5577,8 +5577,8 @@ enum class WonderLobbyDraw { Other, Map, Header };
 struct Pass {
     bool open = false;
     VkImageView color[8]{};
-    VkImage block_image[8]{};
-    bool has_block_images = false;
+    VkImage proxy_image[8]{};
+    bool has_proxy_images = false;
     Texture* tex[8]{};   // (RX_VK_DUMP: what the pass renders into, and the last program it drew with)
     uint32_t level[8]{}, layer[8]{};
     Texture* depth_tex = nullptr;
@@ -5661,8 +5661,8 @@ Targets targets(NvnState& s) {
         const auto [view, f, blocks] = texture_attachment(tex, t, v);
         if (!view) continue;
         at.color[i] = tex, at.color_view[i] = view, at.color_format[i] = f, at.color_view_nvn[i] = view_nvn_format(t, v);
-        at.block_image[i] = blocks;
-        at.has_block_images |= blocks != VK_NULL_HANDLE;
+        at.proxy_image[i] = blocks;
+        at.has_proxy_images |= blocks != VK_NULL_HANDLE;
         const uint32_t level = image_level(tex, view_level(v));
         at.color_level[i] = level, at.color_layer[i] = v ? view_layer(v) : 0;
         uint32_t w = std::max(1u, tex->width >> level), h = std::max(1u, tex->height >> level);
@@ -5679,7 +5679,7 @@ Targets targets(NvnState& s) {
         for (int j = 0; j < i; j++)
             if (at.color_view[i] && at.color_view[i] == at.color_view[j]) {
                 at.color[i] = nullptr, at.color_view[i] = VK_NULL_HANDLE, at.color_format[i] = VK_FORMAT_UNDEFINED, at.color_view_nvn[i] = 0;
-                at.block_image[i] = VK_NULL_HANDLE;
+                at.proxy_image[i] = VK_NULL_HANDLE;
                 break;
             }
     while (at.n > 0 && !at.color[at.n - 1]) at.n--;   // (trailing empty targets)
@@ -5703,6 +5703,52 @@ Targets targets(NvnState& s) {
     targets_serial = s.rt_serial;
     cached_targets = at;
     return at;
+}
+
+// Issue #87: the Intel Windows stack points to beginning Wonder's six-face cube-mip draw.
+// Keep its actual NVN shader, MRT layout, filtering and sampled image. Only the six render views
+// change: real texels copied in for LOAD, and copied back before the next mip reads them.
+void separate_wonder_cube_faces(Targets& at, uint64_t program) {
+    if (program != 0x3255c58aaf968eabULL || at.n != 6 || at.depth || at.has_proxy_images) return;
+    static const bool enabled = getenv("RX_VK_SEPARATE_CUBE_FACES") ? env_on("RX_VK_SEPARATE_CUBE_FACES")
+                                  : dev.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+    if (!enabled) return;
+    Texture* t = at.color[0];
+    constexpr auto transfers = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!t || t->type != VK_IMAGE_TYPE_2D || !t->cube || t->layers < 6 || t->layers % 6 ||
+        t->samples != VK_SAMPLE_COUNT_1_BIT || t->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+        (t->usage & transfers) != transfers || !at.width || at.width > 64 || at.width != at.height) return;
+    const uint32_t level = at.color_level[0];
+    if (!level || level >= t->levels || at.width != std::max(1u, t->width >> level) ||
+        at.height != std::max(1u, t->height >> level)) return;
+    const uint32_t first_face = (at.color_layer[0] / 6) * 6; // Wonder uses a 12-layer cube array at startup.
+    unsigned seen = 0;
+    for (int i = 0; i < 6; ++i) {
+        const uint32_t face = at.color_layer[i];
+        if (face >= t->layers || face < first_face || face - first_face >= 6 || (seen & (1u << (face - first_face))) || at.color[i] != t ||
+            at.color_level[i] != level || at.color_format[i] != t->format) return;
+        seen |= 1u << (face - first_face);
+    }
+    VkImageView views[6]; VkImage images[6];
+    for (int i = 0; i < 6; ++i) {
+        const auto* f = face_target(*t, level, at.color_layer[i]);
+        if (!f) return; // Use the complete original attachment set, never a mixture or a null view.
+        views[i] = f->view; images[i] = f->image;
+    }
+    std::copy_n(views, 6, at.color_view);
+    std::copy_n(images, 6, at.proxy_image);
+    at.has_proxy_images = true;
+    static std::atomic_bool noted{false};
+    if (!noted.exchange(true, std::memory_order_relaxed)) logf("vk: using separate 2D render targets for Wonder's cube-map mip faces");
+}
+
+void copy_pass_attachment(VkCommandBuffer cmd, const Texture& tex, VkImage proxy, uint32_t level, uint32_t layer, bool load) {
+    if (tex.type == VK_IMAGE_TYPE_3D) { copy_block_attachment(cmd, tex, proxy, level, layer, load); return; }
+    const VkImageSubresourceLayers cube{VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1}, face{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    const VkImageCopy region{load ? cube : face, {}, load ? face : cube, {},
+                             {std::max(1u, tex.width >> level), std::max(1u, tex.height >> level), 1}};
+    vkCmdCopyImage(cmd, load ? tex.image : proxy, VK_IMAGE_LAYOUT_GENERAL,
+                   load ? proxy : tex.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
 }
 
 /// A draw with no target at all (a fragment shader that only writes storage): the pass is the viewport's area
@@ -5729,12 +5775,12 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
     for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
     if (same) return;
     end_pass(cmd);
-    if (at.has_block_images) {
-        full_barrier(cmd, "barrier (before BC slice loads)");
+    if (at.has_proxy_images) {
+        full_barrier(cmd, "barrier (before attachment proxy loads)");
         for (int i = 0; i < at.n; i++)
-            if (at.block_image[i])
-                copy_block_attachment(cmd, *at.color[i], at.block_image[i], at.color_level[i], at.color_layer[i], true);
-        full_barrier(cmd, "barrier (after BC slice loads)");
+            if (at.proxy_image[i])
+                copy_pass_attachment(cmd, *at.color[i], at.proxy_image[i], at.color_level[i], at.color_layer[i], true);
+        full_barrier(cmd, "barrier (after attachment proxy loads)");
     } else {
         pass_start_barrier(cmd);   // (what the pass before wrote, and the transfers before it: vk_texture.cpp)
     }
@@ -5747,7 +5793,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
         ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         ps.color[i] = at.color_view[i];
-        ps.block_image[i] = at.block_image[i];
+        ps.proxy_image[i] = at.proxy_image[i];
         ps.tex[i] = at.color[i], ps.level[i] = at.color_level[i], ps.layer[i] = at.color_layer[i];
         texture_written(at.color[i], "a pass's colour target");
         texture_rendered(at.color[i]);
@@ -5763,7 +5809,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
         texture_rendered(at.depth);
     }
     ps.depth = at.depth_view;
-    ps.has_block_images = at.has_block_images;
+    ps.has_proxy_images = at.has_proxy_images;
     ps.depth_tex = at.depth, ps.depth_level = at.depth_level, ps.depth_layer = at.depth_layer;
     ps.n = at.n, ps.width = at.width, ps.height = at.height;
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
@@ -7701,12 +7747,12 @@ void end_pass(VkCommandBuffer cmd) {
     if (!ps.open) return;
     vkCmdEndRendering(cmd);
     ps.open = false;
-    if (ps.has_block_images) {
-        full_barrier(cmd, "barrier (before BC slice stores)");
+    if (ps.has_proxy_images) {
+        full_barrier(cmd, "barrier (before attachment proxy stores)");
         for (int i = 0; i < ps.n; i++)
-            if (ps.block_image[i])
-                copy_block_attachment(cmd, *ps.tex[i], ps.block_image[i], ps.level[i], ps.layer[i], false);
-        full_barrier(cmd, "barrier (after BC slice stores)");
+            if (ps.proxy_image[i])
+                copy_pass_attachment(cmd, *ps.tex[i], ps.proxy_image[i], ps.level[i], ps.layer[i], false);
+        full_barrier(cmd, "barrier (after attachment proxy stores)");
     }
     if (dump_on() && !dump_mesh_indirect().empty()) {
         for (const auto& [key, addr] : dump_mesh_indirect()) {
@@ -9697,7 +9743,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         static int logged;
         if (logged++ < 5) logf("vk: a draw with patches");
     }
-    const Targets at = bare_targets(s, targets(s));
+    Targets at = bare_targets(s, targets(s));
     if (!at.width || !at.height) SKIP_HERE();
     // (longshot) the scene's camera and depth for the temporal upscalers: NVIDIA DLSS and AMD FSR 4 (vk_temporal.cpp) and AMD
     // FSR 3.1 (vk_fsr3_inputs.cpp). The vertex stage's uniform buffer 3 (NVN's binding 0)
@@ -10186,6 +10232,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     static const bool barrier_every = env_on("RX_VK_BARRIER_EVERY_DRAW");   // (an experiment: a pass each)
     if (barrier_every) end_pass(cmd);
+    separate_wonder_cube_faces(at, p.key);
     reactive_scene_draw(cmd, p, s, at);
     uint16_t writes, samples;
     {

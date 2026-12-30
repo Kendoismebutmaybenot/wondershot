@@ -2515,6 +2515,12 @@ uint64_t destroy_gen = 1;   // (bumped when textures go: what was resolved to th
 /// read, a timed-out write-back's source, waits in the dead list as before)
 void destroy_later(Texture& tex, uint64_t completed) {
     destroy_gen++;
+    for (const auto& face : tex.face_targets) {
+        const uint64_t bytes = allocation_size(face.allocation);
+        tex.pad -= bytes;
+        total_bytes -= std::min(total_bytes, bytes);
+        dead.push_back(Dead{tex.last_value, face.image, face.allocation, {face.view}, {}});
+    }
     Dead d{tex.last_value, tex.image, tex.allocation, {}, {}};
     if (tex.pool_key && tex.allocation && tex.sparse_chunks.empty() && pool_cap()) {   // (a render target's: to the pool, its views too)
         d.pool_key = tex.pool_key, d.view_map = std::move(tex.views), d.bytes = tex.bytes + tex.pad;
@@ -3953,6 +3959,49 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
         }
         return view;
     });
+}
+
+// Obtain one single-layer, single-mip image. Never cache a partial image/view pair.
+const Texture::FaceTarget* face_target(Texture& tex, uint32_t level, uint32_t layer) {
+    for (const auto& f : tex.face_targets) if (f.level == level && f.layer == layer) return &f;
+    if (tex.view_failed_frame == frame_no || level >= tex.levels || layer >= tex.layers) return nullptr;
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = tex.format;
+    ci.extent = {std::max(1u, tex.width >> level), std::max(1u, tex.height >> level), 1};
+    ci.mipLevels = ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    Texture::FaceTarget f{level, layer};
+    if (!create_image(ci, f.image, f.allocation)) { tex.view_failed_frame = frame_no; return nullptr; }
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = f.image; vi.format = ci.format; vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(dev.device, &vi, nullptr, &f.view) != VK_SUCCESS) {
+        destroy_image(f.image, f.allocation);
+        tex.view_failed_frame = frame_no;
+        return nullptr;
+    }
+    try { tex.face_targets.push_back(f); } catch (const std::exception&) {
+        vkDestroyImageView(dev.device, f.view, nullptr);
+        destroy_image(f.image, f.allocation);
+        tex.view_failed_frame = frame_no;
+        return nullptr;
+    }
+    const uint64_t bytes = allocation_size(f.allocation);
+    tex.pad += bytes;
+    total_bytes += bytes;
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = f.image; b.subresourceRange = vi.subresourceRange;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1; dep.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(upload_cmd(), &dep);
+    return &tex.face_targets.back();
 }
 
 TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_view* v) {
@@ -5481,6 +5530,7 @@ void account_sample(uint64_t block_free) {
     for (const auto& kv : textures) {
         const Texture& t = *kv.second;
         known[ledger(t.allocation)] += allocation_size(t.allocation);
+        for (const auto& face : t.face_targets) known[ledger(face.allocation)] += allocation_size(face.allocation);
         for (const auto& attachment : t.block_attachments) known[ledger(attachment.allocation)] += allocation_size(attachment.allocation);
         // (a sparse texture's chunks are device memory of its own, outside the blocks)
         (t.sparse ? account.sparse : t.allocation && ledger(t.allocation) == RAM ? account.in_ram : account.textures) += t.bytes + t.pad;

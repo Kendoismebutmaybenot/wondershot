@@ -59,11 +59,12 @@ class BcRawTargetTests(unittest.TestCase):
         self.assertIn("const VkClearRect rect{{{rx, ry}, {rw, rh}}, 0, 1};", clear)
 
     def test_volume_attachments_are_loaded_before_rendering_and_stored_after(self):
+        self.assertIn("copy_block_attachment(", block(self.draw, "void copy_pass_attachment("))
         begin = block(self.draw, "void begin_pass(")
-        self.assertLess(begin.index("copy_block_attachment("), begin.index("vkCmdBeginRendering("))
+        self.assertLess(begin.index("copy_pass_attachment("), begin.index("vkCmdBeginRendering("))
         end = block(self.draw, "void end_pass(")
-        self.assertLess(end.index("vkCmdEndRendering("), end.index("copy_block_attachment("))
-        self.assertLess(end.index("copy_block_attachment("), end.index("probe_image("))
+        self.assertLess(end.index("vkCmdEndRendering("), end.index("copy_pass_attachment("))
+        self.assertLess(end.index("copy_pass_attachment("), end.index("probe_image("))
 
     def test_the_noise_pass_is_left_out_only_while_its_targets_have_no_view(self):
         line = re.search(r'const char\* list = .*RX_VK_SKIP_PROG.*;', self.draw).group(0)

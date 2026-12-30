@@ -110,6 +110,10 @@ struct Texture {
         uint32_t level;
     };
     std::vector<BlockAttachment> block_attachments;
+    // Temporary 2D render targets for the Intel Windows cube-mip workaround. The sampled cube
+    // and its descriptors never change. Each view belongs to its own image, not the texture pool.
+    struct FaceTarget { uint32_t level, layer; VkImage image; VmaAllocation allocation; VkImageView view; };
+    std::vector<FaceTarget> face_targets;
 };
 
 /// Makes texels [x, x + w) x [y, y + h) of level `level`, layers [first, first + count), of a sparse texture resident
@@ -191,6 +195,7 @@ struct TextureAttachment {
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImage blocks = VK_NULL_HANDLE;   // A separate attachment holding the encoded blocks of a 3D BC mip
 };
+const Texture::FaceTarget* face_target(Texture& tex, uint32_t level, uint32_t layer);
 TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_view* v);
 void copy_block_attachment(VkCommandBuffer cmd, const Texture& tex, VkImage blocks, uint32_t level, uint32_t slice,
                            bool to_attachment);
