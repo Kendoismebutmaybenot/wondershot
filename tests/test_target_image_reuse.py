@@ -51,7 +51,10 @@ struct Texture {   // (the real one is larger; destroy_later reads these)
     std::unordered_map<uint64_t, VkImageView> views;
     struct BlockAttachment { VkImage image; VmaAllocation allocation; int format; uint32_t level; };
     std::vector<BlockAttachment> block_attachments;
+    struct FaceTarget { uint32_t level, layer; VkImage image; VmaAllocation allocation; VkImageView view; };
+    std::vector<FaceTarget> face_targets;
 };
+static uint64_t allocation_size(VmaAllocation) { return 4096; }
 static uint64_t destroy_gen = 1, total_bytes = 0, cap = 256ull << 20;
 static uint64_t pool_cap() { return cap; }
 static std::set<VkImage> freed, pooled;
@@ -119,6 +122,24 @@ int main() {
         CHECK(!pooled.count(&the_image) && dead.size() == 1, "with the pool off, a target's image skipped the dead list");
         dead_list(9);
         CHECK(freed.count(&the_image), "it was not destroyed once the GPU was done with it");
+    }
+    {   // Give the cubemap back to its pool, but never pool its scratch faces or free them before the fence.
+        Obj face_image{5}, face_alloc{6}, face_view{7};
+        Texture t;
+        t.pool_key = 0x1235; t.last_value = 13; t.pad = allocation_size(&face_alloc);
+        t.face_targets.push_back({0, 0, &face_image, &face_alloc, &face_view});
+        dead.clear(), freed.clear(), pooled.clear();
+        total_bytes = t.bytes + t.pad;
+        destroy_later(t, 9);
+        CHECK(!total_bytes && !t.pad && dead.size() == 2, "scratch allocation was not accounted for separately");
+        CHECK(dead.front().value == 13 && !dead.front().pool_key &&
+              dead.front().views.size() == 1 && dead.front().views.front() == &face_view,
+              "scratch view was not deferred with its image");
+        dead_list(12);
+        CHECK(freed.empty() && pooled.empty(), "cubemap resources were freed before their fence");
+        dead_list(13);
+        CHECK(dead.empty() && freed.count(&face_image) && !pooled.count(&face_image) && pooled.count(&the_image),
+              "scratch image was not freed independently of its pooled cubemap");
     }
     std::printf("target image reuse: ok\n");
     return 0;

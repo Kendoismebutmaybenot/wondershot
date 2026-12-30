@@ -100,7 +100,10 @@ struct Texture {
     std::unordered_map<uint64_t, VkImageView> views;
     struct BlockAttachment { VkImage image; VmaAllocation allocation; int format; uint32_t level; };
     std::vector<BlockAttachment> block_attachments;
+    struct FaceTarget { uint32_t level, layer; VkImage image; VmaAllocation allocation; VkImageView view; };
+    std::vector<FaceTarget> face_targets;
 };
+static uint64_t allocation_size(VmaAllocation) { return 4096; }
 static uint64_t rec_value = 0, destroy_gen = 1, total_bytes = 1 << 20;
 static void logf(const char*, ...) {}
 static void full_barrier(VkCommandBuffer, const char* = nullptr) {}
