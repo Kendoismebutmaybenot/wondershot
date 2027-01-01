@@ -500,6 +500,9 @@ static int host_wonder_aspect_set(int window_mode, double ratio) {
 #endif
 }
 static int host_ab_value(const char *name, int normal) {
+    /* This title fact, like the live-aspect facts below, is not an A/B switch. */
+    if (name[0] == 'W' && !strcmp(name, "WONDER_TITLE"))
+        return hos_program_id == 0x040015100b514001ULL;   /* Switch 2 Edition's program, not an add-on */
     if (name[0] == 'W' && !strcmp(name, "WONDER_WINDOW_LIVE"))
         return hos_wonder_window_aspect && hos_wonder_live_pixels() != 0;
     if (name[0] == 'W' && !strcmp(name, "WONDER_ASPECT_GEN")) return hos_wonder_aspect_generation();

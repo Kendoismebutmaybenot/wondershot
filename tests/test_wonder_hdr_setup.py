@@ -2,8 +2,10 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -71,6 +73,100 @@ class HdrSetupTests(unittest.TestCase):
         self.assertIn("@@warn", output.getvalue())
         self.assertEqual(saved.read_bytes(), b"keep")
         self.assertFalse(partial.exists())
+
+    def test_windows_hdr_retry_uses_fresh_translation_without_replacing_either_cache(self):
+        # Both folders held shader files in #93. Exercise the same HDR stage Build calls, through --hdr-only.
+        game = Path(self.enterContext(tempfile.TemporaryDirectory())) / "My Game + HDR"
+        game.mkdir()
+        (game / "wonder.exe").touch()
+        active, backup = game / "cache", game / "cache.hdr-aside"
+        for folder in (active, backup):
+            folder.mkdir()
+            (folder / "wondershot_programs.bin").write_bytes(folder.name.encode())
+
+        def check_caches():
+            for folder in (active, backup):
+                self.assertEqual((folder / "wondershot_programs.bin").read_bytes(), folder.name.encode())
+
+        tries = []
+        def start(cmd, *, env, cwd, **kwargs):
+            self.assertEqual(cmd, [str(game / "wonder.exe")])
+            self.assertEqual(cwd, str(game))
+            check_caches()
+            self.assertEqual(env["RX_VK_NO_PROGRAM_CACHE"], "1")
+            self.assertEqual(env["RX_VK_PCACHE_LOAD"], "0")
+            self.assertEqual(env["RX_VK_PRECOMPILE"], "0")
+            tries.append(1)
+            keys = env["RX_VK_DUMP_FRAG"].split(",")
+            for key in keys[:1] if len(tries) == 1 else keys:
+                (game / (key + ".frag.spv")).write_bytes(b"new capture")
+            return Mock(returncode=1, poll=lambda: 1)  # partial first capture, then a complete one
+
+        def edit(args, **kwargs):
+            stage = Path(args[args.index("--game") + 1]) / "shader_overrides/hdr"
+            stage.mkdir(parents=True)
+            for key in wonder.HDR_PROGRAMS:
+                name = key + ".frag.spv"
+                self.assertEqual((game / name).read_bytes(), b"new capture")
+                (stage / name).write_bytes(b"edited")
+            return subprocess.CompletedProcess(args, 0)
+
+        with (patch.object(wonder, "LINUX", False), patch.object(wonder, "EXE", "wonder.exe"),
+              patch.object(wonder, "prepare_title", None),
+              patch.object(sys, "argv", ["make_wonder.py", "--hdr-only", "--out", str(game), "--tools", str(game / "tools")]),
+              patch.dict(os.environ, {"RX_VK_NO_PROGRAM_CACHE": "0", "RX_VK_PCACHE_LOAD": "1"}),
+              patch.object(wonder, "ensure_shader_tools", return_value="shader-tools"),
+              patch.object(wonder.subprocess, "Popen", side_effect=start),
+              patch.object(wonder.subprocess, "run", side_effect=edit) as convert,
+              patch.object(wonder.time, "sleep")):
+            for expect_success in (False, True, True):
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(wonder.main(), 0)
+                self.assertEqual("@@warn" not in output.getvalue(), expect_success)
+                self.assertEqual("HDR shaders made" in output.getvalue(), expect_success)
+                check_caches()
+                self.assertFalse(list(game.glob("*.frag.spv")))
+                self.assertEqual(os.environ["RX_VK_NO_PROGRAM_CACHE"], "0")
+                self.assertEqual(os.environ["RX_VK_PCACHE_LOAD"], "1")
+            self.assertEqual(convert.call_count, 2)
+        for key in wonder.HDR_PROGRAMS:
+            self.assertEqual((game / "shader_overrides/hdr" / (key + ".frag.spv")).read_bytes(), b"edited")
+
+    def test_legacy_aside_restored_only_into_missing_or_empty_cache(self):
+        for empty_created_by_assemble in (False, True):
+            with self.subTest(empty_created_by_assemble=empty_created_by_assemble), tempfile.TemporaryDirectory() as tmp:
+                cache, aside = Path(tmp) / "cache", Path(tmp) / "cache.hdr-aside"
+                aside.mkdir()
+                (aside / "wondershot_programs.bin").write_bytes(b"saved")
+                if empty_created_by_assemble:
+                    cache.mkdir()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    wonder.recover_legacy_hdr_cache(tmp)
+                    wonder.recover_legacy_hdr_cache(tmp)
+                self.assertEqual((cache / "wondershot_programs.bin").read_bytes(), b"saved")
+                self.assertFalse(aside.exists())
+
+    def test_legacy_recovery_refuses_redirected_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "game"
+            external = Path(tmp) / "other"
+            game.mkdir()
+            external.mkdir()
+            aside = game / "cache.hdr-aside"
+            try:
+                aside.symlink_to(external, target_is_directory=True)
+            except OSError as err:
+                self.skipTest("directory symlinks not available: " + str(err))
+            with contextlib.redirect_stdout(io.StringIO()):
+                wonder.recover_legacy_hdr_cache(str(game))
+                self.assertTrue(aside.is_symlink())
+                self.assertFalse((game / "cache").exists())
+                aside.unlink()
+                aside.mkdir()
+                (game / "cache").symlink_to(external, target_is_directory=True)
+                wonder.recover_legacy_hdr_cache(str(game))
+                self.assertTrue((game / "cache").is_symlink())
+                self.assertTrue(aside.is_dir())
 
     def test_windows_capture_stops_when_taskkill_times_out(self):
         game = Path(self.enterContext(tempfile.TemporaryDirectory()))

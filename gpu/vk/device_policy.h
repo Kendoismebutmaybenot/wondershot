@@ -55,6 +55,7 @@ struct DeviceFacts {
     const char* driver_info = "";   // (VkPhysicalDeviceDriverProperties::driverInfo: AMD's Windows driver names its compiler here)
     const char* device_name = "";   // (the Steam Deck's APU, RTX cards, and fallback RDNA 4 detection by name)
     bool windows = false;           // (the build's OS)
+    bool wonder_title = false;      // Wonder Switch 2 program; unknown hosts retain the generic renderer policy
     bool steam_deck_env = false;    // (SteamDeck=1, as auto_profile reads it)
     // memory
     uint64_t vram_heap = 0;         // (the largest device-local heap, RX_VK_TEST_VRAM_MB applied: device_vram_bytes)
@@ -124,9 +125,13 @@ inline bool native_fadd_listed(VkDriverId driver, uint32_t device, uint32_t vers
 /// alpha-tested Z-prepass cutouts (fallen leaves, Link's hair, distant tree cards) pass depth where the prepass
 /// discarded them, rendering opaque rectangles (issue #1413); keep it 0 there. Lunar Lake (0x64xx, Arc 140V, 101.8991) the
 /// same: the ivy, leaves and grass of Kokiri Forest drew their whole quads, and with the game's EQUAL the ground has no holes.
-inline float equal_depth_bias(VkDriverId driver, uint32_t device) {
-    if (driver != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS) return 0.0f;
-    if ((device & 0xFF00u) == 0xE200u || (device & 0xFF00u) == 0x6400u) return 0.0f;
+/// In Wonder courses the margin hides character eyes on Tiger Lake GT2 (8086:9a49). The reporter verified the
+/// original EQUAL test restores them (#90). No eye shader or terrain signature was verified; scope to that title
+/// and adapter rather than guessing a pass or changing the default on other Intel devices.
+inline float equal_depth_bias(const DeviceFacts& f) {
+    if (f.driver_id != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS) return 0.0f;
+    if (f.windows && f.wonder_title && f.intel() && f.device_id == 0x9a49u) return 0.0f;
+    if ((f.device_id & 0xFF00u) == 0xE200u || (f.device_id & 0xFF00u) == 0x6400u) return 0.0f;
     return 64.0f;
 }
 
@@ -613,7 +618,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     }
     p.frag_shuffle_fallback = f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;
     p.position_invariant = !f.nvidia();
-    p.equal_depth_bias = policy_rule::equal_depth_bias(f.driver_id, f.device_id);
+    p.equal_depth_bias = policy_rule::equal_depth_bias(f);
     p.mesh_no_optimizer = f.amd() && !f.radv();
     // (corrected: the driver the deadlock is in, RADV, and not "AMD off Windows", which also took AMDVLK. To go back:
     // !f.windows && f.amd(), here and in create_device)

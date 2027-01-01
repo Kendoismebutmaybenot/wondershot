@@ -808,6 +808,7 @@ bool create_device() {
         }
 #ifdef _WIN32
         pf.windows = true;
+        pf.wonder_title = host && host->version >= 36 && host->ab_value && host->ab_value("WONDER_TITLE", 0) == 1;
         MEMORYSTATUSEX ram{};
         ram.dwLength = sizeof ram;
         if (GlobalMemoryStatusEx(&ram)) pf.ram = ram.ullTotalPhys;

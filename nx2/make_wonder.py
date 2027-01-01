@@ -2323,74 +2323,84 @@ def ensure_shader_tools(tools):
     return d
 
 
+def recover_legacy_hdr_cache(out):
+    """Old Windows Builders parked the player's cache here during capture. Never merge or discard competing caches."""
+    cache, aside = (lp(os.path.join(out, name)) for name in ("cache", "cache.hdr-aside"))
+    if not os.path.lexists(aside):
+        return
+    try:
+        if not os.path.isdir(aside) or not unredirected(aside):
+            say("HDR: cache.hdr-aside is not a local cache directory; left untouched.")
+            return
+        if os.path.lexists(cache):
+            if not os.path.isdir(cache) or not unredirected(cache) or os.listdir(cache):
+                say("HDR: keeping the active cache and the older cache.hdr-aside separately.")
+                return
+            os.rmdir(cache)   # only an empty directory (assemble creates it even before the first run)
+        os.rename(aside, cache)   # same filesystem; no copying individual caches away from their indexes
+        say("HDR: restored the cache left by an earlier Builder.")
+    except OSError as err:
+        # A locked directory need not prevent fresh translations in the capture. The backup remains available.
+        say("HDR: could not restore the old cache; leaving it in place:", err)
+
+
 def dump_hdr_programs(out, dumps):
     """Capture the two fragment programs from one local run of the installed game."""
     for p in dumps.values():
         if os.path.exists(p):
             os.remove(p)
-    # (a folder played before has its programs in cache/, and a program read from there is not translated, so not dumped: the
-    # cache waits beside the folder for the run, and comes back after it)
-    cache, aside = os.path.join(out, "cache"), os.path.join(out, "cache.hdr-aside")
-    moved = not LINUX and prepare_title is None and os.path.isdir(cache) and any(n != "prompts" for n in os.listdir(cache))
-    if moved:
-        if os.path.lexists(aside):
-            raise HdrSkipped("an earlier cache.hdr-aside folder needs restoring first")
-        os.rename(cache, aside)
-        os.makedirs(cache)
+    if not LINUX and prepare_title is None:
+        recover_legacy_hdr_cache(out)
     env = dict(os.environ)
     env["RX_VK_DUMP_FRAG"] = ",".join(HDR_PROGRAMS)
     env["HOS_WONDER_HDR_BUILD"] = "1"
     # This short title capture must not try to prepare the entire shader seed, particularly on a rebuild.
     env["RX_VK_PRECOMPILE"] = "0"
+    # A cached program skips translation and therefore the fragment dump. Disable disk shader lookups in
+    # this child only, rather than moving the player's caches (which cannot be restored after a forced exit).
+    env.update(RX_VK_NO_PROGRAM_CACHE="1", RX_VK_PCACHE_LOAD="0")
     if prepare_title is not None:
         env["RECOMPLAUNCHER"] = "1"
         env["HOS_HEADLESS"] = "1"
     if LINUX or prepare_title is not None:
-        # The setup process may be cancelled with its children. Leave the player's cache in place.
-        env.update(RX_VK_NO_PROGRAM_CACHE="1", RX_VK_PCACHE_LOAD="0", LONGSHOT_NO_UPDATE_CHECK="1")
+        env["LONGSHOT_NO_UPDATE_CHECK"] = "1"
         for key in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "LONGSHOT_TOOLS", "WONDERSHOT_TOOLS"):
             env.pop(key, None)
     log = os.path.join(out, "logs", "hdr_dump.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
-    try:
-        with open(log, "w", encoding="utf-8", errors="replace") as lf:
-            p = subprocess.Popen([os.path.join(out, "wonder" if LINUX else EXE)], cwd=out, env=env, stdout=lf, stderr=subprocess.STDOUT)
-            t0 = time.time()
-            try:
-                while True:
-                    got = [path for path in dumps.values() if os.path.isfile(path)]
-                    progress("hdr", 0.25 + 0.6 * min(1.0, (len(got) + (time.time() - t0) / HDR_WAIT) / (len(HDR_PROGRAMS) + 1)))
-                    if len(got) == len(HDR_PROGRAMS):
-                        time.sleep(1)   # (the second file's last words written)
-                        break
-                    if p.poll() is not None:
-                        raise HdrSkipped("the game closed before it drew its title (exit code %s, see logs/hdr_dump.log)" % p.returncode)
-                    if time.time() - t0 > HDR_WAIT:
-                        raise HdrSkipped("the game did not draw its title within %d s (see logs/hdr_dump.log)" % HDR_WAIT)
-                    time.sleep(0.5)
-            finally:
-                if p.poll() is None:   # (this run only: its own process tree, by its id)
-                    if LINUX:
-                        p.terminate()
-                        try:
-                            p.wait(5)
-                        except subprocess.TimeoutExpired:
-                            p.kill()
-                    else:
-                        try:
-                            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
-                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=5)
-                        except (OSError, subprocess.TimeoutExpired):
-                            pass
-                        # Process-tree enumeration can stall even after the capture process exits.
-                        if p.poll() is None:
-                            p.kill()
-                    p.wait(30)
-    finally:
-        if moved:
-            time.sleep(1)
-            shutil.rmtree(cache, ignore_errors=True)
-            os.rename(aside, cache)
+    with open(log, "w", encoding="utf-8", errors="replace") as lf:
+        p = subprocess.Popen([os.path.join(out, "wonder" if LINUX else EXE)], cwd=out, env=env, stdout=lf, stderr=subprocess.STDOUT)
+        t0 = time.time()
+        try:
+            while True:
+                got = [path for path in dumps.values() if os.path.isfile(path)]
+                progress("hdr", 0.25 + 0.6 * min(1.0, (len(got) + (time.time() - t0) / HDR_WAIT) / (len(HDR_PROGRAMS) + 1)))
+                if len(got) == len(HDR_PROGRAMS):
+                    time.sleep(1)   # (the second file's last words written)
+                    break
+                if p.poll() is not None:
+                    raise HdrSkipped("the game closed before it drew its title (exit code %s, see logs/hdr_dump.log)" % p.returncode)
+                if time.time() - t0 > HDR_WAIT:
+                    raise HdrSkipped("the game did not draw its title within %d s (see logs/hdr_dump.log)" % HDR_WAIT)
+                time.sleep(0.5)
+        finally:
+            if p.poll() is None:   # (this run only: its own process tree, by its id)
+                if LINUX:
+                    p.terminate()
+                    try:
+                        p.wait(5)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                else:
+                    try:
+                        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=5)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                    # Process-tree enumeration can stall even after the capture process exits.
+                    if p.poll() is None:
+                        p.kill()
+                p.wait(30)
 
 
 def make_wide_ui(out):

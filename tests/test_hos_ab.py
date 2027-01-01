@@ -419,6 +419,11 @@ def wiring_checks():
     if 'strcmp(name, "WONDER_ASPECT_FAILED")' not in viewport_route or \
             'strcmp(name, "WONDER_ASPECT_APPLIED_RATIO")' not in viewport_route:
         fail("Wonder live aspect ABI must dispatch separately from A/B switches")
+    # Title identity is static, not affected by HOS_AB; older hosts return the caller's default.
+    if found.pop("WONDER_TITLE", None) != ["gpu/vk/vk_main.cpp"] or \
+            'strcmp(name, "WONDER_TITLE")' not in viewport_route or \
+            'return hos_program_id == 0x040015100b514001ULL;' not in viewport_route:
+        fail("Wonder title lookup must identify the Switch 2 program independently of A/B switches")
     for key in viewport_keys:
         if found.pop(key, None) != ["gpu/vk/vk_draw.cpp"]:
             fail("unexpected Wonder viewport reader for " + key)

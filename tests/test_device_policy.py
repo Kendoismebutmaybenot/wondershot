@@ -409,6 +409,14 @@ ENV = [
 # The rules at their edges: the fixture's expression, and its value (sizes in whole MB; -1: no limit)
 MB = "* policy_rule::kMB"
 RULES = [
+    # Wonder #90: exact affected device; another title, another Xe part and the existing Mesa/Battlemage defaults.
+    ("eye_margin(true, 0x9a49)", 0),
+    ("eye_margin(false, 0x9a49)", 64),
+    ("eye_margin(true, 0x9a40)", 64),
+    ("eye_margin(true, 0xe20b)", 0),
+    ("eye_margin(true, 0x9a49, VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA)", 0),
+    ('eye_margin(true, 0x9a49, VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, "64")', 64),
+    ('eye_margin(true, 0x9a49, VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, "invalid")', 0),
     ("([](const auto& f) { const auto p = device_policy(f); if constexpr (requires { p.maxwell_bc4_pass_split; }) return (long long)p.maxwell_bc4_pass_split; else return 0LL; }([] { DeviceFacts f{}; f.vendor_id = 0x10DE; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; return f; }()))", 1),
     ("([](const auto& f) { const auto p = device_policy(f); if constexpr (requires { p.maxwell_bc4_pass_split; }) return (long long)p.maxwell_bc4_pass_split; else return 0LL; }([] { DeviceFacts f{}; f.vendor_id = 0x10DE; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_MESA_NVK; return f; }()))", 0),
     ("(long long)[] { DeviceFacts f{}; f.device_id = 0x13b0; f.driver_id = VK_DRIVER_ID_NVIDIA_PROPRIETARY; f.windows = true; return device_policy(f).maxwell_bc4_pass_split; }()", 0),
@@ -543,6 +551,17 @@ static DeviceFacts facts_of(const D& d) {
     f.subgroup_size = d.lanes, f.subgroup_max = d.lanes_max, f.sg32_stages = d.sg32;
     return f;
 }
+static long long eye_margin(bool wonder, uint32_t device, VkDriverId driver = VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS,
+                            const char* override_value = nullptr) {
+    DeviceFacts f{};
+    f.wonder_title = wonder;
+    f.windows = driver == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+    f.vendor_id = 0x8086; f.device_id = device; f.driver_id = driver;
+    f.driver_version = (101u << 14) | 7088u;
+    auto p = device_policy(f);
+    device_policy_env(p, f, [&](const char* name) { return !std::strcmp(name, "RX_VK_EQ_BIAS") ? override_value : nullptr; });
+    return (long long)p.equal_depth_bias;
+}
 static long long mbs(uint64_t bytes) { return bytes == ~0ull ? -1 : (long long)(bytes >> 20); }
 template <class B = bool>
 static uint64_t call_integrated_texture_budget(uint64_t share, uint64_t ram, B astc_on_cpu) {
@@ -657,6 +676,8 @@ def check_source():
     create = block(main, "bool create_device() {")
     for text, why in (
         ("DeviceFacts& pf = dev.facts;", "the facts are not filled in dev.facts"),
+        ('pf.wonder_title = host && host->version >= 36 && host->ab_value && host->ab_value("WONDER_TITLE", 0) == 1;',
+         "the renderer does not ask the host for the title (unknown hosts must keep the generic policy)"),
         ("dev.policy = device_policy(pf);", "the policy is not made from the facts"),
         ("pf.driver_info = dev.driver.driverInfo;", "the facts' driverInfo does not point into the device's own copy"),
     ):
