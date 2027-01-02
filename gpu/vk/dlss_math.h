@@ -42,13 +42,12 @@ static inline int dlss_jitter_clip(const float p[16], float wide, unsigned frame
 }
 
 /* How many frames the jitter's sequence takes: NVIDIA's guide, 8 times the share of pixels DLSS fills in, (output / render)
-   squared, so each output pixel is covered about 8 times; 8 at least (DLAA), 64 at most (a long sequence is seen less of
-   before the camera moves) */
+   squared, so each output pixel is covered about 8 times; 8 at least (DLAA), 72 at most (Ultra Performance, a third) */
 static inline int dlss_jitter_phases(unsigned render_w, unsigned render_h, unsigned out_w, unsigned out_h) {
     if (!render_w || !render_h) return 8;
     const double area = (double)out_w * (double)out_h / ((double)render_w * (double)render_h);
     const int n = (int)(8.0 * area + 0.5);
-    return n < 8 ? 8 : n > 64 ? 64 : n;
+    return n < 8 ? 8 : n > 72 ? 72 : n;
 }
 
 #ifdef __cplusplus

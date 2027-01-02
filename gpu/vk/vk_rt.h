@@ -68,7 +68,7 @@ struct Mesh {
     Attribute place, normal, tangent, uv, weight, joint;
     uint64_t index = 0;
     uint32_t index_size = 2, count = 0;
-    int base_vertex = 0;
+    int base_vertex = 0, base_instance = 0;
     bool batch = false;
     bool two_sided = false, turned = false;   // (as it is drawn: both its sides; else, whether its front is the clockwise one)
     uint64_t bent = 0;                     // (where its program writes its places this frame, + 1: Bend; 0: placed by its matrices)

@@ -13,6 +13,8 @@
 #include "shader_recompiler/shader_info.h"
 
 #include "vk_internal.h"
+#include "texture_detail.h"
+#include "wonder_motion_deps.h"
 #include "cache_names.h"   // (Wondershot: seed_path's names, vk_shader.cpp; here, as that file is the translator stamp's)
 #include "vk_state.h"
 
@@ -64,6 +66,10 @@ struct Stage {
     uint64_t record_size = 0;
     // (longshot) whether its SPIR-V has nothing that depends on the subgroup it runs in (fallback_lanes.h), noted with the phis
     mutable bool lane_free = false;
+    // (Wondershot) a fragment stage's textures whose mip the screen's derivatives choose (texture_detail.h), noted with the phis
+    mutable texture_detail::Bindings detail;
+    // (Wondershot Wonder object motion) the vertex constant-buffer words its gl_Position depends on, noted with the phis
+    mutable wonder_motion::PositionDeps motion_deps;
 };
 
 /// A texture handle the stage reads from a storage buffer: its handle program (Shader::Info::handle_programs, Eden's

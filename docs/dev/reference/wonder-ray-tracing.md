@@ -68,13 +68,13 @@ says why, and everything else is as before.
   before anything transparent was drawn. `wrt_rr_motion.comp` puts the surfaces' own motion into the motion picture where the
   depth is still the one seen.
 - **The resolve** evaluates it where DLSS would run, on the linear picture before tone mapping and the HUD, with at least 32
-  jitter positions. Frames not traced for it (menus, ray tracing off) are ordinary DLSS. The pass that steadies edges in
-  front of a still camera runs after it as after every upscaler: it is no denoiser. If noisy frames are twice not taken,
+  jitter positions. Frames not traced for it (menus, ray tracing off) are ordinary DLSS. Nothing is
+  laid over its picture afterwards ([what Wonder gives an upscaler](upscalers.md#wonder)). If noisy frames are twice not taken,
   none are made for a while; if NVIDIA refuses, the frames are DLSS's until a setting or the output changes.
 
 `Wonder RR ... evaluated` in the log says it ran, with its preset. `RX_VK_RR=0` turns it off for a run, and `RX_VK_RT_VIEW`
 5 to 10 show the guides. `tests/test_wonder_rr.py` holds the plain arithmetic,
-`tests/test_wonder_scene_steady.py` the camera and the steadied edges every upscaler gets.
+`tests/test_wonder_scene_steady.py` the camera every upscaler gets.
 
 ## What Wonder does differently
 

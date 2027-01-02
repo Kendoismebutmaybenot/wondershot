@@ -3,6 +3,8 @@
 // gpu/vk/vk_progcache.cpp (compiled and run by tests/test_linux_pressure.py).
 #include "../gpu/vk/linux_pressure.h"
 #include "../gpu/vk/fallback_lanes.h"
+#include "../gpu/vk/texture_detail.h"         // (and its textures whose mip the screen chooses)
+#include "../gpu/vk/wonder_motion_deps.h"
 #include "../gpu/vk/spirv_pack.h"
 
 #include <atomic>
@@ -52,6 +54,7 @@ enum class Attribute : uint64_t { Position = 0 };
 }
 struct Descriptor {
     uint32_t count = 1;
+    uint32_t index = 0;
 };
 struct Info {
     uint32_t tag = 0;

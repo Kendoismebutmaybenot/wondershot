@@ -13,6 +13,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../gpu/vk/texture_detail.h"
+#include "../gpu/vk/wonder_motion_deps.h"
+
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using VkShaderModule = uintptr_t;
 using VkDescriptorSetLayout = uintptr_t;
@@ -25,6 +28,7 @@ using VkPrimitiveTopology = uint32_t;
 constexpr uintptr_t VK_NULL_HANDLE = 0;
 constexpr uint32_t VK_SHADER_STAGE_VERTEX_BIT = 1;
 constexpr uint32_t VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3;
+namespace wonder_motion = mkwvk::wonder_motion;
 namespace Shader { struct Info {}; }
 #include "seed_types.inc"
 

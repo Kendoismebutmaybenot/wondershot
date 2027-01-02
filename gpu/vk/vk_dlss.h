@@ -30,6 +30,7 @@ void wonder_settings();
 void wonder_camera_cut();
 void wonder_present(uint32_t w, uint32_t h);
 int wonder_render_size();
+float wonder_detail_bias(); // the scene's textures' LOD bias at the size it is drawn at now (texture_detail.h); 0 with no upscaler
 bool wonder_available(int quality); // NGX qualities (legacy callers)
 bool wonder_upscaler_available(int renderer, int quality = -1);
 bool wonder_active();

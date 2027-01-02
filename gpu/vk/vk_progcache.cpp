@@ -573,6 +573,32 @@ bool record_repeats(Reader r, uint64_t stages, const Program& p, const std::vect
     return false;
 }
 std::atomic<int64_t> st_cache_repeats{0};   // (records passed over by record_repeats)
+
+// (Wonder object motion: a vertex program's gl_Position dependencies, in the binding order descriptors are written)
+void note_motion_deps(const Program& p, size_t k, const std::vector<uint32_t>& spirv) {
+    if (k >= p.stages.size() || spirv.empty()) return;
+    const Stage& st = p.stages[k];
+    if (st.vk_stage != VK_SHADER_STAGE_VERTEX_BIT) return;
+    uint32_t binding = 0;
+    std::vector<wonder_motion::DepBinding> map;
+    for (size_t s = 0; s <= k; s++) {
+        const Shader::Info& info = p.stages[s].info;
+        const uint32_t cb = (uint32_t)info.constant_buffer_descriptors.size();
+        if (s == k) {
+            for (uint32_t j = 0; j < cb; j++) {
+                const auto& d = info.constant_buffer_descriptors[j];
+                map.push_back({binding + j, d.index, d.count});
+            }
+            break;
+        }
+        binding += cb + (uint32_t)info.storage_buffers_descriptors.size() +
+                   (uint32_t)info.texture_buffer_descriptors.size() + (uint32_t)info.image_buffer_descriptors.size() +
+                   (uint32_t)info.texture_descriptors.size() + (uint32_t)info.image_descriptors.size();
+    }
+    wonder_motion::PositionDeps deps;
+    wonder_motion::position_deps(spirv.data(), spirv.size(), map.data(), map.size(), deps);
+    st.motion_deps = deps;
+}
 }   // namespace
 
 void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t>>& spirv) {
@@ -582,6 +608,8 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
             p.stages[k].phis = fallback_size::spirv_phis(spirv[k].data(), spirv[k].size());
             p.stages[k].calls = fallback_size::spirv_calls(spirv[k].data(), spirv[k].size());
             p.stages[k].lane_free = fallback_lanes::spirv_lane_free(spirv[k].data(), spirv[k].size());
+            p.stages[k].detail = texture_detail::by_derivatives(spirv[k].data(), spirv[k].size());
+            note_motion_deps(p, k, spirv[k]);
         }
     descriptor_arrays_note(p);   // (its indexed descriptor arrays counted: every translated program passes here, vk_programs.cpp)
     if (p.hdr_push) return;      // (Wonder build: a shader_overrides/hdr/ program, made again each run from the file and the HDR row)
@@ -750,6 +778,8 @@ void program_cache_read(FILE* in, std::mutex* mu, uint64_t key, const std::vecto
             st.phis = fallback_size::spirv_phis(spirv.data(), spirv.size());
             st.calls = fallback_size::spirv_calls(spirv.data(), spirv.size());
             st.lane_free = fallback_lanes::spirv_lane_free(spirv.data(), spirv.size());
+            st.detail = texture_detail::by_derivatives(spirv.data(), spirv.size());
+            note_motion_deps(*p, p->stages.size() - 1, spirv);
             ok = ok && st.module;
         }
         ok = ok && answers_fit(*p, p->answers);   // (longshot: an answer past the stages or their slots: not this record)

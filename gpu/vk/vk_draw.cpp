@@ -3597,28 +3597,29 @@ float upscale_lod_bias() {
     return upscaler_rows::upscale_lod_bias_for(up, resolution_scale(), offset);   // (share in 1/10000 of the output; 0: Auto)
 }
 /// compare: the shader reads depth with a reference (a sampler without one cannot compare). one_level: the image bound with it
-/// has a single level, and the Anisotropic filtering row's anisotropy is not added (the game's own stays)
-VkSampler sampler_make(int id, bool compare, bool one_level);
+/// has a single level, and the Anisotropic filtering row's anisotropy is not added (the game's own stays). detail: a texture of
+/// Wonder's scene whose mip the screen's derivatives choose (texture_detail.h): Wonder's upscalers' LOD bias is added
+VkSampler sampler_make(int id, bool compare, bool one_level, bool detail);
 // (each texture of each draw found its sampler through reg_mu, a copy of the registration, a hash of it and a map lookup:
 // ~48000 times a frame at 3000 draws. Now a thread's table by id and compare, good while no sampler registration's contents
 // changed (sampler_registrations_generation). RX_VK_SAMPLER_CACHE=0 turns off both this table and the parameters' cache inside
 // sampler_make; =1 or the Sampler cache row turns the parameters' cache on (this table stays on, as it is without the option)
 bool sampler_cache_on();   // (longshot, RX_VK_SAMPLER_CACHE and the Sampler cache row: defined below with the descriptor fingerprint's)
-VkSampler sampler_for(int id, bool compare, bool one_level) {
+VkSampler sampler_for(int id, bool compare, bool one_level, bool detail) {
     static const bool on = !getenv("RX_VK_SAMPLER_CACHE") || atoi(getenv("RX_VK_SAMPLER_CACHE")) != 0;
-    if (!on || id < 0 || id >= 4096) return sampler_make(id, compare, one_level);
+    if (!on || id < 0 || id >= 4096) return sampler_make(id, compare, one_level, detail);
     struct Entry { uint64_t gen; VkSampler s; uint64_t frame; };
-    static thread_local Entry table[2][2][4096];   // (gen 0: never filled; the generation starts at 1)
+    static thread_local Entry table[2][2][2][4096];   // (gen 0: never filled; the generation starts at 1)
     const uint64_t gen = sampler_registrations_generation();   // (read first: a registration after it makes the next call miss)
     // (near the device's sampler limit, an entry lasts a present: the book sees the samplers in use, sampler_book)
     const uint64_t frame = sampler_book.watching.load(std::memory_order_relaxed) ? texture_frame_no() : 0;
-    Entry& e = table[compare ? 1 : 0][one_level ? 1 : 0][id];
+    Entry& e = table[detail ? 1 : 0][compare ? 1 : 0][one_level ? 1 : 0][id];
     if (e.gen == gen && e.frame == frame) return e.s;
-    const VkSampler made = sampler_make(id, compare, one_level);
+    const VkSampler made = sampler_make(id, compare, one_level, detail);
     if (made) e = {gen, made, frame};   // (a failed creation is retryable without a new registration)
     return made;
 }
-VkSampler sampler_make(int id, bool compare, bool one_level) {
+VkSampler sampler_make(int id, bool compare, bool one_level, bool detail) {
     nvn_samp_par p{};
     bool known = false;
     if (sampler_cache_on()) {   // (longshot: what an id holds stays cached with its version on this thread: resolving an id
@@ -3633,7 +3634,8 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
     } else
         known = sampler_of(id, &p);
     if (!known) p.minf = NVN_MIN_FILTER_LINEAR, p.magf = NVN_MAG_FILTER_LINEAR, p.lod_max = 1000.0f;
-    const float up_bias = p.lod_bias < 0.0f ? upscale_lod_bias() : 0.0f;   // (the game's upscaled materials only)
+    const float up_bias = (p.lod_bias < 0.0f ? upscale_lod_bias() : 0.0f)   // (the game's upscaled materials only)
+                          + (detail ? wonder_detail_bias() : 0.0f);
     uint32_t up_bits;
     std::memcpy(&up_bits, &up_bias, sizeof up_bits);
     // (one_level: the row's anisotropy is not added, so it is not part of the key either)
@@ -4599,7 +4601,7 @@ struct SmaaSource {
     VkDescriptorImageInfo* descriptor = nullptr;
 };
 
-void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = nullptr) {
+void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = nullptr, bool wonder_scene = false) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
 #endif
@@ -5014,7 +5016,9 @@ void build_descriptors(const NvnState& s, const Program& p, SmaaSource* smaa = n
                     vt == VK_IMAGE_VIEW_TYPE_2D && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && code_key(p) == kWonderTone)
                     view = dummies.view[(int)vt];   // (null with nullDescriptor: it reads as black)
                 // (an image of one level: no anisotropy of the row's, sampler_make)
-                out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1), view,
+                out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1,
+                                                wonder_scene && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && tex && tex->levels > 1 &&
+                                                    st.detail.has(w.dstBinding)), view,
                                     VK_IMAGE_LAYOUT_GENERAL});
                 // Wonder's tone mapper samples scene colour from fragment cbuf 2, offset 0x20.
                 // Its bloom and exposure inputs keep their existing bindings.
@@ -5630,6 +5634,7 @@ struct DescBound {
     std::vector<uint64_t> fp;
     bool fp_dummy = false;
     bool fp_on = false;   // (the last build recorded its handles: one made with the row off has none to check)
+    bool wonder_scene = false;   // (the last build's samplers had the scene's texture detail: sampler_make)
     uint64_t samp = 0, destroy = 0;
 };
 int64_t st_desc_slotgen_saves;   // (reuses the global registrations' generation check would have rebuilt for)
@@ -6943,8 +6948,12 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
         static std::string last;
         if (last != line) last = line, logf("vk: dump-st %03d %s", dump_seq(), line);
     }
-    if (at.depth && d.dt && at.n && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
-        at.depth_format == scene_depth_format() && wonder_active())
+    // (Wonder's upscalers) The scene is drawn a part of a pixel off, another each frame, and so is everything laid over it pixel for
+    // pixel. The game draws the players' meshes a second time, as a mask of their depth (R16G16F, or R32G32F), and pastes the lit
+    // players into the scene through it: a mask that stood still cut them out along another outline than their own, each frame
+    if (at.depth && d.dt && at.n && at.depth_format == scene_depth_format() && wonder_active() &&
+        (at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+         (d.dw && (at.color_format[0] == VK_FORMAT_R16G16_SFLOAT || at.color_format[0] == VK_FORMAT_R32G32_SFLOAT))))
         wonder_jitter(d.vp, at.width, at.height);
     if (dev.vrs) {   // (every draw: a pipeline of the renderer's own, bound in between, makes the dynamic rate unset)
         const VkExtent2D size = vrs::rate(at.depth != nullptr, d.dt, at.color_format[0], at.depth_format, at.width, at.height);
@@ -10259,9 +10268,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool tone = code_key(p) == 0x9c39b1dd1e1bad88ULL && !wonder_menu_sdr_now();
     const bool temporal = tone && (wonder_size || wonder_wait || fg_scene);
     const bool want_smaa = tone && !wonder_size && menu_smaa_enabled();
+    // (the scene at Wonder's upscalers' own size: what is drawn with fewer pixels than the output, and nothing else)
+    const bool scene_detail = wonder_size && at.n && at.color[0] && at.depth && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+                              at.depth_format == scene_depth_format() && (at.width | (at.height << 16)) == wonder_size;
     SmaaSource smaa;
     const bool same_desc = !temporal && !want_smaa && code_key(p) != kWonderTone && !no_reuse && !early_rebind && cb.desc.valid && cb.desc.prog == &p &&
-                           cb.desc.bind == s.bind_gen &&
+                           cb.desc.bind == s.bind_gen && cb.desc.wonder_scene == scene_detail &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
                            (!need_writer || dw().prog == &p);
@@ -10275,7 +10287,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
         rt_views.on = rt_use.lit != nullptr;   // (what the lit draw samples: rt_note)
-        build_descriptors(s, p, (want_smaa || temporal) ? &smaa : nullptr);   // (uploads go on the recording's upload command buffer)
+        build_descriptors(s, p, (want_smaa || temporal) ? &smaa : nullptr, scene_detail);   // (uploads go on the recording's upload command buffer)
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
         if (dump_on()) {
@@ -10478,7 +10490,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // The scratch view is local to this draw. A later unfiltered draw must rebuild the original binding.
         cb.desc.valid = !filtered_scene, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen;
-        cb.desc.fp_on = desc_fp_on;
+        cb.desc.fp_on = desc_fp_on, cb.desc.wonder_scene = scene_detail;
         if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
             cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
             cb.desc.destroy = desc_destroy_seen;
@@ -10861,6 +10873,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             else vkCmdDrawIndirect(cmd, args.buffer, args.offset, std::max(d.max, 1), ind_stride);
             again.indirect(false, args, cnt, std::max(d.max, 1), ind_stride);
         }
+        if (cb.dyn_valid) wonder_motion_drawn(cb.dyn.vp, cb.dyn.sc);
     } else if (d.indexed) {
         const uint32_t unit = d.itype == 0 ? 1 : d.itype == 1 ? 2 : 4;
         uint32_t first_index = 0;
@@ -10894,6 +10907,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
         again.plain((uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
+        if (cb.dyn_valid) wonder_motion_drawn(cb.dyn.vp, cb.dyn.sc);
     }
     st_draws++, ps.draws++;
 }

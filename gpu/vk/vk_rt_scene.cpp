@@ -485,7 +485,8 @@ bool scene_bent(Mesh& m, VkDescriptorSet& set, uint32_t offsets[2]) {
     const uint32_t size = (span.count + 1) * 16;
     if (size > kBentMesh || s.bent_used + size > kBentRoom) return false;
     offsets[0] = bent_now->used++ * kSpanStep, offsets[1] = s.bent_used;
-    const uint32_t say[2] = {(uint32_t)((int64_t)m.base_vertex + span.first), span.count};
+    const uint32_t say[4] = {(uint32_t)((int64_t)m.base_vertex + span.first), span.count, span.count + 1,
+                             (uint32_t)m.base_instance};
     std::memcpy(bent_now->map + offsets[0], say, sizeof say);
     flush_mapped(bent_now->memory, bent_now->used * kSpanStep);
     bent_now->value = vk_retirement_value();

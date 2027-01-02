@@ -67,6 +67,8 @@ uint32_t row_times = 0;   // (the Anisotropic filtering row as vk_draw.cpp aniso
 uint32_t anisotropy_row() { return row_times; }
 float up_bias = 0;   // (vk_draw.cpp upscale_lod_bias: DLSS or FSR drawing the 3D smaller than the game's 3/4)
 float upscale_lod_bias() { return up_bias; }
+float detail_bias = 0;   // (vk_temporal.cpp wonder_detail_bias: a Wonder upscaler's, for the scene's textures alone)
+float wonder_detail_bias() { return detail_bias; }
 uint64_t mix(uint64_t a, uint64_t b) { return (a ^ b) * 0x9e3779b97f4a7c15ull; }
 uint64_t texture_frame_no() { return frame_no; }
 bool sampler_cache_on() { return !cache_off; }
@@ -198,8 +200,8 @@ int ub_snap_dedup_mode() { return 1; }
 std::array<Pushed, 2>& pushed() { static std::array<Pushed, 2> state; return state; }
 
 std::string route;
-VkSampler get(int id = 0, bool compare = false, bool one_level = false) {
-    return route == "make" ? sampler_make(id, compare, one_level) : sampler_for(id, compare, one_level);
+VkSampler get(int id = 0, bool compare = false, bool one_level = false, bool detail = false) {
+    return route == "make" ? sampler_make(id, compare, one_level, detail) : sampler_for(id, compare, one_level, detail);
 }
 void valid(VkSampler sampler) { assert(sampler && live.count(sampler)); }
 void retry(const std::string& test) {
@@ -373,14 +375,14 @@ void run(const std::string& test) {
         // A distinct ID forces the parameter acceleration insertion.
         // Use sampler_make directly to test this cache even when the outer ID table is bypassed.
         if (!cache_off) {
-            fail_cache = Seen; auto next = sampler_make(1, false, false); valid(next); assert(allocation_faults == 1);
+            fail_cache = Seen; auto next = sampler_make(1, false, false, false); valid(next); assert(allocation_faults == 1);
             assert(live.at(next).ci.mipLodBias == 0.25f && live.at(next).ci.maxLod == 8);
         } else valid(get(1));
         assert(destroyed == 0); return;
     }
     if (test == "mine-commit") {
-        auto first = sampler_make(0, false, false); valid(first);
-        fail_cache = Mine; assert(sampler_make(0, false, false) == first);
+        auto first = sampler_make(0, false, false, false); valid(first);
+        fail_cache = Mine; assert(sampler_make(0, false, false, false) == first);
         assert(allocation_faults == 1 && creates == 1 && destroyed == 0 && live.size() == 1); return;
     }
     if (test == "valid-after-failure" || test == "failure-commit") {
@@ -406,6 +408,19 @@ void run(const std::string& test) {
         auto mipped = get(0, false, false); valid(mipped);   // (the same id with a mipmapped image: the row's, a sampler of its own)
         assert(mipped != one && live.at(mipped).ci.anisotropyEnable && live.at(mipped).ci.maxAnisotropy == 8);
         assert(get(0, false, true) == one && get(0, false, false) == mipped && creates == 2); return;
+    }
+    if (test == "scene-detail") {   // (the same id for the scene's textures and for any other: two samplers, one biased)
+        detail_bias = -1.5f;
+        auto plain = get(), scene = get(0, false, false, true); valid(plain); valid(scene);
+        assert(plain != scene && creates == 2);
+        const float own = live.at(plain).ci.mipLodBias;
+        assert(live.at(scene).ci.mipLodBias == own - 1.5f);
+        assert(get() == plain && get(0, false, false, true) == scene && creates == 2);
+        detail_bias = -2.0f; generation++;   // (another quality: samplers_changed)
+        auto next = get(0, false, false, true); valid(next);
+        assert(next != scene && live.at(next).ci.mipLodBias == own - 2.0f && get() == plain && creates == 3);
+        detail_bias = 0; generation++;       // (no upscaler: the same sampler for both)
+        assert(get(0, false, false, true) == plain && creates == 3); return;
     }
     if (test == "upscale-bias-change") {   // (another Render resolution: samplers_changed; the biased sampler made anew)
         policy = test;

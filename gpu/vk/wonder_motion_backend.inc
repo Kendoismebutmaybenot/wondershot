@@ -2,8 +2,8 @@
 // over the camera's motion, from their own places. No game object or guest memory is read.
 namespace {
 struct WonderMotionVK {
-    VkPipeline pipelines[8]{};   // (debug, count, exact)
-    bool failed[8]{};
+    VkPipeline pipelines[24]{};   // (topology: list, strip, fan; debug, count, exact)
+    bool failed[24]{};
     VkDescriptorSetLayout descriptors = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkBuffer counted = VK_NULL_HANDLE;   // (RX_VK_WONDER_MV=count: one frame in 600, a word a pixel)
@@ -31,8 +31,8 @@ void wonder_motion_drop() {
     std::lock_guard lock(st.lock);
     st.tracker.forget(), st.movement.forget(), st.known.clear();
 }
-VkPipeline wonder_motion_pipeline(bool debug, bool count, bool exact) {
-    const int which = (debug ? 1 : 0) | (count ? 2 : 0) | (exact ? 4 : 0);
+VkPipeline wonder_motion_pipeline(bool debug, bool count, bool exact, int topology) {
+    const int which = topology * 8 + ((debug ? 1 : 0) | (count ? 2 : 0) | (exact ? 4 : 0));
     auto& out = wmv.pipelines[which];
     if (out || wmv.failed[which]) return out;
     wmv.failed[which] = true;   // (until it is made: a failure stays, and the frame keeps the camera's motion)
@@ -41,11 +41,12 @@ VkPipeline wonder_motion_pipeline(bool debug, bool count, bool exact) {
         const VkDescriptorSetLayoutBinding b[] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, V, nullptr},
                                                   {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, V, nullptr},
                                                   {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, F, nullptr},
-                                                  {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, F, nullptr}};
+                                                  {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, F, nullptr},
+                                                  {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, V, nullptr}};
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        dl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, dl.bindingCount = 4, dl.pBindings = b;
+        dl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, dl.bindingCount = 5, dl.pBindings = b;
         if (!wmv.descriptors && vkCreateDescriptorSetLayout(dev.device, &dl, nullptr, &wmv.descriptors) != VK_SUCCESS) return out;
-        const VkPushConstantRange pr{V | F, 0, 32};
+        const VkPushConstantRange pr{V | F, 0, 72};
         VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pi.setLayoutCount = 1, pi.pSetLayouts = &wmv.descriptors, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
         if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &wmv.layout) != VK_SUCCESS) return out;
@@ -71,7 +72,8 @@ VkPipeline wonder_motion_pipeline(bool debug, bool count, bool exact) {
     }
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    ia.topology = topology == 1 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+                  : topology == 2 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vp.viewportCount = vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -129,25 +131,72 @@ int wonder_motion_overlay(VkCommandBuffer cmd, const Texture* depth, VkImageView
     Slot& now = m.slot[frame % 3];
     const Slot& old = m.slot[(frame + 2) % 3];
     const bool count = asked("count");
-    struct Draw { const Item* item; uint32_t before; };
+    struct Draw { const Item* item; const Item* before; uint32_t each = 0, links_at = 0; };
+    static std::vector<uint32_t> link;
+    uint32_t links = 0;
     static std::vector<Draw> draws;
     static std::vector<VkBufferCopy> copies;
     draws.clear(), copies.clear();
-    for (const auto& [key, held] : m.tracker.now) {
-        const Item& i = held.item;
-        if (i.rt_at != kNoRt) copies.push_back({i.rt_at, (VkDeviceSize)i.capture.at * 16, (VkDeviceSize)(i.capture.vertices + 1) * 16});
-        Refusal why = Refusal::none;
-        const auto* prev = m.tracker.pair(key, held, why, [](const Item& a, const Item& b) { return compare(a.capture, b.capture); });
-        if (!prev) {
-            m.refused[(size_t)why]++;
-            continue;
+    const auto cmp = [](const Item& a, const Item& b) { return compare(a.capture, b.capture); };
+    const auto cost = [](const Item& a, const Item& b) {
+        float d2 = 0;
+        if (a.capture.placed && b.capture.placed)
+            for (int k = 0; k < 3; k++) {
+                const float e = a.capture.place[k] - b.capture.place[k];
+                d2 += e * e;
+            }
+        float d = std::sqrt(d2);
+        if (a.count != b.count) d += 0.25f;
+        if (a.capture.instances != b.capture.instances) d += 0.05f;
+        if (a.capture.instance_base != b.capture.instance_base) d += 0.1f;
+        return d;
+    };
+    uint64_t scene_camera = 0;
+    bool have_scene_camera = false;
+    for (const LayerCamera& lc : m.layer_cam)
+        if (lc.frame == frame && lc.depth == depth->image && lc.width == w && lc.height == h && !lc.conflict && lc.camera) {
+            scene_camera = lc.camera, have_scene_camera = true;
+            break;
         }
-        if (!history || old.frame + 1 != frame || i.depth != depth->image || i.viewport.width != (float)w ||
-            i.viewport.height != -(float)h || std::abs(i.viewport.x - jitter[0]) > .01f ||
-            std::abs(i.viewport.y - ((float)h + jitter[1])) > .01f)
-            continue;
-        draws.push_back({&i, prev->item.capture.at});
+    for (const auto& [key, held] : m.tracker.now) {
+        for (const auto& h : held)
+            if (h.item.rt_at != kNoRt)
+                copies.push_back({h.item.rt_at, (VkDeviceSize)h.item.capture.at * 16,
+                                  (VkDeviceSize)h.item.capture.stride * h.item.capture.instances * 16});
+        const auto matches = m.tracker.match(key, cmp, cost);
+        for (size_t mi = 0; mi < held.size(); mi++) {
+            const Item& i = held[mi].item;
+            const auto& match = matches[mi];
+            if (!match.before) {
+                m.refused[(size_t)match.why]++;
+                continue;
+            }
+            if (!history || old.frame + 1 != frame || i.viewport.width != (float)w || i.viewport.height != -(float)h ||
+                std::abs(i.viewport.x - jitter[0]) > .01f || std::abs(i.viewport.y - ((float)h + jitter[1])) > .01f)
+                continue;
+            // (the scene's own depth, or a layer of the same size and view-projection: the map's player layer. A mirror,
+            // portrait or second view has another camera and stays on the camera's motion)
+            const LayerTarget target{(uint64_t)(uintptr_t)i.depth, i.target_w, i.target_h, i.camera};
+            if (!same_scene_layer(target, (uint64_t)(uintptr_t)depth->image, w, h, scene_camera, have_scene_camera)) continue;
+            Draw draw{&i, match.before};
+            if (i.batch) {
+                const Item& b = *match.before;
+                if (!b.batch || b.pieces.each != i.pieces.each) continue;
+                if (!link_pieces(now.records.data() + i.records_at, i.pieces.count, old.records.data() + b.records_at, b.pieces.count, link)) {
+                    if (!now.links) {
+                        void* map = nullptr;
+                        if (!create_buffer(kLinks * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, now.links, now.links_memory, &map) || !map) continue;
+                        now.links_map = (uint32_t*)map;
+                    }
+                    if (links + link.size() > kLinks) continue;
+                    std::memcpy(now.links_map + links, link.data(), link.size() * 4);
+                    draw.each = i.pieces.each, draw.links_at = links, links += (uint32_t)link.size(), m.relinked++;
+                }
+            }
+            draws.push_back(draw);
+        }
     }
+    if (links) flush_mapped_range(now.links_memory, 0, links * 4), now.value = vk_retirement_value();   // (read by this pass)
     // (the ray tracer's captures, kept here too: its own are written over next frame)
     if (!copies.empty() && now.places && rt::bent_buffer()) {
         full_barrier(cmd);
@@ -157,11 +206,11 @@ int wonder_motion_overlay(VkCommandBuffer cmd, const Texture* depth, VkImageView
     if (asked("log") && frame >= wmv.told + 600) {
         wmv.told = frame;
         logf("vk: wonder motion: %u captured, %u drawn last frame; over 600 frames %u still, %u no room, refused new %u twice %u "
-             "shape %u jumped %u", m.captured, (unsigned)draws.size(), m.still, m.full, m.refused[1], m.refused[2], m.refused[3],
-             m.refused[4]);
+             "shape %u jumped %u, %u batches renumbered", m.captured, (unsigned)draws.size(), m.still, m.full, m.refused[1], m.refused[2], m.refused[3],
+             m.refused[4], m.relinked);
         logf("vk: wonder motion: %.3f ms of the render thread a frame", CpuTime::ns / 600e6);
         CpuTime::ns = 0;
-        m.still = m.full = 0;
+        m.still = m.full = m.relinked = 0;
         for (auto& r : m.refused) r = 0;
     }
     m.captured = 0;
@@ -190,8 +239,15 @@ int wonder_motion_overlay(VkCommandBuffer cmd, const Texture* depth, VkImageView
     // (frame generation asks which pixels have a mesh's own motion: wonder_fg_motion.comp)
     const bool exact = !debug && !sample && wonder_fg::capture_active() &&
                        make_image(cmd, wmv_exact, VK_FORMAT_R8_UNORM, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-    const VkPipeline pipeline = wonder_motion_pipeline(debug, sample, exact);
-    if (!pipeline) return 0;
+    bool needed[3]{};
+    for (const Draw& d : draws)
+        if (d.item->topology < 3) needed[d.item->topology] = true;
+    VkPipeline pipeline[3]{};
+    bool any_pipeline = false;
+    for (int t = 0; t < 3; t++) {
+        if (needed[t] && (pipeline[t] = wonder_motion_pipeline(debug, sample, exact, t))) any_pipeline = true;
+    }
+    if (!any_pipeline) return 0;
     if (sample) {
         vkCmdFillBuffer(cmd, wmv.counted, 0, pixels * 4, 0);
         wmv.sampled = pixels, wmv.counted_at = frame;
@@ -208,28 +264,43 @@ int wonder_motion_overlay(VkCommandBuffer cmd, const Texture* depth, VkImageView
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = {{0, 0}, {w, h}}, ri.layerCount = 1, ri.colorAttachmentCount = targets, ri.pColorAttachments = a;
     vkCmdBeginRendering(cmd, &ri);
-    const VkDescriptorBufferInfo bn{now.places, 0, VK_WHOLE_SIZE}, bo{old.places, 0, VK_WHOLE_SIZE},
-        bc{wmv.counted ? wmv.counted : now.places, 0, VK_WHOLE_SIZE};
+    const VkDescriptorBufferInfo bn{now.places, 0, VK_WHOLE_SIZE},
+        bo{old.places, 0, VK_WHOLE_SIZE},
+        bc{wmv.counted ? wmv.counted : now.places, 0, VK_WHOLE_SIZE}, bl{links ? now.links : now.places, 0, VK_WHOLE_SIZE};
     const VkDescriptorImageInfo ii{s.point, dv, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet writes[4]{};
-    for (int i = 0; i < 4; i++) {
+    VkWriteDescriptorSet writes[5]{};
+    for (int i = 0; i < 5; i++) {
         writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        writes[i].dstBinding = i, writes[i].descriptorCount = 1, writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].dstBinding = i == 3 ? 4 : i == 4 ? 3 : i, writes[i].descriptorCount = 1, writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     }
-    writes[0].pBufferInfo = &bn, writes[1].pBufferInfo = &bo, writes[3].pBufferInfo = &bc;
+    writes[0].pBufferInfo = &bn, writes[1].pBufferInfo = &bo, writes[3].pBufferInfo = &bl, writes[4].pBufferInfo = &bc;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, writes[2].pImageInfo = &ii;
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wmv.layout, 0, sample ? 4 : 3, writes);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    struct Push {
+        float size[2], jitter[2];
+        uint32_t nowAt, beforeAt, first, vertices, beforeFirst, beforeVertices;
+        uint32_t nowStride, beforeStride, nowInstances, beforeInstances, nowInstBase, beforeInstBase;
+        uint32_t each, linksAt;
+    };
+    static_assert(sizeof(Push) == 72);
+    VkPipeline bound = VK_NULL_HANDLE;
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wmv.layout, 0, sample ? 5 : 4, writes);
     for (const Draw& d : draws) {
         const Item& i = *d.item;
+        const Item& b = *d.before;
+        const VkPipeline pl = i.topology < 3 ? pipeline[i.topology] : VK_NULL_HANDLE;
+        if (!pl) continue;
+        if (pl != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), bound = pl;
         vkCmdSetViewport(cmd, 0, 1, &i.viewport);
         vkCmdSetScissor(cmd, 0, 1, &i.scissor);
-        vkCmdBindIndexBuffer(cmd, m.indices, i.indices_at, i.index_size == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
-        const struct { float size[2], jitter[2]; uint32_t now, before, first, vertices; } push{
-            {(float)w, (float)h}, {jitter[0], jitter[1]}, i.capture.at, d.before, i.capture.first, i.capture.vertices};
-        static_assert(sizeof push == 32);
+        if (i.indexed)
+            vkCmdBindIndexBuffer(cmd, m.indices, i.indices_at, i.index_size == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+        const Push push{{(float)w, (float)h}, {jitter[0], jitter[1]},
+                        i.capture.at, b.capture.at, i.capture.first, i.capture.vertices, b.capture.first, b.capture.vertices,
+                        i.capture.stride, b.capture.stride, i.capture.instances, b.capture.instances,
+                        (uint32_t)i.capture.instance_base, (uint32_t)b.capture.instance_base, d.each, d.links_at};
         vkCmdPushConstants(cmd, wmv.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
-        vkCmdDrawIndexed(cmd, i.count, 1, 0, i.base, 0);
+        if (i.indexed) vkCmdDrawIndexed(cmd, i.count, i.capture.instances, 0, i.base, 0);
+        else vkCmdDraw(cmd, i.count, i.capture.instances, i.capture.first, 0);
     }
     vkCmdEndRendering(cmd);
     full_barrier(cmd);

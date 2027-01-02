@@ -1,6 +1,7 @@
 """What keeps edges at rest from shimmering after every upscaler (gpu/vk/vk_draw.cpp, vk_temporal.cpp): each of them is given the
-scene's camera, the maps' perspective one too, and the pass that steadies edges in front of a still camera runs after each of
-them, Ray Reconstruction included. And a row changed while a frame is drawn does not turn Ray Reconstruction off. No game or GPU.
+scene's camera, the maps' perspective one too, and a still camera's reprojection is the identity (there is no pass after the
+upscaler: the camera's own reprojection carries the vectors). And a row changed while a frame is drawn does not turn Ray
+Reconstruction off. No game or GPU.
 
     python -I -B tests/test_wonder_scene_steady.py [--cxx g++]
 """
@@ -51,7 +52,7 @@ int main() {
         for (int k = 0; k < 16; k++) need(std::fabs(project[k] - (k % 5 == 0)) < 1e-4f, "a still camera is a still one");
         need(!read(b, 1280, 720, true, now, ALLOWED), "another target's size is not the scene's camera");
     }
-    std::puts("PASS: every upscaler has the scene's camera and its edges at rest are steadied");
+    std::puts("PASS: every upscaler has the scene's camera and a still camera's reprojection is the identity");
 }
 """
 
@@ -66,8 +67,10 @@ def main():
     assert allowed and allowed[1] in ("true", "false"), "a scene draw's camera is read the same way for each upscaler"
     writer = draw.index("scene_pairs.write(frame")
     assert "matched_scene" not in draw[draw.rindex("SceneCamera* track = nullptr;", 0, writer):writer], "whichever upscaler runs"
-    still = re.search(r"bool still = ([^;]+);", temporal)
-    assert still and still[1] == "have_cam && !f.reset && !wc.debug", "the edges are steadied after each upscaler: " + (still[1] if still else "")
+    # The edge-stabilisation pass after the upscaler is gone: nothing runs after engine->evaluate.
+    for gone in ("edgePass", "edgeAverage", "edgeValid", "convergeEdge"):
+        assert gone not in temporal, "the removed edge stabilisation is still in vk_temporal.cpp: " + gone
+    assert "bool still = have_cam" not in temporal, "a post-upscaler still-edge pass is still in vk_temporal.cpp"
     resolve = temporal[temporal.index("const bool made = "):temporal.index("wc.last_rr = reconstructed;")]
     assert "reconstructed = made && dlssd_evaluate(cmd, rr);" in resolve and resolve.count("rr_failed = true") == 1
     assert "if (made) rr_failed = true" in resolve, "a row changed within a frame is no failure of Ray Reconstruction"

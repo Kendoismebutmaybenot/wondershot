@@ -660,7 +660,7 @@ def wonder_object_shaders(glslang_path=None, check=False):
             src = CRT_DIR / ("wonder_motion." + extension)
             header = CRT_DIR / (name + "_spv.h")
             symbol = name.upper() + "_SPV"
-            switches = ["-V", "--target-env", "vulkan1.2"] + (["-D" + define + "=1"] if define else [])
+            switches = ["-V", "--target-env", "vulkan1.2"] + [f"-D{d}=1" for d in define.split()]
             digest = hashlib.sha256(src.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
             prefix = f"// {src.name} sha256 {digest} (scripts/shaders.py wonder: glslangValidator {' '.join(switches)} --vn {symbol})\n"
             old = header.read_text(encoding="utf-8") if check and header.is_file() else ""
@@ -679,7 +679,7 @@ def wonder_object_shaders(glslang_path=None, check=False):
                 made[header] = prefix + body
     for header, data in made.items():
         header.write_text(data, encoding="utf-8", newline="\n")
-    print("Wonder object shaders: five source/define pairs " + ("verified" if check else "compiled"))
+    print(f"Wonder object shaders: {len(variants)} source/define pairs " + ("verified" if check else "compiled"))
 
 
 def main(argv=None):

@@ -19,6 +19,8 @@
 
 #include "../gpu/vk/fallback_size_policy.h"   // (program_cache_save and _read note each stage's phis)
 #include "../gpu/vk/fallback_lanes.h"         // (and whether it has no subgroup instruction)
+#include "../gpu/vk/texture_detail.h"         // (and its textures whose mip the screen chooses)
+#include "../gpu/vk/wonder_motion_deps.h"
 #ifdef _WIN32
 #include <io.h>
 #else
@@ -46,11 +48,13 @@ struct VkShaderModuleCreateInfo {
     size_t codeSize = 0;
     const uint32_t* pCode = nullptr;
 };
+namespace wonder_motion = mkwvk::wonder_motion;
 namespace Shader {
 namespace IR { enum class Attribute : uint64_t {}; }
 struct Descriptor {   // (a descriptor's array size, which get_info checks)
     uint32_t count;
     Descriptor(uint32_t c = 1) : count(c) {}
+    uint32_t index = 0;
 };
 struct Info {
     uint32_t marker = 0;

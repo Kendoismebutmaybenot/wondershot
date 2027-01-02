@@ -20,6 +20,8 @@
 #include <vector>
 #include "../gpu/vk/compat/longshot_env.h"
 #include "../gpu/vk/spirv_pack.h"
+#include "../gpu/vk/texture_detail.h"
+#include "../gpu/vk/wonder_motion_deps.h"
 
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 
@@ -52,6 +54,7 @@ enum class Attribute : uint64_t { Position = 0 };
 }
 struct Descriptor {
     uint32_t count = 1;
+    uint32_t index = 0;
 };
 struct Info {
     uint32_t tag = 0;

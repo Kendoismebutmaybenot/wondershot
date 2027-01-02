@@ -44,11 +44,44 @@ def main():
     assert "wonder_motion_overlay(cmd, depth, dv, w, h, none, have_cam && !reset, false);" in temporal
     assert "wonder_motion_overlay(cmd, depth, dv, w, h, f.jitter, have_cam && !f.reset, wc.debug);" in temporal
     assert "texture_destroy_generation()" in draw
-    # All five cleared targets need transfer-destination usage. Only two can receive mesh replay.
+    # Instanced, base-instanced, 8-bit-indexed, non-indexed striped and fan draws, and a readable indirect record, are all
+    # taken: the places are indexed by absolute vertex and instance number, so changed counts and sliding base instances
+    # keep pairing.
+    assert "|| d.base_instance" not in draw
+    # (a batch's pieces are paired by their records, and a batch whose pieces cannot be told apart is left to the camera)
+    assert "if (item.batch && !wonder_motion_pieces(st, f, s, extra, extra_size, item)) return use;" in draw
+    assert draw.index("!wonder_motion_pieces(") < draw.index("f.used += room") and "link_pieces(" in backend
+    assert "indirect_frame(rec, d.indexed && d.ibuf, ind)" in draw
+    assert "NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP" in draw and "NVN_DRAW_PRIMITIVE_TRIANGLE_FAN" in draw
+    assert "widen" in draw and "index_size == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16" in (gpu / "wonder_motion_backend.inc").read_text(encoding="utf-8")
+    black = (gpu / "wonder_motion.h").read_text(encoding="utf-8")
+    assert "std::map<Key, std::vector<Held>> now, before;" in black and "std::vector<Match> match(" in black
+    assert "b >= 2.0f * a" in black and "best[j] == best[i]" in black
+    # The map's player layer is another target of the same size and camera: its depth is the scene's where the fragment
+    # test meets it, and another camera/size (a mirror, portrait or second view) is rejected.
+    backend = (gpu / "wonder_motion_backend.inc").read_text(encoding="utf-8")
+    assert "i.depth != depth->image" not in backend and "same_scene_layer(target" in backend and "layer_cam" in backend
+    assert "camera_hash" in draw and "0x30" in draw
+    assert "p.beforeFirst" in (gpu / "shaders/wonder_motion.vert").read_text(encoding="utf-8")
+    assert "p.beforeStride" in (gpu / "shaders/wonder_motion.vert").read_text(encoding="utf-8")
+    # A vertex stage moved by its own uniform blocks (water, flags, grass, clouds) is not skipped as still: only the
+    # constant-buffer words its gl_Position depends on (backward SPIR-V slice, done once per program), never the camera's.
+    assert "vstage->motion_deps" in draw and "used_cbufs" not in draw
+    # A large shared block (a batch record table) is hashed once a frame, not once per draw, with no heap allocation.
+    assert "mix_into" in draw and "digests[digest_n++]" in draw
+    progcache = (gpu / "vk_progcache.cpp").read_text(encoding="utf-8")
+    assert "note_motion_deps(p, k, spirv[k])" in progcache and "note_motion_deps(*p, p->stages.size() - 1, spirv)" in progcache
+    assert "motion_deps" in (gpu / "vk_shader.h").read_text(encoding="utf-8")
+    # The players' mask pass (R32G32F colour) cannot enter the scene-depth capture: only B10G11R11 scene targets do.
+    rt_draw = (gpu / "wonder_rt_draw.inc").read_text(encoding="utf-8")
+    assert "at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32" in rt_draw
+    # patch_places stores by the span's stride and base instance, and reads the instance builtin.
+    patch = (gpu / "rt_lit_patch.h").read_text(encoding="utf-8")
+    assert "a[3] == 43" in patch and "g.op(30, span, u32, u32, u32, u32)" in patch and "names.op(72, span, 3, 35, 12)" in patch
+    # All four cleared targets need transfer-destination usage. Only two can receive mesh replay.
     before, prewarm = temporal.split("void wonder_prewarm(VkCommandBuffer cmd)", 1)
     targets = re.findall(r"make_wonder_target\(cmd, (\w+\.\w+), [^)]*?, (true|false), cleared\)", prewarm)
-    assert dict(targets) == {"s.color": "true", "s.motion": "true", "s.depth": "false",
-                             "s.output": "false", "wc.bias": "false"}
+    assert dict(targets) == {"s.color": "true", "s.motion": "true", "s.depth": "false", "s.output": "false"}
     assert sorted(set(re.findall(r"make_wonder_target\(cmd, (\w+\.\w+), \w+, w, h, true[,)]", before))) == ["s.color", "s.motion"]
     with tempfile.TemporaryDirectory(prefix="wonder-motion-") as folder:
         for case in ("wonder_motion_test", "wonder_host_reads", "wonder_motion_targets"):

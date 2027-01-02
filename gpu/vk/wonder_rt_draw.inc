@@ -33,6 +33,7 @@ static bool rt_mesh_of(const NvnState& s, const DrawArgs& d, rt::Mesh& m) {
     m.two_sided = s.poly.cull != NVN_FACE_FRONT && s.poly.cull != NVN_FACE_BACK;
     m.turned = (s.poly.front == NVN_FRONT_FACE_CW) != (s.poly.cull == NVN_FACE_FRONT);
     m.index = d.ibuf, m.index_size = 1u << d.itype, m.count = (uint32_t)d.count / 3 * 3, m.base_vertex = d.base_vertex;
+    m.base_instance = d.base_instance;
     const auto& object = s.ubo[0][1];
     int k = 2;
     while (k < 15 && !(s.ubo[0][k].addr && s.ubo[0][k].size == 0x900)) k++;

@@ -59,8 +59,8 @@ enum Op : uint32_t {
     kEntryPoint = 15, kTypeInt = 21, kTypeFloat = 22, kTypeVector = 23, kTypeImage = 25, kTypeSampledImage = 27, kTypePointer = 32,
     kConstant = 43, kConstantComposite = 44, kFunction = 54, kVariable = 59, kLoad = 61, kAccessChain = 65, kDecorate = 71,
     kConstruct = 80, kExtract = 81, kSampledImage = 86, kSampleImplicit = 87, kSampleExplicit = 88, kDrefImplicit = 89,
-    kDrefExplicit = 90, kFetch = 95, kConvertFToS = 110, kBitcast = 124, kIAdd = 128, kFAdd = 129, kFSub = 131, kFMul = 133,
-    kShiftRight = 194, kShiftLeft = 196, kLabel = 248, kShuffle = 79,
+    kDrefExplicit = 90, kFetch = 95, kConvertFToS = 110, kBitcast = 124, kIAdd = 128, kFAdd = 129, kISub = 130, kFSub = 131,
+    kIMul = 132, kFMul = 133, kShiftRight = 194, kShiftLeft = 196, kLabel = 248, kShuffle = 79,
 };
 struct Out {
     std::vector<uint32_t> w;
@@ -516,8 +516,9 @@ inline Glow glow_of(const std::vector<uint32_t>& in, uint32_t material, uint32_t
 
 /// A copy of a vertex stage that also writes each vertex's clip place (as the program leaves it) to a buffer of ours: what a
 /// program does to a mesh beyond its matrices (wind, a pushed or widened skin, a batch's own depth) needs no copy in the rays'
-/// code. set: binding 0 a uniform block {uint first, count}, binding 1 the places. A vertex outside the span writes past its end
-/// (place `count`, there for that).
+/// code. set: binding 0 a uniform block {uint first, count, stride, baseInstance}, binding 1 the places. Each instance's
+/// places are `stride` vec4s apart; a vertex outside the span writes that instance's poison slot (place `count`, there for
+/// that).
 inline bool patch_places(const std::vector<uint32_t>& in, uint32_t set, std::vector<uint32_t>& out) {
     using namespace detail;
     if (in.size() < 6 || in[0] != 0x07230203u || in[1] < 0x00010300u) return false;
@@ -530,6 +531,7 @@ inline bool patch_places(const std::vector<uint32_t>& in, uint32_t set, std::vec
         i += n;
     }
     uint32_t f32 = 0, v4 = 0, u32 = 0, boolean = 0, entry = 0, position = 0, vertex = 0, vertex_type = 0;
+    uint32_t instance = 0, instance_type = 0;
     std::unordered_map<uint32_t, uint32_t> pointee;
     size_t globals_end = 0, main_at = 0;
     for (size_t k = 0; k < code.size(); k++) {
@@ -540,6 +542,7 @@ inline bool patch_places(const std::vector<uint32_t>& in, uint32_t set, std::vec
             entry = a[2];
         } else if (c.op == kDecorate && c.n == 4 && a[2] == 11 && a[3] == 0) position = a[1];
         else if (c.op == kDecorate && c.n == 4 && a[2] == 11 && a[3] == 42) vertex = a[1];
+        else if (c.op == kDecorate && c.n == 4 && a[2] == 11 && a[3] == 43) instance = a[1];
         else if (c.op == kTypeFloat && a[2] == 32) f32 = a[1];
         else if (c.op == kTypeInt && a[2] == 32 && !a[3]) u32 = a[1];
         else if (c.op == 20) boolean = a[1];
@@ -547,6 +550,7 @@ inline bool patch_places(const std::vector<uint32_t>& in, uint32_t set, std::vec
         else if (c.op == kTypePointer) pointee[a[1]] = a[3];
         else if (c.op == kVariable && a[2] == position && pointee[a[1]] != v4) return false;
         else if (c.op == kVariable && a[2] == vertex) vertex_type = pointee[a[1]];
+        else if (c.op == kVariable && instance && a[2] == instance) instance_type = pointee[a[1]];
         else if (c.op == kFunction) {
             if (!globals_end) globals_end = k;
             if (a[2] == entry) main_at = k;
@@ -557,7 +561,7 @@ inline bool patch_places(const std::vector<uint32_t>& in, uint32_t set, std::vec
     uint32_t next = in[3];
     const auto id = [&] { return next++; };
     const uint32_t span = id(), span_ptr = id(), span_var = id(), u_ptr = id(), places = id(), places_t = id(), places_ptr = id(),
-                   places_var = id(), v4_ptr = id(), zero = id(), first_one = id();
+                   places_var = id(), v4_ptr = id(), zero = id(), first_one = id(), second = id(), third = id();
     if (!boolean) boolean = id(), g.op(20, boolean);
     const bool had_vertex = vertex != 0;
     if (!had_vertex) {
@@ -566,17 +570,26 @@ inline bool patch_places(const std::vector<uint32_t>& in, uint32_t set, std::vec
         g.op(kTypePointer, p, 1, u32), g.op(kVariable, p, vertex, 1);
         names.op(kDecorate, vertex, 11, 42);
     }
-    g.op(30, span, u32, u32), g.op(kTypePointer, span_ptr, 2, span), g.op(kVariable, span_ptr, span_var, 2), g.op(kTypePointer, u_ptr, 2, u32);
+    const bool had_instance = instance != 0;
+    if (!had_instance) {
+        const uint32_t p = id();
+        instance = id(), instance_type = u32;
+        g.op(kTypePointer, p, 1, u32), g.op(kVariable, p, instance, 1);
+        names.op(kDecorate, instance, 11, 43);
+    }
+    g.op(30, span, u32, u32, u32, u32), g.op(kTypePointer, span_ptr, 2, span), g.op(kVariable, span_ptr, span_var, 2),
+        g.op(kTypePointer, u_ptr, 2, u32);
     g.op(29, places, v4), g.op(30, places_t, places), g.op(kTypePointer, places_ptr, 12, places_t);
     g.op(kVariable, places_ptr, places_var, 12), g.op(kTypePointer, v4_ptr, 12, v4);
-    g.op(kConstant, u32, zero, 0), g.op(kConstant, u32, first_one, 1);
-    names.op(kDecorate, span, 2), names.op(72, span, 0, 35, 0), names.op(72, span, 1, 35, 4);
+    g.op(kConstant, u32, zero, 0), g.op(kConstant, u32, first_one, 1), g.op(kConstant, u32, second, 2), g.op(kConstant, u32, third, 3);
+    names.op(kDecorate, span, 2), names.op(72, span, 0, 35, 0), names.op(72, span, 1, 35, 4), names.op(72, span, 2, 35, 8),
+        names.op(72, span, 3, 35, 12);
     names.op(kDecorate, places, 6, 16), names.op(kDecorate, places_t, 2), names.op(72, places_t, 0, 35, 0);
     names.op(kDecorate, span_var, 34, set), names.op(kDecorate, span_var, 33, 0);
     names.op(kDecorate, places_var, 34, set), names.op(kDecorate, places_var, 33, 1);
     o.next = next;
     o.w.assign(in.begin(), in.begin() + 5);
-    o.w.reserve(in.size() + 300);
+    o.w.reserve(in.size() + 420);
     bool named = false, in_main = false, wrote = false;
     for (size_t k = 0; k < code.size(); k++) {
         const Ins& c = code[k];
@@ -586,6 +599,7 @@ inline bool patch_places(const std::vector<uint32_t>& in, uint32_t set, std::vec
         if (c.op == kEntryPoint) {
             std::vector<uint32_t> more;
             if (!had_vertex) more.push_back(vertex);
+            if (!had_instance) more.push_back(instance);
             if (in[1] >= 0x00010400u) more.push_back(span_var), more.push_back(places_var);
             o.w.push_back((c.n + (uint32_t)more.size()) << 16 | kEntryPoint);
             o.w.insert(o.w.end(), a + 1, a + c.n);
@@ -599,10 +613,15 @@ inline bool patch_places(const std::vector<uint32_t>& in, uint32_t set, std::vec
         if (in_main && c.op == 253 /* OpReturn */) {
             uint32_t v = o.val(kLoad, vertex_type, vertex);
             if (vertex_type != u32) v = o.val(kBitcast, u32, v);
+            uint32_t inst = o.val(kLoad, instance_type, instance);
+            if (instance_type != u32) inst = o.val(kBitcast, u32, inst);
             const uint32_t first = o.val(kLoad, u32, o.val(kAccessChain, u_ptr, span_var, zero));
             const uint32_t count = o.val(kLoad, u32, o.val(kAccessChain, u_ptr, span_var, first_one));
-            const uint32_t n = o.val(130 /* OpISub */, u32, v, first), inside = o.val(176 /* OpULessThan */, boolean, n, count);
-            const uint32_t at = o.val(169 /* OpSelect */, u32, inside, n, count);
+            const uint32_t stride = o.val(kLoad, u32, o.val(kAccessChain, u_ptr, span_var, second));
+            const uint32_t ibase = o.val(kLoad, u32, o.val(kAccessChain, u_ptr, span_var, third));
+            const uint32_t local = o.val(kISub, u32, inst, ibase), inst_at = o.val(kIMul, u32, local, stride);
+            const uint32_t n = o.val(kISub, u32, v, first), inside = o.val(176 /* OpULessThan */, boolean, n, count);
+            const uint32_t at = o.val(kIAdd, u32, inst_at, o.val(169 /* OpSelect */, u32, inside, n, count));
             const uint32_t to = o.val(kAccessChain, v4_ptr, places_var, zero, at);
             o.op(62 /* OpStore */, to, o.val(kLoad, v4, position));
             wrote = true;

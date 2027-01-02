@@ -69,7 +69,7 @@ is this frame's scene). It checks the scene's camera, depth, formats and size, t
 | `depth` | R32F, 0..1. Reversed (`1 - d`) for an engine with `fsr_depth` (FSR 3.1) when the projection puts the near plane at 0; `depth_reversed` says so. Anything else reading this depth must check that flag |
 | `motion` | RG16F in render pixels, towards the previous frame, jitter removed. Camera reprojection, with skinned draws drawn again with their previous bones (actor motion) |
 | `output` | RGBA16F at the output size (at the render size for DLAA and the native AA modes, scaled afterwards) |
-| `jitter`, `jitter_phases` | This frame's sub-pixel offset in render pixels, and the sequence length (`dlss_jitter_phases`: 8 to 64 by scale) |
+| `jitter`, `jitter_phases` | This frame's sub-pixel offset in render pixels, and the sequence length (`dlss_jitter_phases`: 8 to 72 by scale) |
 | `projection`, `near_z`, `far_z`, `fov_y` | The scene's projection without the jitter |
 | `reset` | No usable history (see below) |
 
@@ -152,6 +152,36 @@ Valid consecutive camera motion keeps history. There is no camera-cut heuristic 
 
 After 120 frames with no engine evaluation (menus, Off), `temporal_idle` releases the engine's feature or context and the
 chain's images.
+
+## Wonder
+
+Wonder has its own upscaler rows and its own path (`wonder_resolve`, `vk_temporal.cpp`): it runs where the game's tone mapper
+samples the scene. What an upscaler gets there, and what it depends on:
+
+- **Jitter**: `wonder_jitter` moves the viewport of every depth-tested draw into the scene (HDR colour, D24S8, the render size) by
+  `dlss_jitter_pixels`; the same call gives the offset that is submitted. The phase count is `xess_jitter_phases` for XeSS
+  (its guide's at least `8 * (output width / render width)^2`, rounded up) and `dlss_jitter_phases` for DLSS and FSR. The
+  **players' mask** is jittered too: the game draws the
+  players' meshes again as a mask of their depth (R16G16F, or R32G32F) and pastes the lit players into the scene through it. Left
+  still, the mask cuts them out along another outline than their own each frame, a staircase no upscaler can smooth.
+- **Motion** (`wonder_flow.comp`): the reprojection of the draws' own camera, then the exact vectors of skinned and moving meshes over
+  it (`wonder_motion.frag`). Matching the picture's colours is for frames with no known camera and for cleared pixels only.
+  Object motion covers every depth-writing scene mesh: indexed or not, triangle lists, strips and fans, 8-bit indices,
+  one-record indirect draws, the map's player layer (its depth is the scene's where the fragment
+  matches), and meshes a vertex stage moves with its own uniform blocks. Two copies of one mesh pair one to one by place.
+  A **batch** (a course's ground: one mesh, a square a tile) is paired tile by tile: the game lists the tiles in the picture anew
+  as the view moves, about every ten frames of a run, and then a tile's number is another tile's. `link_pieces` finds each again by
+  its record (place, picture, layer); a tile new to the picture keeps the camera's motion, as does a batch whose pieces cannot be
+  told apart. Instanced draws are effects' squares with nothing to know one by, and keep the camera's motion too.
+- **No bias mask for DLSS**. Only FSR gets one: the pixels whose colour or depth is outside what the 3x3 pixels around their
+  earlier place held. (Compared with the one pixel there, every edge of a jittered picture counts as changed.)
+- **Nothing after the upscaler**: its output goes to the tone mapper as it is.
+- **Texture detail** (`texture_detail.h`): the scene's textures get `log2(render / output)` and `detail_step` more, but only where
+  the shader lets the screen's derivatives choose the mip. A sampler's bias also moves lookups that name their mip (light probes,
+  reflections), and that changes the light.
+
+`tests/test_wonder_upscaler_inputs.py`, `test_wonder_texture_detail.py`, `test_wonder_vectors_gpu.py`,
+`test_wonder_player_mask_gpu.py` and `test_wonder_fsr_mask_gpu.py` hold these.
 
 ## Camera jitter
 

@@ -94,7 +94,15 @@ OpFunctionEnd
 VERTICES = {   # name: (body, what is found: bends, patched)
     "still": ("%row_at = OpAccessChain %p_v4 %object %zero %at\n%row = OpLoad %v4 %row_at\n%q = OpFAdd %v4 %p %row", "0 1"),
     "swaying": ("%x = OpCompositeExtract %float %p 0\n%s = OpExtInst %float %glsl Sin %x\n%q = OpCompositeInsert %v4 %s %p 0", "1 1"),
+    "instanced": ("%ii = OpLoad %uint %inst\n%row_at = OpAccessChain %p_v4 %object %zero %at\n%row = OpLoad %v4 %row_at\n%q = OpFAdd %v4 %p %row", "0 1"),
 }
+# (a vertex stage that already reads its instance: the copy reuses that builtin)
+VERTEX_INSTANCED = (VERTEX.replace("OpEntryPoint Vertex %%main \"main\" %%position %%place %%pos_extra",
+                                   "OpEntryPoint Vertex %%main \"main\" %%position %%place %%pos_extra %%inst")
+                    .replace("OpDecorate %%position BuiltIn Position",
+                             "OpDecorate %%position BuiltIn Position\nOpDecorate %%inst BuiltIn InstanceIndex")
+                    .replace("%%p_v4 = OpTypePointer Uniform %%v4", "%%p_v4 = OpTypePointer Uniform %%v4\n%%p_uint = OpTypePointer Input %%uint")
+                    .replace("%%place = OpVariable %%in_v4 Input", "%%place = OpVariable %%in_v4 Input\n%%inst = OpVariable %%p_uint Input"))
 
 FRAGMENT = '''#version 460
 #extension GL_EXT_scalar_block_layout : require
@@ -127,6 +135,7 @@ def main():
         print("SKIP: no glslangValidator or no spirv-as")
         return 0
     val = shutil.which("spirv-val")
+    dis = shutil.which("spirv-dis")
     with tempfile.TemporaryDirectory(prefix="wonder-rt-shapes-") as tmp:
         d = Path(tmp)
         (d / "t.cpp").write_text(SOURCE, encoding="utf-8")
@@ -139,11 +148,12 @@ def main():
             return subprocess.run([str(exe), kind, str(spv), str(out)], check=True, capture_output=True, text=True).stdout.strip()
 
         for name, (body, want) in VERTICES.items():
-            (d / "p.asm").write_text(VERTEX % body, encoding="utf-8")
+            template = VERTEX_INSTANCED if name == "instanced" else VERTEX
+            (d / "p.asm").write_text(template % body, encoding="utf-8")
             for target in ("spv1.3", "spv1.5"):   # (the interface lists other things from 1.4 on)
                 text = (d / "p.asm").read_text(encoding="utf-8")
                 if target == "spv1.5":
-                    text = text.replace("%place %pos_extra\n", "%place %pos_extra %object %shape\n", 1)
+                    text = text.replace("%place %pos_extra", "%place %pos_extra %object %shape", 1)
                 (d / "q.asm").write_text(text, encoding="utf-8")
                 subprocess.run([spirv_as, "--target-env", target, "-o", str(spv), str(d / "q.asm")], check=True)
                 got = run("vertex")
@@ -152,6 +162,10 @@ def main():
                     env = "vulkan1.1" if target == "spv1.3" else "vulkan1.2"
                     r = subprocess.run([val, "--target-env", env, str(out)], capture_output=True, text=True)
                     assert r.returncode == 0, f"{name} {target}: not valid SPIR-V: {r.stdout}{r.stderr}"
+                if dis:
+                    text = subprocess.run([dis, str(out)], check=True, capture_output=True, text=True).stdout
+                    assert "BuiltIn InstanceIndex" in text and "Offset 12" in text, \
+                        f"{name} {target}: the copy does not index by the instance and the span's fourth word"
         for name, (body, want) in GLOWS.items():
             (d / "p.frag").write_text(FRAGMENT % body, encoding="utf-8")
             subprocess.run([glslang, "-V", "--target-env", "vulkan1.1", "-o", str(spv), str(d / "p.frag")], check=True, stdout=subprocess.DEVNULL)

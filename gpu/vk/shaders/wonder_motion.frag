@@ -9,7 +9,12 @@ layout(location=1) out vec4 visual;
 #ifdef EXACT_OUTPUT
 layout(location=1) out vec4 exact;   // (frame generation's: this pixel's motion is a mesh's own)
 #endif
-layout(push_constant) uniform Params { vec2 size; vec2 jitter; uint nowAt; uint beforeAt; uint first; uint vertices; } p;
+layout(push_constant) uniform Params {
+    vec2 size; vec2 jitter;
+    uint nowAt, beforeAt, first, vertices, beforeFirst, beforeVertices;
+    uint nowStride, beforeStride, nowInstances, beforeInstances, nowInstBase, beforeInstBase;
+    uint each, linksAt;
+} p;
 layout(set=0,binding=2) uniform sampler2D visibleDepth;
 #ifdef COUNT_PIXELS
 layout(set=0,binding=3,std430) buffer Count { uint seen[]; } count;   // one word a pixel

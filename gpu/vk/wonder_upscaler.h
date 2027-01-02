@@ -26,6 +26,16 @@ constexpr unsigned fsr_mask(unsigned w, unsigned h) {
     }
     return mask;
 }
+/// The step past log2(render / output) each maker's guide asks of the textures' LOD bias
+constexpr float detail_step(unsigned r) { return is_dlss(r) || is_fsr(r) ? -1.0f : 0.0f; }
+/// XeSS-SR's jitter sequence length: its guide asks at least 8 * (output width / render width)^2 frames, so round up
+/// (the shared round-to-nearest count falls short at 1.7x and 2.3x scaling). DLSS and FSR keep their own counts.
+constexpr int xess_jitter_phases(unsigned render_w, unsigned output_w) {
+    if (!render_w || !output_w) return 8;
+    const uint64_t den = (uint64_t)render_w * render_w;
+    const uint64_t n = (8ull * output_w * output_w + den - 1) / den;
+    return n < 8 ? 8 : n > 72 ? 72 : (int)n;
+}
 constexpr unsigned quality(unsigned r, unsigned q) {
     return r == LegacyDlaa ? 5u : (is_fsr(r) && q == 0 ? 1u : q);
 }
