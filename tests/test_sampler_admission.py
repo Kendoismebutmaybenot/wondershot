@@ -5,7 +5,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
 

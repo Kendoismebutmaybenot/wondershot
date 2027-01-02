@@ -223,9 +223,7 @@ def main():
 
         # (a) still camera: the true motion is zero at every pixel, edges included.
         eye = np.array([0.55, 1.4, 2.8])
-        eye_opposite = np.array([-0.55, 1.4, 2.8])
         ident = np.eye(4, dtype=np.float32)
-        still = Perspective(minus_w, eye, eye)
         for p0, p1 in PHASE_PAIRS:
             j0, j1 = jitter(p0), jitter(p1)
             prev = still_2d(j0)

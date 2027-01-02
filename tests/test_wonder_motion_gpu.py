@@ -146,7 +146,7 @@ def main():
     left = np.zeros((HEIGHT, WIDTH), bool)
     left[:, :WIDTH // 2] = True
     check("shorter previous span, held half", out, exp, mask=left)
-    assert np.allclose(out[left == False][:, :2], CLEAR[:2]), "an out-of-span vertex wrote motion"
+    assert np.allclose(out[~left][:, :2], CLEAR[:2]), "an out-of-span vertex wrote motion"
 
     # (3) instances sliding base and changed stride: current instances 3,4; previous 2,3 -> only abs 3 pairs
     now_i = np.zeros((2048, 4), np.float32)
@@ -161,7 +161,7 @@ def main():
                                      instances=2, before_instances=2, inst_base=3, before_inst_base=2),
                   mode=gl.TRIANGLE_STRIP, count=4, instances=2, first=0)
     check("sliding instance base, held half", out, exp, mask=left)
-    assert np.allclose(out[left == False][:, :2], CLEAR[:2]), "a poisoned instance wrote motion"
+    assert np.allclose(out[~left][:, :2], CLEAR[:2]), "a poisoned instance wrote motion"
     # (3b) previous w not 1 still gives the same normalised previous position
     old[20:24] = (quad_a + np.array([4.0 / WIDTH, 0, 0, 0], np.float32)) * np.array([2, 2, 2, 2], np.float32)
     out = o.frame(now, old, pack(10, 20, 0, 4, 0, 4), indices=idx, count=6, indexed=True)
@@ -186,7 +186,7 @@ def main():
     o.links.write(np.array([99, 99, 1, 0xffffffff], np.uint32).tobytes())
     out = o.frame(now8, tiles_old, pack(0, 16, 0, 8, 0, 8, each=4, links_at=2), indices=idx8, count=12, indexed=True)
     check("batch, renumbered tile", out, exp, mask=left)
-    assert np.allclose(out[left == False][:, :2], CLEAR[:2]), "a new tile wrote motion"
+    assert np.allclose(out[~left][:, :2], CLEAR[:2]), "a new tile wrote motion"
 
     # (5) another surface is the one the picture shows there: nothing is written
     for other in (0.4, 0.6):
